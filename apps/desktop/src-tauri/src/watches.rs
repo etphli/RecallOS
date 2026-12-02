@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    io::{Cursor, Read},
+    io::{self, Cursor, Read},
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -54,9 +54,9 @@ struct WatchList {
 struct Watch {
     settings: WatchSettings,
     stop: CancellationToken,
-    started_at: SystemTime,
     running: AtomicBool,
     last_error: Mutex<Option<String>>,
+    baseline: Mutex<HashMap<Fingerprint, Fingerprint>>,
     recent: Mutex<HashMap<Fingerprint, Fingerprint>>,
 }
 
@@ -152,9 +152,13 @@ pub(crate) async fn start_file_watch(
         domain_id,
         max_bytes,
     };
-    settings.open_checked_root()?;
     let device = desktop.device_id()?;
-    let watch = hub.watches.add(settings, &hub.stopped)?;
+    let watch = tauri::async_runtime::spawn_blocking({
+        let hub = Arc::clone(&hub);
+        move || hub.watches.add(settings, &hub.stopped)
+    })
+    .await
+    .map_err(|_| cannot_watch())??;
     watch.launch(desktop.client.clone(), hub, device);
     Ok(Some(watch.info()))
 }
@@ -197,7 +201,7 @@ impl Watches {
             Ok((settings, store)) => (
                 settings
                     .into_iter()
-                    .map(|entry| Watch::new(entry, stopped))
+                    .map(|entry| Watch::new(entry, stopped, HashMap::new()))
                     .collect(),
                 Some(store),
             ),
@@ -214,6 +218,14 @@ impl Watches {
     }
 
     fn add(&self, settings: WatchSettings, stopped: &CancellationToken) -> Result<Arc<Watch>> {
+        // The first upload scan runs after the OS watcher is registered and also
+        // picks up any changes between this inventory and watcher registration.
+        let root = settings.open_checked_root()?;
+        let baseline = if settings.persistent {
+            HashMap::new()
+        } else {
+            session_baseline(&settings, &root, stopped)?
+        };
         let mut state = self.lock();
         if stopped.is_cancelled() {
             return Err(Error::changed());
@@ -243,7 +255,7 @@ impl Watches {
                 .save(&settings)
                 .map_err(|_| storage_error())?;
         }
-        let watch = Watch::new(settings, stopped);
+        let watch = Watch::new(settings, stopped, baseline);
         state.entries.push(Arc::clone(&watch));
         Ok(watch)
     }
@@ -314,13 +326,17 @@ impl Watches {
 }
 
 impl Watch {
-    fn new(settings: WatchSettings, stopped: &CancellationToken) -> Arc<Self> {
+    fn new(
+        settings: WatchSettings,
+        stopped: &CancellationToken,
+        baseline: HashMap<Fingerprint, Fingerprint>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             settings,
             stop: stopped.child_token(),
-            started_at: SystemTime::now(),
             running: AtomicBool::new(false),
             last_error: Mutex::new(None),
+            baseline: Mutex::new(baseline),
             recent: Mutex::new(HashMap::new()),
         })
     }
@@ -514,7 +530,7 @@ impl Watch {
             if !seen.insert(relative.clone()) {
                 continue;
             }
-            if let Some(prepared) = self.extract(hub, root, &relative, device, from_scan)? {
+            if let Some(prepared) = self.extract(hub, root, &relative, device)? {
                 results.push(prepared);
             } else if !from_scan
                 && root
@@ -594,15 +610,25 @@ impl Watch {
         root: &Dir,
         relative: &Path,
         device: Uuid,
-        from_scan: bool,
     ) -> Result<Option<Prepared>> {
-        let Some((bytes, receipt)) = self.read_file(root, relative, from_scan) else {
+        if !accepts_file(relative) {
+            return Ok(None);
+        }
+        let settings = &self.settings;
+        let Ok((bytes, receipt)) = settings.read_file(root, relative) else {
             return Ok(None);
         };
-        let settings = &self.settings;
         let seen = if settings.persistent {
             hub.watches.contains(settings.id, &receipt)?
         } else {
+            {
+                let mut baseline = self.baseline.lock().expect("watch baseline lock poisoned");
+                if baseline.get(&receipt.path) == Some(&receipt.content) {
+                    return Ok(None);
+                }
+                // Once changed, the file stays eligible even if it reverts.
+                baseline.remove(&receipt.path);
+            }
             self.recent
                 .lock()
                 .expect("recent uploads lock poisoned")
@@ -613,35 +639,6 @@ impl Watch {
             return Ok(None);
         }
         Ok(make_record(settings, relative, device, &bytes, receipt))
-    }
-
-    fn read_file(
-        &self,
-        root: &Dir,
-        relative: &Path,
-        from_scan: bool,
-    ) -> Option<(Vec<u8>, Receipt)> {
-        if !accepts_file(relative) {
-            return None;
-        }
-        let file = local_files::regular_file(root, relative).ok()?;
-        if from_scan && !self.settings.persistent {
-            let meta = file.metadata().ok()?;
-            if ![meta.modified(), meta.created()]
-                .into_iter()
-                .flatten()
-                .any(|time| time.into_std() >= self.started_at)
-            {
-                return None;
-            }
-        }
-        let bytes = local_files::bounded_read(&file, self.settings.max_bytes).ok()?;
-        let path = self.settings.path.join(relative);
-        let receipt = Receipt {
-            path: Sha256::digest(path.to_str()?.as_bytes()).into(),
-            content: Sha256::digest(&bytes).into(),
-        };
-        Some((bytes, receipt))
     }
 }
 
@@ -666,6 +663,20 @@ impl WatchSettings {
             return Err(changed_folder());
         }
         Ok(root)
+    }
+
+    fn read_file(&self, root: &Dir, relative: &Path) -> io::Result<(Vec<u8>, Receipt)> {
+        let path = self.path.join(relative);
+        let path = path
+            .to_str()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 file path"))?;
+        let file = local_files::regular_file(root, relative)?;
+        let bytes = local_files::bounded_read(&file, self.max_bytes)?;
+        let receipt = Receipt {
+            path: Sha256::digest(path.as_bytes()).into(),
+            content: Sha256::digest(&bytes).into(),
+        };
+        Ok((bytes, receipt))
     }
 }
 
@@ -789,6 +800,39 @@ fn queue_event(
 struct Scan {
     stack: Vec<ScanFolder>,
     partial: bool,
+}
+
+fn session_baseline(
+    settings: &WatchSettings,
+    root: &Dir,
+    stop: &CancellationToken,
+) -> Result<HashMap<Fingerprint, Fingerprint>> {
+    let mut files = HashMap::new();
+    let mut scan = Scan::new(root)?;
+    while !scan.stack.is_empty() {
+        for relative in scan.next(stop) {
+            match settings.read_file(root, &relative) {
+                Ok((_, receipt)) => {
+                    files.insert(receipt.path, receipt.content);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::InvalidInput
+                            | io::ErrorKind::InvalidData
+                    ) => {}
+                Err(_) => return Err(cannot_watch()),
+            }
+        }
+        if stop.is_cancelled() {
+            return Err(Error::changed());
+        }
+        if scan.partial {
+            return Err(cannot_watch());
+        }
+    }
+    Ok(files)
 }
 
 struct ScanFolder {

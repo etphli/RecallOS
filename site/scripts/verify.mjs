@@ -42,7 +42,12 @@ const server = http.createServer(async (req, res) => {
     misses.push(p);
     res.writeHead(404).end();
   }
-}).listen(4411);
+});
+await new Promise((resolve, reject) => {
+  server.once("error", reject);
+  server.listen(0, "127.0.0.1", resolve);
+});
+const origin = "http://127.0.0.1:" + server.address().port;
 
 const results = [];
 const check = (name, ok, detail = "") => {
@@ -56,7 +61,7 @@ try {
   await page.setViewport({ width: 1440, height: 900 });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
-  await page.goto("http://localhost:4411/RecallOS/", { waitUntil: "networkidle2" });
+  await page.goto(origin + "/RecallOS/", { waitUntil: "networkidle2" });
   await page.screenshot({ path: path.join(shots, "site-desktop.png") });
 
   for (const src of ["assets/trailer-explore.mp4", "assets/trailer-chat.mp4"]) {
@@ -73,12 +78,12 @@ try {
   }
 
   const links = await page.$$eval("a[href]", (as) => as.map((a) => ({ text: a.textContent.trim(), href: a.getAttribute("href"), abs: a.href })));
-  const local = links.filter((l) => l.abs.startsWith("http://localhost:4411/"));
+  const local = links.filter((l) => l.abs.startsWith(origin + "/"));
   for (const l of local) {
     const res = await fetch(l.abs.split("#")[0]);
-    check(`link "${l.text}" -> ${l.href}`, res.ok && l.abs.startsWith("http://localhost:4411/RecallOS/"), String(res.status));
+    check(`link "${l.text}" -> ${l.href}`, res.ok && l.abs.startsWith(origin + "/RecallOS/"), String(res.status));
   }
-  const external = links.filter((l) => !l.abs.startsWith("http://localhost:4411/"));
+  const external = links.filter((l) => !l.abs.startsWith(origin + "/"));
   check("external links point at the GitHub repo and releases", external.every((l) => l.abs.startsWith("https://github.com/etphli/RecallOS")) && external.some((l) => l.abs === "https://github.com/etphli/RecallOS/releases"), [...new Set(external.map((l) => l.abs))].join(", "));
 
   await page.setViewport({ width: 390, height: 844 });
@@ -91,7 +96,7 @@ try {
   await app.setViewport({ width: 1440, height: 900 });
   const appErrors = [];
   app.on("pageerror", (e) => appErrors.push(String(e)));
-  await app.goto("http://localhost:4411/RecallOS/demo/", { waitUntil: "networkidle0" });
+  await app.goto(origin + "/RecallOS/demo/", { waitUntil: "networkidle0" });
   await app.waitForSelector(".web-canvas", { timeout: 15000 });
   await sleep(3000);
   const counts = await app.$eval(".web-stats", (el) => el.textContent);

@@ -136,23 +136,29 @@ fn watch_scan_skips_old_files_for_a_session_and_does_not_follow_links() {
     let folder = tempfile::tempdir().unwrap();
     let hub = test_hub::hub("http://127.0.0.1:7431".into(), data.path());
 
-    fs::write(folder.path().join("old.md"), "Already here").unwrap();
+    let old = folder.path().join("old.md");
+    let new = folder.path().join("new.md");
+    let timestamp = SystemTime::now() + Duration::from_secs(3600);
+    let write = |path: &Path, contents: &str| {
+        let mut file = fs::File::create(path).unwrap();
+        file.write_all(contents.as_bytes()).unwrap();
+        file.set_modified(timestamp).unwrap();
+    };
+    write(&old, "Already here");
+    let original_mtime = fs::metadata(&old).unwrap().modified().unwrap();
     fs::create_dir(folder.path().join("target")).unwrap();
     fs::write(folder.path().join("target/ignored.md"), "Ignored").unwrap();
-    let watch = Watch::new(settings(folder.path(), &hub, false), &hub.stopped);
+    let watch = hub
+        .watches
+        .add(settings(folder.path(), &hub, false), &hub.stopped)
+        .unwrap();
     let root = watch.settings.open_checked_root().unwrap();
     assert!(watch
-        .extract(&hub, &root, Path::new("old.md"), Uuid::nil(), true)
+        .extract(&hub, &root, Path::new("old.md"), Uuid::nil())
         .unwrap()
         .is_none());
 
-    fs::write(folder.path().join("new.md"), "New notes").unwrap();
-    let record = watch
-        .extract(&hub, &root, Path::new("new.md"), Uuid::nil(), true)
-        .unwrap()
-        .unwrap();
-    assert_eq!(record.record["raw_text"], "New notes");
-    assert_eq!(record.record["domain_id"], "school");
+    write(&new, "New notes");
 
     #[cfg(unix)]
     {
@@ -164,13 +170,7 @@ fn watch_scan_skips_old_files_for_a_session_and_does_not_follow_links() {
         .unwrap();
         std::os::unix::fs::symlink(external.path(), folder.path().join("linked")).unwrap();
         assert!(watch
-            .extract(
-                &hub,
-                &root,
-                Path::new("linked/other.md"),
-                Uuid::nil(),
-                false
-            )
+            .extract(&hub, &root, Path::new("linked/other.md"), Uuid::nil())
             .unwrap()
             .is_none());
     }
@@ -181,6 +181,42 @@ fn watch_scan_skips_old_files_for_a_session_and_does_not_follow_links() {
         collected,
         [PathBuf::from("new.md"), PathBuf::from("old.md")]
     );
+    let rescan = Rescan::default();
+    let prepared = watch
+        .prepare(&hub, &root, collected, Uuid::nil(), true, &rescan)
+        .unwrap();
+    assert_eq!(prepared.len(), 1);
+    assert_eq!(prepared[0].record["raw_text"], "New notes");
+    assert_eq!(prepared[0].record["domain_id"], "school");
+    watch.acknowledge(&hub, &prepared).unwrap();
+
+    // The edit keeps the same size and modification time, with no live event.
+    write(&old, "Edited notes");
+    assert_eq!(
+        fs::metadata(&old).unwrap().modified().unwrap(),
+        original_mtime
+    );
+    let mut scan = Scan::new(&root).unwrap();
+    let edited = watch
+        .prepare(
+            &hub,
+            &root,
+            scan.next(&watch.stop),
+            Uuid::nil(),
+            true,
+            &rescan,
+        )
+        .unwrap();
+    assert_eq!(edited.len(), 1);
+    assert_eq!(edited[0].record["raw_text"], "Edited notes");
+    watch.acknowledge(&hub, &edited).unwrap();
+
+    write(&old, "Already here");
+    let reverted = watch
+        .extract(&hub, &root, Path::new("old.md"), Uuid::nil())
+        .unwrap()
+        .unwrap();
+    assert_eq!(reverted.record["raw_text"], "Already here");
     watch.stop.cancel();
     assert!(Scan::new(&root).unwrap().next(&watch.stop).is_empty());
 }
@@ -212,8 +248,15 @@ fn changed_or_symlinked_root_is_rejected() {
 
 #[tokio::test]
 async fn overflow_requests_a_scan_that_finds_the_dropped_path() {
+    let data = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().canonicalize().unwrap();
+    let hub = test_hub::hub("http://127.0.0.1:7431".into(), data.path());
+    fs::write(path.join("old.md"), "Existing notes").unwrap();
+    let watch = hub
+        .watches
+        .add(settings(&path, &hub, false), &hub.stopped)
+        .unwrap();
     let (send, mut receive) = mpsc::channel(1);
     let rescan = Rescan::default();
     for name in ["first.md", "dropped.md"] {
@@ -225,17 +268,26 @@ async fn overflow_requests_a_scan_that_finds_the_dropped_path() {
             Ok(Event::new(EventKind::Any).add_path(path.join(name))),
         );
     }
-    assert_eq!(receive.try_recv().unwrap(), PathBuf::from("first.md"));
+    let first = receive.try_recv().unwrap();
+    assert_eq!(first, PathBuf::from("first.md"));
     assert!(receive.try_recv().is_err());
     tokio::time::timeout(Duration::from_secs(1), rescan.wake.notified())
         .await
         .unwrap();
     assert!(rescan.pending.load(Ordering::Relaxed));
-    let root = open_root(&path).unwrap();
-    assert!(Scan::new(&root)
-        .unwrap()
-        .next(&CancellationToken::new())
-        .contains(&PathBuf::from("dropped.md")));
+    let root = watch.settings.open_checked_root().unwrap();
+    let live = watch
+        .prepare(&hub, &root, vec![first], Uuid::nil(), false, &rescan)
+        .unwrap();
+    assert_eq!(live.len(), 1);
+    watch.acknowledge(&hub, &live).unwrap();
+
+    let candidates = Scan::new(&root).unwrap().next(&watch.stop);
+    let recovered = watch
+        .prepare(&hub, &root, candidates, Uuid::nil(), true, &rescan)
+        .unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].record["raw_text"], "dropped.md");
 }
 
 #[tokio::test]
