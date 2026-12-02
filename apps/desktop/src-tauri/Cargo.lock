@@ -4018,7 +4018,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "recallos-codex"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "recallos-core",
@@ -4033,7 +4033,7 @@ dependencies = [
 
 [[package]]
 name = "recallos-connectors"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4064,7 +4064,7 @@ dependencies = [
 
 [[package]]
 name = "recallos-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -4077,7 +4077,7 @@ dependencies = [
 
 [[package]]
 name = "recallos-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -4090,6 +4090,7 @@ dependencies = [
  "open",
  "pdf-extract",
  "quick-xml",
+ "recallos-codex",
  "recallos-connectors",
  "recallos-core",
  "recallos-hub",
@@ -4115,7 +4116,7 @@ dependencies = [
 
 [[package]]
 name = "recallos-hub"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "clap",
