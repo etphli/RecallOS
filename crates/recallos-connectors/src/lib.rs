@@ -5,6 +5,7 @@ pub mod google;
 pub mod imports;
 pub mod microsoft;
 pub mod organato;
+pub mod provider_exports;
 
 mod document;
 mod http;
@@ -30,6 +31,10 @@ pub enum Error {
     Http(u16),
     #[error("request timed out or failed")]
     Transport,
+    #[error(
+        "Excel CSV separator is ambiguous. Add sep=; or sep=, on its own first line and retry."
+    )]
+    AmbiguousDelimiter,
     #[error("upstream response or export was invalid")]
     Format,
     #[error("upstream or import exceeded its size or pagination limit")]

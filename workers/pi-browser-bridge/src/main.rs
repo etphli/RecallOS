@@ -197,7 +197,7 @@ async fn sync(
             .map_err(|error| ("error", "Could not read the worker cursor.", error))?;
         let source = config
             .source
-            .connector(config.scope(domain_id), secrets)
+            .connector(config.scope(domain_id), secrets, &config.state_dir)
             .await
             .map_err(source_error)?;
         let synced = source
@@ -294,6 +294,10 @@ fn source_error(error: Box<dyn std::error::Error + Send + Sync>) -> Failure {
         Some(Error::Http(401) | Error::Reauth) => (
             "needs_reauth",
             "Renew authorization or import an approved export.",
+        ),
+        Some(Error::AmbiguousDelimiter) => (
+            "error",
+            "Excel CSV separator is ambiguous. Add sep=; or sep=, on its own first line and retry.",
         ),
         Some(Error::Http(403)) => (
             "error",

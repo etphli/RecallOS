@@ -4,13 +4,19 @@
 
 RecallOS keeps a private knowledge graph for school, projects and personal work. Browse connections in a 3D web, follow a source back to its document, or ask Chat to propose an edit. A Raspberry Pi hosts the database. The desktop app runs on macOS and Windows.
 
-[Desktop downloads](https://github.com/etphli/RecallOS/releases) · [Interactive preview](https://etphli.github.io/RecallOS/)
+[Desktop downloads](https://github.com/etphli/RecallOS/releases) · [Interactive demo](https://etphli.github.io/RecallOS/demo/) · [Trailers](https://etphli.github.io/RecallOS/#trailers) · [Integration guide for AI agents](docs/agent-integration.md)
+
+Watch **Explore the graph** (24 seconds) or **Edit with Chat** (32 seconds). [Graph trailer (MP4)](https://etphli.github.io/RecallOS/assets/trailer-explore.mp4) · [Chat trailer (MP4)](https://etphli.github.io/RecallOS/assets/trailer-chat.mp4)
 
 ## Install RecallOS
 
 Download the DMG for an Apple Silicon Mac, or the x64 MSI or setup EXE for Windows. Open the DMG and drag RecallOS into Applications, or run one of the Windows installers. The macOS build uses ad-hoc signing and the Windows installers are unsigned. Every release includes SHA-256 checksums.
 
 On first launch, the sample workspace lets you explore fictional data. To use your own graph, open the connection menu and pair the app with your hub. Close the main window to keep it running in the tray. The connection menu also has a start-at-login setting.
+
+## Find a connector
+
+Open **Connectors** and search by provider, category or format. The catalog includes 61 sources. Choose **API sync** for connections such as GitHub and Google Drive, or **Exported file** to bring in Obsidian notes, Jira issues, calendar events, browser bookmarks and other exports. Open a source for its export instructions. On a paired desktop with write access, choose a destination domain and a file, then confirm the import. You can also run an import worker on your Pi. [Connector setup](docs/connectors.md)
 
 ## Build the desktop locally
 

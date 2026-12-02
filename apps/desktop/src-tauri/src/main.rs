@@ -5,6 +5,7 @@ mod chat;
 mod connection;
 mod credentials;
 mod edits;
+mod export_import;
 mod local_files;
 mod transport;
 mod watch_store;
@@ -137,6 +138,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(autostart.build())
         .manage(local_files::DialogGate::new(()))
+        .manage(export_import::ImportGate::default())
         .manage(edits::Edits::default())
         .manage(chat::Streams::default())
         .invoke_handler(tauri::generate_handler![
@@ -153,6 +155,7 @@ fn main() {
             edits::preview_file_edit,
             edits::apply_file_edit,
             edits::undo_file_edit,
+            export_import::import_provider_export,
             chat::stream_chat,
             chat::cancel_chat,
             open_pi_viewer,

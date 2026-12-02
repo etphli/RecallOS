@@ -152,6 +152,46 @@ try {
   await page.waitForFunction(() => !document.querySelector(".modal"), { timeout: 3000 }).catch(() => {});
   check("Microsoft sign-in dialog closes without claiming success", !(await page.$(".modal")));
 
+  // 8b. The connector catalog is searchable and says how each source's data arrives.
+  const rowNames = () => page.$$eval(".conn-row .conn-name", (els) => els.map((e) => e.textContent));
+  const totalRows = (await rowNames()).length;
+  check("catalog lists built-in sources and export presets", totalRows >= 50, `${totalRows} rows`);
+  await page.keyboard.press("/");
+  check("slash focuses connector search", await page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Search connectors"));
+  await page.keyboard.type("csv");
+  await sleep(100);
+  const csvRows = await page.$$eval(".conn-row", (rows) => rows.map((r) => [r.querySelector(".conn-name")?.textContent, !!r.querySelector('.cov[data-c="export"]')]));
+  check("search by file type finds exported-file presets", csvRows.length > 0 && csvRows.every(([, exp]) => exp), csvRows.map(([n]) => n).join(", "));
+  await page.keyboard.press("Escape");
+  await page.click('.coverage-opt[data-c="sync"]');
+  await sleep(100);
+  const syncOnly = await page.$$eval(".conn-row", (rows) => rows.every((r) => r.querySelector('.cov[data-c="sync"]')) && rows.length);
+  check("API sync filter shows only sources that sync", syncOnly >= 6 && syncOnly < totalRows, `${syncOnly} rows`);
+  await page.click('.coverage-opt[data-c="sync"]');
+  await page.type('input[aria-label="Search connectors"]', "zzzz");
+  await page.waitForSelector(".catalog-empty");
+  await page.click(".catalog-empty .btn");
+  check("empty search offers a reset that restores the catalog", (await rowNames()).length === totalRows);
+  await page.type('input[aria-label="Search connectors"]', "obsidian");
+  await page.click('.conn-row .conn-actions .btn.ghost');
+  await page.waitForSelector(".setup-guide pre");
+  const presetConfig = await page.$$eval(".setup-guide pre", (els) => els.map((e) => e.textContent).join("\n"));
+  check("export preset setup uses provider_export with an absolute path",
+    presetConfig.includes('"type": "provider_export"') && presetConfig.includes('"provider": "obsidian"') && presetConfig.includes('"path": "/var/lib/recallos-obsidian/inbox/notes"'));
+  await page.screenshot({ path: `${OUT}connectors-preset.png` });
+  await page.click('.conn-row .conn-actions .btn.ghost');
+  await page.$eval('input[aria-label="Search connectors"]', (el) => el.focus());
+  await page.keyboard.press("Escape");
+  await page.setViewport({ width: 390, height: 844 });
+  await sleep(300);
+  // Any element poking past the right edge would make the page scroll sideways.
+  const overflow = await page.$eval(".view", (view) =>
+    Math.ceil(Math.max(view.scrollWidth - view.clientWidth, ...[...view.querySelectorAll("*")].map((el) => el.getBoundingClientRect().right - window.innerWidth))));
+  check("connectors fit a 390px window without sideways scroll", overflow <= 0, `${overflow}px`);
+  await page.screenshot({ path: `${OUT}connectors-390.png` });
+  await page.setViewport({ width: 1440, height: 900 });
+  await sleep(300);
+
   await page.click('.tabs button:nth-child(5)');
   await page.waitForSelector(".matrix tbody tr");
   await sleep(5500);

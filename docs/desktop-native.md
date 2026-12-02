@@ -8,6 +8,7 @@ Import `invoke` from `@tauri-apps/api/core`. These commands are available to the
 | `connection_info` | Omit | `{ url: string \| null, status: "disconnected" \| "online" \| "offline" }` from an authenticated hub check |
 | `disconnect_hub` | Omit | `{ url: null, status: "disconnected" }` |
 | `hub_request` | `{ method: string, path: string, body?: unknown }` | `{ data: unknown, offline: boolean }`. A 204 returns `data: null` |
+| `import_provider_export` | `{ request: { provider, domainId, clientId, hubUrl } }` (strings) | Opens the native file picker and shows the source, record count, hub and destination for confirmation. Returns `{ confirmed: number }` or `null` on cancellation. Requires an online pairing with ingest access. |
 | `start_file_watch` | `{ domainId: string, maxBytes?: number, persistent?: boolean }` | A watcher after a native folder picker and confirmation, or `null` if the user cancels |
 | `open_pi_viewer` | Optional `port` from 1 to 65535 (default 16081) | Opens the loopback viewer on that port in the system browser |
 | `list_file_watches` | Omit | An array of watchers |

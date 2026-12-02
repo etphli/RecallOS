@@ -69,9 +69,9 @@ pub fn import(
     let extension = document::extension(path);
     match (format, extension.as_str()) {
         (ImportFormat::Outlook, "eml") => outlook_mail(&bytes, name, import_id, scope),
-        (ImportFormat::Outlook, "ics") => outlook_calendar(&bytes, name, scope),
+        (ImportFormat::Outlook, "ics") => calendar(&bytes, name, "outlook", "", scope),
         (ImportFormat::Claude, "json") => claude(&bytes, scope),
-        (ImportFormat::Breezer, "htm" | "html") => bookmarks(&bytes, scope),
+        (ImportFormat::Breezer, "htm" | "html") => bookmarks(&bytes, "breezer", "", scope),
         (
             ImportFormat::OneNote,
             "pdf" | "png" | "jpg" | "jpeg" | "md" | "markdown" | "txt" | "docx" | "html" | "htm",
@@ -199,10 +199,19 @@ fn mail_attachment(
     result.push(record)
 }
 
-fn outlook_calendar(bytes: &[u8], name: &str, scope: &Scope) -> Result<SyncResult> {
+pub(crate) fn calendar(
+    bytes: &[u8],
+    name: &str,
+    connector: &str,
+    prefix: &str,
+    scope: &Scope,
+) -> Result<SyncResult> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let mut result = SyncResult::default();
+    let mut valid_calendar = false;
     for calendar in ical::IcalParser::new(BufReader::new(Cursor::new(bytes))) {
         let calendar = calendar.map_err(|_| Error::Format)?;
+        valid_calendar = true;
         for event in calendar.events {
             let value = |key: &str| {
                 event
@@ -215,8 +224,8 @@ fn outlook_calendar(bytes: &[u8], name: &str, scope: &Scope) -> Result<SyncResul
             let instance = value("RECURRENCE-ID").unwrap_or_default();
             let identity = serde_json::to_vec(&(uid, instance)).map_err(|_| Error::Format)?;
             let mut record = IngestedRecord::new(
-                "outlook",
-                format!("ics:{}", hash(&identity)),
+                connector,
+                format!("{prefix}ics:{}", hash(&identity)),
                 scope,
                 "event",
                 value("SUMMARY").unwrap_or(name),
@@ -242,7 +251,7 @@ fn outlook_calendar(bytes: &[u8], name: &str, scope: &Scope) -> Result<SyncResul
                             .properties
                             .insert(target.into(), unescape_ical(value).into());
                         if source == "DTSTART"
-                            && let Some(date) = ical_date(value)
+                            && let Some(date) = ical_date(value, property.params.as_deref())
                         {
                             record.properties.insert("start_at".into(), date.into());
                         }
@@ -257,32 +266,36 @@ fn outlook_calendar(bytes: &[u8], name: &str, scope: &Scope) -> Result<SyncResul
             result.push(record)?;
         }
     }
-    if !bytes.starts_with(b"BEGIN:VCALENDAR") && result.records.is_empty() {
+    if !valid_calendar {
         return Err(Error::Format);
     }
     Ok(result)
 }
 
-fn ical_date(value: &str) -> Option<String> {
-    let date = value.get(..8)?;
-    if !date.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+fn ical_date(value: &str, params: Option<&[(String, Vec<String>)]>) -> Option<String> {
+    use chrono::{NaiveDate, NaiveDateTime, TimeZone, Utc};
+    if value.len() == 8 {
+        return NaiveDate::parse_from_str(value, "%Y%m%d")
+            .ok()
+            .map(|d| d.to_string());
     }
-    let date = format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..]);
-    let Some(time) = value.get(9..15) else {
-        return Some(date);
+    let local = NaiveDateTime::parse_from_str(value.trim_end_matches('Z'), "%Y%m%dT%H%M%S").ok()?;
+    let zone = params
+        .unwrap_or_default()
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("TZID"))
+        .and_then(|(_, values)| values.first());
+    let utc = if value.ends_with('Z') {
+        local.and_utc()
+    } else if let Some(name) = zone {
+        let zone: chrono_tz::Tz = name.trim_matches('"').parse().ok()?;
+        zone.from_local_datetime(&local)
+            .earliest()?
+            .with_timezone(&Utc)
+    } else {
+        return Some(local.format("%Y-%m-%dT%H:%M:%S").to_string());
     };
-    if !time.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    // Keep TZID in start_params. Local clock times carry no invented UTC offset.
-    Some(format!(
-        "{date}T{}:{}:{}{}",
-        &time[..2],
-        &time[2..4],
-        &time[4..],
-        if value.ends_with('Z') { "Z" } else { "" }
-    ))
+    Some(utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
 fn unescape_ical(text: &str) -> String {
@@ -357,7 +370,12 @@ fn claude(bytes: &[u8], scope: &Scope) -> Result<SyncResult> {
     Ok(result)
 }
 
-fn bookmarks(bytes: &[u8], scope: &Scope) -> Result<SyncResult> {
+pub(crate) fn bookmarks(
+    bytes: &[u8],
+    connector: &str,
+    prefix: &str,
+    scope: &Scope,
+) -> Result<SyncResult> {
     let source = std::str::from_utf8(bytes).map_err(|_| Error::Format)?;
     if !source
         .to_ascii_lowercase()
@@ -370,7 +388,7 @@ fn bookmarks(bytes: &[u8], scope: &Scope) -> Result<SyncResult> {
     let mut result = SyncResult::default();
     let mut seen = std::collections::HashSet::new();
     for anchor in page.select(&anchors) {
-        let Some(mut url) = anchor
+        let Some(url) = anchor
             .value()
             .attr("href")
             .and_then(|href| Url::parse(href).ok())
@@ -383,7 +401,6 @@ fn bookmarks(bytes: &[u8], scope: &Scope) -> Result<SyncResult> {
         {
             continue;
         }
-        url.set_fragment(None);
         if !seen.insert(url.clone()) {
             continue;
         }
@@ -394,8 +411,8 @@ fn bookmarks(bytes: &[u8], scope: &Scope) -> Result<SyncResult> {
             &title
         };
         let mut record = IngestedRecord::new(
-            "breezer",
-            hash(url.as_str().as_bytes()),
+            connector,
+            format!("{prefix}{}", hash(url.as_str().as_bytes())),
             scope,
             "note",
             title,
