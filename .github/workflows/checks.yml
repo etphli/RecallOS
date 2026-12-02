@@ -86,11 +86,15 @@ jobs:
           try {
             $app = Get-ChildItem "$env:ProgramFiles/RecallOS" -Filter *.exe -Recurse | Select-Object -First 1
             if (!$app) { throw 'The installer did not produce an application executable' }
+            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-address=127.0.0.1 --remote-debugging-port=19422'
+            $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'recallos-webview-fixture'
             $process = Start-Process $app.FullName -PassThru
             Start-Sleep -Seconds 6
             if ($process.HasExited) { throw "Application exited $($process.ExitCode)" }
-            Stop-Process -Id $process.Id
+            node scripts/windows-installed.mjs
+            if ($LASTEXITCODE -ne 0) { throw 'The installed app failed its WebView2 test' }
           } finally {
+            if ($process -and !$process.HasExited) { Stop-Process -Id $process.Id }
             Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /norestart" -Wait
           }
       - uses: actions/upload-artifact@v4

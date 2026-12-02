@@ -55,6 +55,7 @@ void main() {
     else if (vFlag > 1.5) col = mix(vColor, vec3(1.0), 0.4);
   }
   gl_FragColor = vec4(col, disc);
+  #include <colorspace_fragment>
 }`;
 const PICK_VERT = /* glsl */ `
 attribute float aSize;
@@ -322,8 +323,8 @@ export class GraphScene {
 
   private setEdgeOpacity(dimmed: boolean) {
     const base = this.ids.length > 3000 ? 0.09 : 0.26;
-    if (this.lines) (this.lines.material as THREE.LineBasicMaterial).opacity = dimmed ? base * 0.35 : base;
-    if (this.crossLines) (this.crossLines.material as THREE.LineBasicMaterial).opacity = dimmed ? base * 0.15 : base * 0.42;
+    if (this.lines) (this.lines.material as THREE.LineBasicMaterial).opacity = dimmed ? base * 0.65 : base;
+    if (this.crossLines) (this.crossLines.material as THREE.LineBasicMaterial).opacity = dimmed ? base * 0.32 : base * 0.55;
   }
 
   private buildClusterLabels() {
@@ -640,7 +641,7 @@ export class GraphScene {
         if (!s[3]) return void (el.style.display = "none");
         this.v.set(s[0] / s[3], s[4] + 16, s[2] / s[3]).project(this.camera);
         el.style.display = this.v.z < 1 ? "" : "none";
-        el.style.opacity = this.selected < 0 ? "1" : "0.45";
+        el.style.opacity = this.selected < 0 ? "1" : "0.82";
         el.style.transform = `translate(-50%, -100%) translate(${(this.v.x * 0.5 + 0.5) * w}px, ${(-this.v.y * 0.5 + 0.5) * h}px)`;
       });
     }

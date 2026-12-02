@@ -36,10 +36,26 @@ export function App() {
   // Connectors needing attention, for the tab count.
   useEffect(() => {
     if (!booted) return;
-    const load = () => services.hub.connectors().then((c) => setNeeds(c.filter((x) => x.status !== "connected").length), () => {});
+    let active = true;
+    const load = async () => {
+      try {
+        const { workers, connectors } = await services.hub.connectorOverview();
+        if (!active) return;
+        const managed = new Set(workers.map(worker => worker.connector));
+        const legacy = connectors.filter(source => !managed.has(source.connector) && source.status !== "connected");
+        const attention = workers.filter(worker =>
+          !worker.worker_authorized || worker.activity === "expired" ||
+          (worker.continuous && !worker.online) ||
+          (worker.last_run && worker.last_run.status !== "connected"),
+        );
+        setNeeds(legacy.length + attention.length);
+      } catch {
+        if (active) setNeeds(0);
+      }
+    };
     void load();
-    const t = setInterval(load, 60000);
-    return () => clearInterval(t);
+    const timer = setInterval(load, 60000);
+    return () => { active = false; clearInterval(timer); };
   }, [booted, mode, view]);
 
   useEffect(() => {

@@ -45,7 +45,7 @@ The example uses a synthetic OneNote export. Create a hub token with `auto_with_
 }
 ```
 
-Keep `device` stable and distinct per upstream account or device. Use a unique state directory per worker instance. A OneNote export or Claude summary defaults to its file stem as its identity. Set `import_id` to keep the identity when renaming the file, or to distinguish two files with the same name. Outlook uses the message or calendar event ID when available.
+Keep `device` stable and distinct for each configuration of a connector. Connectors shows one worker per connector and device ID, so two OneNote accounts need different IDs. Use a unique state directory per worker. A OneNote export or Claude summary defaults to its file stem as its identity. Set `import_id` to keep the identity when renaming the file, or to distinguish two files with the same name. Outlook uses the message or calendar event ID when available.
 
 Run without `--once` to poll at the configured interval. Local folders also trigger a scan on filesystem changes. The folder walker ignores symbolic links and paths under `.git`, `node_modules`, `target`, `build`, and `.next`. Each scan sends the current projection and the hub deduplicates it. PDF extraction reads the text layer. Scans of handwritten or image-only pages need an export with a searchable text layer.
 
@@ -99,9 +99,21 @@ Extract `conversations.json` from the Claude data download and select that file.
 
 In Breezer, export the bookmarks you want to share through Bookmark Manager and select the HTML file. The importer records HTTP and HTTPS links. To carry notes from a research page, save the notes in a selected local folder. Breezer's existing assistant host and tool registry remain under the browser's own authority.
 
+## Manage workers in Connectors
+
+Upgrade the hub and worker together. Each worker appears after its first authorized check-in. A hub administrator with `auto_with_undo` and access to the worker’s routing domains can choose its default domain and request a sync. The worker token needs `auto_with_undo`, access to its configured default and any Drive folder domains, and access to the new default. Keep grants for prior domains if the worker still updates records there.
+
+- **Default domain** applies on the next run. A desktop selection takes precedence over the config’s `domain` field for newly seen records. Drive folder rules still take priority. Existing sources and nodes keep their domains. A sync skips new links across those domains.
+- **Sync now** queues one request for the selected worker. A running request or an existing queue entry blocks another request. Workers normally check in within five seconds. The hub keeps a queued request across restarts and expires it after two minutes. Workers that have missed check-in for 30 seconds and `--once` imports cannot accept new manual requests.
+- **Last run** reports the worker’s acknowledged result. A stopped worker can leave an interrupted run visible for up to six minutes before the hub reports a failure. Existing imports remain available when the source asks for authorization or a run fails.
+
+Use one running process per connector and device ID. A replacement process can take over that ID with the same token after the prior check-in or run expires. Revoking the token removes its worker registrations and settings. Older worker reports are status only.
+
+The worker can read API keys, hub tokens and OAuth refresh tokens from plaintext files. Restrict file access to the worker account and use encrypted storage to protect the files at rest. The [optional Microsoft browser workspace](pi-interactive.md) encrypts its profile and downloads when the vault is locked. Sign in there and run the documented import command for a selected export.
+
 ## Sync behavior
 
-The worker verifies the hub grant before fetching content, sends parents before dependent records, and advances a cursor after the hub acknowledges every batch and the status write. A failed batch can replay, using the same source keys and content hashes to avoid duplicate nodes.
+The worker verifies the hub grant before fetching content, sends parents before dependent records, and saves a cursor after the hub acknowledges every batch. It then reports the run result. A failed batch can replay using the same source keys and content hashes to avoid duplicate nodes.
 
 Documents and manual export files have a 20 MiB input limit. The worker projects up to 128 KiB of text per record. A scan supports up to 10,000 records and 96 MiB of projected data. Organato stores due instants and local due dates as supplied, retaining the time information needed for Australia/Sydney dates. Drive and Calendar rebuild their cursors after HTTP 410. Deleted, archived, cancelled and inaccessible records do not cause automatic deletion from RecallOS through this ingest path. Use the hub's archive operation for data you want to remove from active views.
 
