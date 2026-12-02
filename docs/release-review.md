@@ -34,3 +34,34 @@ Reviewers scored the working app, its public preview and the evidence available 
 The two Sol reviewers independently reproduced stale data after access changes. The fixes refresh the authorized graph after sync, on reconnect and while the app is open. Losing a grant clears the previous workspace. Other reproductions covered typed properties changing on blur, links missing after undo, stale imported links, incomplete diffs and a failed file undo consuming its handle. Regression tests now exercise each case.
 
 The subsequent candidate adds bounded chat follow-ups, scoped source-text search, text-only hybrid ranking, in-place token rotation and startup questions triggered by real imports. Startup questions show the source and have their own row above the status bar.
+
+## Round 2
+
+The panel reviewed `de1305d`. It found an offline search regression, a Windows watch failure on coarse timestamps, and an incorrect variable in MCP setup. Opus also identified notifications stacking over the inspector and inconsistent domain colours. Publication was pending during this review.
+
+| Feature | GPT-6.1 Sol | GPT-6.2 Sol | Gemini 4 Hydrogen | Claude Opus 5.5 |
+| --- | ---: | ---: | ---: | ---: |
+| First launch, pairing and sample workspace | 8.5 | 8.5 | 9 | 8 |
+| 3D Web, filtering and large graphs | 8.5 | 9 | 9 | 9 |
+| Tree, backlinks, sources and editing | 8.5 | 8.5 | 9.5 | 8 |
+| Search and keyboard navigation | 8.5 | 7.5 | 9 | 8 |
+| Chat streaming, reasoning summaries and cancellation | 8 | 8 | 9.2 | 8 |
+| Graph previews, conflicts and undo | 8.5 | 8.5 | 9.5 | 8.5 |
+| Selected-file edits and undo | 8.5 | 8.5 | 8.8 | 8 |
+| Startup questions | 8.5 | 8.5 | 9 | 7 |
+| Folder watching and background operation | 8 | 7 | 8.5 | 7 |
+| Offline cache, reconnect and revocation | 8.5 | 7.5 | 9 | 7 |
+| Organato and Canvas | 7.5 | 7 | 8 | 7.5 |
+| Microsoft sources and Pi session | 7.5 | 7 | 7.5 | 7 |
+| Google Drive, Gmail and Calendar | 7.5 | 7 | 7.5 | 7 |
+| GitHub, Claude and Breezer | 8 | 7.5 | 8.5 | 7.5 |
+| Sync controls and domain rules | 8.5 | 8.5 | 8.5 | 8 |
+| Client grants, audit, MCP and profile sharing | 7.5 | 8.5 | 9 | 8 |
+| Codex ingestion, profiles and hybrid search | 8 | 7.5 | 8.5 | 7.5 |
+| Accessibility and visual identity | 8 | 8.5 | 9 | 8 |
+| Installers, CI, Pi deployment and docs | 8 | 6.5 | 8.2 | 8 |
+| Website, demo and trailers | 9 | 7.5 | 8.5 | 8.5 |
+| **UX** | 7.8 | 8 | 8.8 | 7.8 |
+| **Functionality** | 8.2 | 7.8 | 8.7 | 7.6 |
+| **Visual quality** | 8.5 | 8.6 | 9.2 | 8.4 |
+| **Overall** | 8.1 | 8 | 8.9 | 7.8 |
