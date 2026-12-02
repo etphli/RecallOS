@@ -71,11 +71,17 @@ pub fn import(
         (ImportFormat::Outlook, "ics") => outlook_calendar(&bytes, name, scope),
         (ImportFormat::Claude, "json") => claude(&bytes, scope),
         (ImportFormat::Breezer, "htm" | "html") => bookmarks(&bytes, scope),
-        (ImportFormat::OneNote, "pdf" | "md" | "markdown" | "txt" | "docx" | "html" | "htm")
+        (
+            ImportFormat::OneNote,
+            "pdf" | "png" | "jpg" | "jpeg" | "md" | "markdown" | "txt" | "docx" | "html" | "htm",
+        )
         | (ImportFormat::Claude, "md" | "markdown" | "txt") => {
             let key = format!("export:{}", import_id.unwrap_or(name));
             let mut note = IngestedRecord::new(format.name(), key, scope, "note", name);
-            note.raw_text = document::extract(path, "", &bytes)?;
+            note.raw_text = match format {
+                ImportFormat::OneNote => document::extract_with_ocr(path, &bytes)?,
+                _ => document::extract(path, "", &bytes)?,
+            };
             let mut result = SyncResult::default();
             result.push(note)?;
             Ok(result)

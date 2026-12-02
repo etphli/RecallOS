@@ -109,10 +109,10 @@ function AssistantMsg({ turn }: { turn: AssistantTurn }) {
           ))}
         </ul>
       )}
-      {turn.summary && (
+      {(turn.summary || turn.status === "done") && (
         <details className="reasoning" open={open || (streaming && !turn.text)} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
           <summary>Reasoning summary</summary>
-          <p>{turn.summary}</p>
+          <p>{turn.summary || "The provider finished this turn without a public reasoning summary."}</p>
         </details>
       )}
       {(turn.text || streaming) && (

@@ -38,7 +38,7 @@ export const autostart = {
 
 export { isTauri };
 
-/** Hands http://127.0.0.1:16081/vnc.html to the system browser (docs/desktop-native.md). */
-export const openPiViewer = () => call<null>("open_pi_viewer");
+/** Open the SSH tunnel on its selected loopback port. */
+export const openPiViewer = (port: number) => call<null>("open_pi_viewer", { port });
 
 export const openSourceUrl = (url: string) => call<null>("open_source_url", { url });

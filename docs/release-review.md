@@ -65,3 +65,34 @@ The panel reviewed `de1305d`. It found an offline search regression, a Windows w
 | **Functionality** | 8.2 | 7.8 | 8.7 | 7.6 |
 | **Visual quality** | 8.5 | 8.6 | 9.2 | 8.4 |
 | **Overall** | 8.1 | 8 | 8.9 | 7.8 |
+
+## Round 3
+
+The panel reviewed `434a4b0` and the first live Pages deployment. The deployed demo still used an older bundle. The reviewers also identified an occasionally future-dated example, a custom Pi viewer port that required manually copying the URL, and the missing indication when an AI turn supplies no reasoning summary. Administrative recovery via the Pi CLI remains available.
+
+| Feature | GPT-6.1 Sol | GPT-6.2 Sol | Gemini 4 Hydrogen |
+| --- | ---: | ---: | ---: |
+| First launch, pairing and sample workspace | 8.5 | 8.5 | 9.2 |
+| 3D Web, filtering and large graphs | 8.5 | 9 | 9.2 |
+| Tree, backlinks, sources and editing | 8.5 | 8.5 | 9.5 |
+| Search and keyboard navigation | 9 | 8.5 | 9.5 |
+| Chat streaming, reasoning summaries and cancellation | 8.5 | 8 | 9.4 |
+| Graph previews, conflicts and undo | 9 | 8.5 | 9.5 |
+| Selected-file edits and undo | 8.5 | 8.5 | 9 |
+| Startup questions | 8.5 | 8.5 | 9.2 |
+| Folder watching and background operation | 8.5 | 8 | 9 |
+| Offline cache, reconnect and revocation | 9 | 8.5 | 9.4 |
+| Organato and Canvas | 8 | 7 | 8.2 |
+| Microsoft sources and Pi session | 7.5 | 7 | 7.8 |
+| Google Drive, Gmail and Calendar | 7.5 | 7 | 7.8 |
+| GitHub, Claude and Breezer | 8.5 | 8.5 | 8.8 |
+| Sync controls and domain rules | 8.5 | 8.5 | 8.8 |
+| Client grants, audit, MCP and profile sharing | 9 | 9 | 9.2 |
+| Codex ingestion, profiles and hybrid search | 8.5 | 8 | 9 |
+| Accessibility and visual identity | 8.5 | 9 | 9.2 |
+| Installers, CI, Pi deployment and docs | 8.5 | 8 | 8.5 |
+| Website, demo and trailers | 8.5 | 8 | 9 |
+| **UX** | 8.5 | 8.5 | 9 |
+| **Functionality** | 8.6 | 8.3 | 9 |
+| **Visual quality** | 8.7 | 8.8 | 9.3 |
+| **Overall** | 8.6 | 8.4 | 9.1 |

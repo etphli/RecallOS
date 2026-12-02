@@ -61,7 +61,7 @@ export function buildSeed(now = Date.now()): Seed {
       user_locked: extra.user_locked ?? false,
       archived: false,
       created_at: isoAt(now, -ageDays - 20),
-      updated_at: isoAt(now, -ageDays / 4),
+      updated_at: new Date(now - (ageDays / 4) * DAY).toISOString(),
     });
   };
 

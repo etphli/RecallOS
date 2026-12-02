@@ -5,6 +5,23 @@ use std::{
 
 use crate::{Error, MAX_FILE_BYTES, Result};
 
+mod ocr;
+
+pub(crate) fn extract_with_ocr(name: &Path, data: &[u8]) -> Result<String> {
+    if data.len() > MAX_FILE_BYTES {
+        return Err(Error::Limit);
+    }
+    let extension = extension(name);
+    if matches!(extension.as_str(), "png" | "jpg" | "jpeg") {
+        return ocr::image(&extension, data);
+    }
+    let text = extract(name, "", data)?;
+    if extension == "pdf" && text.trim().is_empty() {
+        return ocr::pdf(data);
+    }
+    Ok(text)
+}
+
 pub(crate) fn supported(path: &Path) -> bool {
     matches!(
         extension(path).as_str(),

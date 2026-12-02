@@ -10,6 +10,12 @@ On Debian or Raspberry Pi OS Bookworm or later, have an administrator install th
 sudo apt-get install python3 gocryptfs fuse3 chromium xvfb x11-utils openbox x11vnc websockify novnc
 ```
 
+To read scanned printouts, install the optional OCR tools on the Pi:
+
+```sh
+sudo apt-get install poppler-utils tesseract-ocr tesseract-ocr-eng
+```
+
 SSH to the Pi as the non-root user who will operate Chromium. Run `./pi-interactive/install.sh` from the extracted ARM archive or `./workers/pi-interactive/install.sh` from the checkout. This installs the workspace for that Linux user. The account needs a normal systemd user session over SSH and permission to use local SSH forwarding. Use a trusted, private Pi account with no other people using the same UID.
 
 Chromium’s profile, cache and downloads live under a passphrase-protected gocryptfs mount. Temporary browser files use the systemd user runtime directory in memory. Disable disk-backed swap or use encrypted swap to protect the browser’s memory at rest. Back up the `vault` directory when locked. Store the passphrase and recovery key separately from the Pi.
@@ -34,7 +40,11 @@ The viewer and VNC server listen on Pi loopback only. SSH carries the traffic ac
 
 In Outlook for the web, open a message and choose **More actions → Download** if the option is available. Use the EML output, or a calendar ICS file your school permits you to download. The connector reads EML and ICS. [Outlook export instructions](https://support.microsoft.com/en-us/outlook/mail/save-an-outlook-message-as-a-eml-file-a-pdf-file-or-as-a-draft)
 
-In OneNote for the web, select the page and use **File → Print** if available. In Chromium’s print preview, choose **Save to PDF** and save to the workspace’s Downloads folder. The connector reads searchable PDF, DOCX, Markdown, plain text and HTML exports. [OneNote export instructions](https://support.microsoft.com/en-us/onenote/onenote-for-web-help-and-learning/export-notes-as-a-pdf-in-onenote-for-the-web)
+In OneNote for the web, select the page and use **File → Print** if available. In Chromium’s print preview, choose **Save to PDF** and save to the workspace’s Downloads folder. The connector reads PDF, PNG, JPEG, DOCX, Markdown, plain text and HTML exports. [OneNote export instructions](https://support.microsoft.com/en-us/onenote/onenote-for-web-help-and-learning/export-notes-as-a-pdf-in-onenote-for-the-web)
+
+A PDF with a text layer uses that layer and skips OCR. For a PDF with no extracted text or a selected PNG or JPEG, the worker recognizes English text on the Pi and sends the extracted text to the configured hub. The scan and intermediate images stay on the Pi.
+
+OCR accepts up to eight pages per scanned PDF, rendered with a 2400-pixel longest side. PNG and JPEG inputs can have up to 16 megapixels and 8192 pixels on each side. OCR has a one-minute limit per file and accepts up to 128 KiB of recognized text. The terminal prints installation guidance when an OCR tool is missing. If a scan exceeds a limit, split or resize it. If OCR finds no text, try a clearer scan or a searchable export.
 
 Use the workspace Downloads directory printed by SSH. Its full path ends in `pi-interactive/unlocked/browser/Downloads`. Wait for the download to finish. Keep the original SSH window open and open a second SSH shell as the same Pi user.
 
@@ -65,7 +75,7 @@ Each input is limited to 20 MiB. The original file remains in the encrypted Down
 
 ## Desktop Connectors contract
 
-Use **Sign in to School Microsoft** for Outlook and OneNote. Ask for the SSH username and Tailscale host, and show the copyable command above. Keep the SSH and vault prompts in the user’s terminal. **Open browser workspace** opens the fixed external URL `http://127.0.0.1:16081/vnc.html` after the tunnel is running. The terminal prints the temporary viewer code. If port 16081 is busy on the desktop, choose a different local port in the SSH command and use that port in the viewer URL. The Pi port stays 16081.
+Use **Sign in to School Microsoft** for Outlook and OneNote. Ask for the SSH username and Tailscale host, and show the copyable command above. Keep the SSH and vault prompts in the user’s terminal. **Open browser workspace** opens the external loopback viewer on the selected local port (default `http://127.0.0.1:16081/vnc.html`) after the tunnel is running. The terminal prints the temporary viewer code. If port 16081 is busy on the desktop, choose a different local port in the SSH command and use that port in the viewer URL. The Pi port stays 16081.
 
 Use the same action for expired Microsoft access. Opening the viewer and completing sign-in are separate user actions. Hub connector health reports the result of the last import or Graph request. Microsoft web sign-in happens in the isolated browser and has no hub status or credentials API.
 
@@ -76,10 +86,13 @@ Include `workers/pi-interactive/` as `pi-interactive/` in each ARM archive and i
 Run the fixture tests from a checkout with an existing or freshly built connector worker.
 
 ```sh
-cargo build -p recallos-pi-browser-bridge
+cargo build -p recallos-pi-browser-bridge -p recallos-hub
 RECALLOS_TEST_WORKER="$PWD/target/debug/recallos-pi-browser-bridge" \
+  RECALLOS_TEST_HUB="$PWD/target/debug/recallos-hub" \
   python3 -B -m unittest discover -s workers/pi-interactive/tests -v
 cargo test -p recallos-connectors -p recallos-pi-browser-bridge
 ```
+
+With the optional OCR tools installed, the tests render synthetic printouts and check their imported text in a disposable hub.
 
 On a disposable Debian/Pi account, run the installer twice. Open the viewer through the SSH tunnel and connect with the temporary code. Confirm `ss -ltn` shows ports `15901` and `16081` on `127.0.0.1`. Leave a synthetic Markdown file in the workspace Downloads directory and import it into a test hub. Confirm its text appears in the selected domain. Press Ctrl+C, confirm the two listeners are gone and `findmnt --mountpoint "$HOME/.local/share/recallos/pi-interactive/unlocked"` returns no mount. Reopen and check that the fixture file is still there and that a fresh viewer code is required.

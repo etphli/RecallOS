@@ -9,7 +9,7 @@ Import `invoke` from `@tauri-apps/api/core`. These commands are available to the
 | `disconnect_hub` | Omit | `{ url: null, status: "disconnected" }` |
 | `hub_request` | `{ method: string, path: string, body?: unknown }` | `{ data: unknown, offline: boolean }`. A 204 returns `data: null` |
 | `start_file_watch` | `{ domainId: string, maxBytes?: number, persistent?: boolean }` | A watcher after a native folder picker and confirmation, or `null` if the user cancels |
-| `open_pi_viewer` | Omit | `null` after handing `http://127.0.0.1:16081/vnc.html` to the system browser |
+| `open_pi_viewer` | Optional `port` from 1 to 65535 (default 16081) | Opens the loopback viewer on that port in the system browser |
 | `list_file_watches` | Omit | An array of watchers |
 | `stop_file_watch` | `{ id: string }` | `null` |
 

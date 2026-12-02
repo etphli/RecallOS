@@ -27,7 +27,9 @@ WEB_PORT = 16081
 MAX_EXPORT_BYTES = 20 * 1024 * 1024
 FORMATS = {
     "outlook_export": {".eml", ".ics"},
-    "onenote_export": {".pdf", ".docx", ".md", ".markdown", ".txt", ".htm", ".html"},
+    "onenote_export": {
+        ".pdf", ".png", ".jpg", ".jpeg", ".docx", ".md", ".markdown", ".txt", ".htm", ".html",
+    },
 }
 
 

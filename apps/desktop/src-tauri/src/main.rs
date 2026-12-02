@@ -94,8 +94,9 @@ async fn open_source_url(url: String) -> Result<()> {
 }
 
 #[tauri::command]
-async fn open_pi_viewer() -> Result<()> {
-    open::that_detached("http://127.0.0.1:16081/vnc.html").map_err(|_| {
+async fn open_pi_viewer(port: Option<std::num::NonZeroU16>) -> Result<()> {
+    let port = port.map_or(16081, std::num::NonZeroU16::get);
+    open::that_detached(format!("http://127.0.0.1:{port}/vnc.html")).map_err(|_| {
         Error::new(
             "pi_viewer",
             "Could not open the Pi viewer in the system browser.",

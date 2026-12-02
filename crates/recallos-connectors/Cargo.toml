@@ -8,6 +8,7 @@ async-trait = "0.1"
 base64 = "0.22"
 html2text = "0.16"
 ical = "0.11"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 mailparse = "0.16"
 notify = "8"
 pdf-extract = "0.10"

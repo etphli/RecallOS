@@ -460,7 +460,7 @@ function SignInModal({ entry, onClose }: { entry: Entry; onClose: () => void }) 
       return;
     }
     try {
-      await openPiViewer();
+      await openPiViewer(Number(localPort));
     } catch (e) {
       toast(errText(e), "error");
     }
@@ -499,15 +499,11 @@ function SignInModal({ entry, onClose }: { entry: Entry; onClose: () => void }) 
           <li>
             With the tunnel running, open the browser workspace and enter the viewer code.
             <div className="inline" style={{ marginTop: 8 }}>
-              {localPort === String(PI_PORT) ? (
-                <button className="btn" disabled={!ready} onClick={openViewer}>Open browser workspace</button>
-              ) : (
-                <button className="btn" disabled={!ready} onClick={() => copy(viewer, "Viewer address")}>Copy viewer address</button>
-              )}
+              <button className="btn" disabled={!ready} onClick={openViewer}>Open browser workspace</button>
               <span className="mono muted" style={{ fontSize: 12.5 }}>{viewer}</span>
             </div>
           </li>
-          <li>Sign in and finish MFA. Download {entry.id === "outlook" ? "an approved EML message or ICS calendar file" : "an approved OneNote export, such as a searchable PDF"} to the workspace’s Downloads folder.</li>
+          <li>Sign in and finish MFA. Download {entry.id === "outlook" ? "an approved EML message or ICS calendar file" : "an approved OneNote export, such as a PDF or scanned image"} to the workspace’s Downloads folder.</li>
           <li>
             Keep the tunnel open and run <code>~/.local/bin/recallos-pi-interactive import CONFIG.json 'download filename'</code> in a second
             SSH session. The worker reports the import result here. Press Ctrl+C in the original terminal when you’re done to lock the vault.
