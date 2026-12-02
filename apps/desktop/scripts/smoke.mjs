@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import puppeteer from "puppeteer-core";
+import { checkExplorerKeyboard } from "./explorer-keyboard.mjs";
 
 const CHROME =
   process.env.CHROME_PATH ??
@@ -38,6 +39,7 @@ const check = (name, ok, detail = "") => {
 };
 
 try {
+  await checkExplorerKeyboard(browser, base, OUT);
   const page = await browser.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));

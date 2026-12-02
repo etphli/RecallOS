@@ -270,7 +270,7 @@ function RotateClient({ client, onClose }: { client: Client; onClose: () => void
       {rotation.kind === "issued" ? (
         <>
           <h2 id="rotate-title">New token for {client.name}</h2>
-          <p id="rotate-description">Copy this token before closing. Replace <span className="mono">RECALLOS_MCP_TOKEN</span> in {client.name}'s MCP config to restore its access.</p>
+          <p id="rotate-description">Copy the new hub token before closing. It is shown only once.</p>
           <div className="token-box">
             <code>{rotation.token}</code>
             <button
@@ -287,6 +287,18 @@ function RotateClient({ client, onClose }: { client: Client; onClose: () => void
             >Copy token</button>
           </div>
           {copyStatus && <p role="status">{copyStatus}</p>}
+          <ul className="steps">
+            <li>
+              <strong>Connector worker.</strong> Stop each worker using this token. If the config sets <code>credential_key_file</code>,
+              use <code>credential-import</code> with private standard input to replace the credential at <code>hub_token_file</code>.
+              Otherwise, update the private token file at that path. Restart the worker and check Connectors for its next check-in.
+            </li>
+            <li>
+              <strong>MCP adapter.</strong> For stdio, update <code>RECALLOS_MCP_TOKEN</code> in the app's MCP config and restart the adapter or its host app.
+              For HTTP, update the client's bearer token and restart any process that caches it.
+            </li>
+          </ul>
+          <p>Keep the token out of command arguments and logs.</p>
           <div className="actions">
             <button className="btn primary" onClick={dismiss}>Done</button>
           </div>
@@ -295,6 +307,15 @@ function RotateClient({ client, onClose }: { client: Client; onClose: () => void
         <>
           <h2 id="rotate-title">Rotate token for {client.name}?</h2>
           <p id="rotate-description">The current token stops working immediately. {client.name} keeps its permissions and access history.</p>
+          <ul className="steps">
+            <li>
+              <strong>Connector worker.</strong> Find <code>hub_token_file</code> in the worker config and make sure you can stop and restart each worker using this token.
+            </li>
+            <li>
+              <strong>MCP adapter.</strong> Find <code>RECALLOS_MCP_TOKEN</code> in the stdio config or the HTTP client's bearer setting.
+              Make sure you can restart any process that caches the token.
+            </li>
+          </ul>
           {rotation.kind === "confirm" && rotation.error && <p className="form-error" role="alert">{rotation.error}</p>}
           <div className="actions">
             <button ref={cancel} className="btn" aria-disabled={busy} onClick={dismiss}>Cancel</button>

@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import type { GraphNode } from "../api/types";
 import { useStore } from "../state/store";
 import { kindLabel } from "../lib/format";
 
 const PAGE = 200;
+const ROW = ".tree-hit, .kind-row, .leaf-row";
 
 /** Left rail: every domain → kind → node, with per-domain visibility. Shared by Web, Tree and Chat. */
 export function Explorer({ onChoose }: { onChoose?: () => void }) {
@@ -71,23 +73,65 @@ export function Explorer({ onChoose }: { onChoose?: () => void }) {
     onChoose?.();
   };
 
+  const navigate = (event: KeyboardEvent<HTMLDivElement>) => {
+    const { target: row, currentTarget: tree, key } = event;
+    if (!(row instanceof HTMLButtonElement) || !row.matches(ROW) ||
+        event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+
+    let next: HTMLButtonElement | null | undefined;
+    const expanded = row.getAttribute("aria-expanded");
+    switch (key) {
+      case "ArrowUp":
+      case "ArrowDown": {
+        const rows = Array.from(tree.querySelectorAll<HTMLButtonElement>(ROW));
+        next = rows[rows.indexOf(row) + (key === "ArrowDown" ? 1 : -1)];
+        break;
+      }
+      case "Home":
+        next = tree.querySelector<HTMLButtonElement>(ROW);
+        break;
+      case "End":
+        next = Array.from(tree.querySelectorAll<HTMLButtonElement>(ROW)).at(-1);
+        break;
+      case "ArrowLeft":
+        if (expanded === "true" && !filtering) row.click();
+        else next = row.closest('[role="group"]')?.parentElement?.querySelector<HTMLButtonElement>(ROW);
+        break;
+      case "ArrowRight":
+        if (expanded === "false") row.click();
+        else if (expanded === "true") {
+          next = row.closest('[role="treeitem"]')?.querySelector(':scope > [role="group"]')?.querySelector<HTMLButtonElement>(ROW);
+        }
+        break;
+      default:
+        return;
+    }
+
+    event.preventDefault();
+    if (next) {
+      next.focus({ preventScroll: true });
+      next.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  };
+
   return (
     <nav className="rail explorer" aria-label="Explorer">
       <div className="rail-head">
         <input className="field rail-filter" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter nodes" />
       </div>
       {view === "chat" && <p className="rail-hint">Click a node to add it as context.</p>}
-      <div className="tree" role="tree" aria-label="Knowledge tree">
+      <div className="tree" role="tree" aria-label="Knowledge tree" onKeyDown={navigate}>
         {domains.map((d) => {
           const kinds = groups.get(d.id);
           const total = kinds ? [...kinds.values()].reduce((a, l) => a + l.length, 0) : 0;
           if (filtering && !total) return null;
           const dOpen = filtering || open.has(d.id);
+          const expanded = kinds ? dOpen : undefined;
           const isHidden = hidden.has(d.id);
           return (
-            <div key={d.id} role="treeitem" aria-expanded={dOpen} className="tree-domain">
+            <div key={d.id} role="treeitem" aria-label={d.display_name} aria-expanded={expanded} className="tree-domain">
               <div className="tree-row domain-row" data-hidden={isHidden || undefined}>
-                <button className="tree-hit" aria-expanded={dOpen} onClick={() => toggle(d.id)}>
+                <button className="tree-hit" aria-expanded={expanded} onClick={() => toggle(d.id)}>
                   <Caret open={dOpen} />
                   <span className="mark" style={{ "--c": d.color } as React.CSSProperties} />
                   <span className="label">{d.display_name}</span>
@@ -110,7 +154,7 @@ export function Explorer({ onChoose }: { onChoose?: () => void }) {
                     const kOpen = filtering || open.has(key);
                     const limit = shown[key] ?? PAGE;
                     return (
-                      <div key={kind} role="treeitem" aria-expanded={kOpen}>
+                      <div key={kind} role="treeitem" aria-label={kindLabel(kind)} aria-expanded={kOpen}>
                         <button className="tree-row kind-row" aria-expanded={kOpen} onClick={() => toggle(key)}>
                           <Caret open={kOpen} />
                           <span className="label">{kindLabel(kind)}</span>

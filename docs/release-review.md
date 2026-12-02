@@ -1,4 +1,4 @@
-# RecallOS 0.1.0 release review
+# RecallOS release review
 
 Reviewers scored the working app, its public preview and the evidence available in each round. Scores are individual judgments out of ten. A fixture result indicates that a connector handled the tested data. Live account consent and school MFA require the account holder.
 
@@ -220,3 +220,65 @@ Both reviewers independently verified retention of legacy OCR evidence and succe
 | **Functionality** | 8.9 | 8.7 |
 | **Visual quality** | 8.9 | 8.9 |
 | **Overall** | 8.9 | 8.8 |
+
+## Round 8
+
+All three reviewers recommended releasing `eff1e96` once the tagged installers pass their launch checks and the downloads are verified. All 30 site checks passed, including keyboard navigation at 390 px. The panel noted that Tab is required to move through Explorer rows and that the narrow sheets leave the header accessible. The release workflow waits for published artifacts and checksum verification before deploying Pages. Mean overall score: 8.67/10.
+
+| Feature | GPT-6.1 Sol | GPT-6.2 Sol | Claude Opus 5.5 |
+| --- | ---: | ---: | ---: |
+| First launch, pairing and sample workspace | 8.7 | 8.5 | 8 |
+| 3D Web, filtering and large graphs | 8.5 | 9 | 9 |
+| Tree, backlinks, sources and editing | 9.1 | 9 | 8.5 |
+| Search and keyboard navigation | 9.2 | 9 | 8.5 |
+| Chat streaming, reasoning summaries and cancellation | 8.5 | 8.5 | 8 |
+| Graph previews, conflicts and undo | 9 | 9 | 8.5 |
+| Selected-file edits and undo | 8.5 | 8.5 | 8 |
+| Startup questions | 8.5 | 8.5 | 8 |
+| Folder watching and background operation | 9 | 9 | 7.5 |
+| Offline cache, reconnect and revocation | 9 | 8.5 | 8 |
+| Organato and Canvas | 8 | 7.5 | 7.5 |
+| Microsoft sources and Pi session | 8.7 | 8.5 | 7.5 |
+| Google Drive, Gmail and Calendar | 7.5 | 7.5 | 7 |
+| GitHub, Claude and Breezer | 9.2 | 9 | 8 |
+| Sync controls and domain rules | 8.8 | 9 | 8 |
+| Client grants, audit, MCP and profile sharing | 9 | 9 | 8.5 |
+| Codex ingestion, profiles and hybrid search | 8.5 | 8 | 7.5 |
+| Accessibility and visual identity | 9.2 | 9 | 8.5 |
+| Installers, CI, Pi deployment and docs | 9 | 8.5 | 8 |
+| Website, demo and trailers | 9.2 | 9 | 8.5 |
+| **UX** | 9 | 8.9 | 8.4 |
+| **Functionality** | 8.9 | 8.7 | 8.2 |
+| **Visual quality** | 8.9 | 8.9 | 8.6 |
+| **Overall** | 8.9 | 8.8 | 8.3 |
+
+## Round 9
+
+Reviewers used the merged 0.1.0 tag. A fresh native build with Keychain and a disposable hub passed nine first-use and authorization checks. The worker imported five public GitHub records. Scoped REST and MCP searches, immediate token rotation, stable node IDs and restart persistence passed. The rotation dialog incorrectly directed connector operators to an MCP config. Overall mean: 8.90/10.
+
+| Feature | GPT-6.1 Sol | GPT-6.2 Sol |
+| --- | ---: | ---: |
+| First launch, pairing and sample workspace | 9 | 8.5 |
+| 3D Web, filtering and large graphs | 8.5 | 9 |
+| Tree, backlinks, sources and editing | 9.1 | 9 |
+| Search and keyboard navigation | 9.2 | 9 |
+| Chat streaming, reasoning summaries and cancellation | 8.5 | 8.5 |
+| Graph previews, conflicts and undo | 9 | 9 |
+| Selected-file edits and undo | 8.5 | 8.5 |
+| Startup questions | 8.5 | 8.5 |
+| Folder watching and background operation | 9 | 9 |
+| Offline cache, reconnect and revocation | 9 | 8.5 |
+| Organato and Canvas | 8 | 7.5 |
+| Microsoft sources and Pi session | 8.7 | 8.5 |
+| Google Drive, Gmail and Calendar | 7.5 | 7.5 |
+| GitHub, Claude and Breezer | 9.2 | 9 |
+| Sync controls and domain rules | 8.8 | 9 |
+| Client grants, audit, MCP and profile sharing | 9.2 | 9 |
+| Codex ingestion, profiles and hybrid search | 8.5 | 8 |
+| Accessibility and visual identity | 9.2 | 9 |
+| Installers, CI, Pi deployment and docs | 9.2 | 8.5 |
+| Website, demo and trailers | 9.2 | 9 |
+| **UX** | 9 | 8.9 |
+| **Functionality** | 9 | 8.8 |
+| **Visual quality** | 8.9 | 8.9 |
+| **Overall** | 9 | 8.8 |
