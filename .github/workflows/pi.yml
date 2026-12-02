@@ -1,9 +1,6 @@
 name: Raspberry Pi
 on:
   workflow_call:
-  push:
-    branches: [build/recallos]
-    paths: ['crates/**', 'workers/**', 'deploy/pi/**', 'Cargo.*', '.github/workflows/pi.yml']
 permissions:
   contents: read
 jobs:
@@ -39,6 +36,9 @@ jobs:
           find target/${{ matrix.target }}/release -maxdepth 1 -name 'recallos-*' -type f -executable -exec cp {} pi/ \;
           cp -R deploy/pi/. pi/
           cp workers/pi-browser-bridge/systemd/*.service pi/
+          cp -R workers/pi-interactive pi/pi-interactive
+          mkdir pi/docs
+          cp docs/pi-interactive.md docs/connectors.md docs/pi.md pi/docs/
           tar -C pi -czf recallos-${{ matrix.target }}.tar.gz .
       - uses: actions/upload-artifact@v4
         with:

@@ -16,6 +16,9 @@ jobs:
       - run: cargo test --locked --workspace
       - run: cargo build --locked --workspace
       - run: python3 tests/hub_smoke.py target/debug/recallos-hub
+      - run: python3 -m unittest discover -s workers/pi-interactive/tests
+        env:
+          RECALLOS_TEST_WORKER: ${{ github.workspace }}/target/debug/recallos-pi-browser-bridge
   app:
     strategy:
       fail-fast: false
@@ -39,6 +42,16 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Exercise desktop flows in Chromium
+        if: runner.os == 'macOS'
+        run: npm run smoke
+      - name: Save UI evidence
+        if: always() && runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: apps/desktop/smoke-output/*.png
+          if-no-files-found: warn
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: npm run tauri -- build
       - name: Verify macOS disk image and launch bundled app

@@ -22,7 +22,14 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           mkdir release
-          find artifacts -type f -exec cp {} release/ \;
+          shopt -s globstar nullglob
+          for format in dmg msi exe; do
+            files=(artifacts/desktop-*/**/*."$format")
+            test "${#files[@]}" -ge 1
+            cp "${files[@]}" release/
+          done
+          cp artifacts/pi-aarch64-unknown-linux-gnu/*.tar.gz release/
+          cp artifacts/pi-armv7-unknown-linux-gnueabihf/*.tar.gz release/
           cd release
           sha256sum * > SHA256SUMS
           gh release create "$TAG" --verify-tag --repo "$GITHUB_REPOSITORY" --title "RecallOS $TAG" --generate-notes ./*

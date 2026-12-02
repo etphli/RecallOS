@@ -1,0 +1,14 @@
+[Unit]
+Description=RecallOS interactive Microsoft browser
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=%h/.local/bin/recallos-pi-interactive serve
+UMask=0077
+RuntimeDirectory=recallos-pi-interactive
+RuntimeDirectoryMode=0700
+TimeoutStartSec=50
+TimeoutStopSec=25
+KillMode=mixed
+LimitCORE=0

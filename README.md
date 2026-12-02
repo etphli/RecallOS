@@ -36,6 +36,7 @@ The first command prints a private pairing token. Enter the token and `http://12
 - [Native desktop commands and cache](docs/desktop-native.md)
 - [Codex and MCP integration](docs/ai.md)
 - [Connector setup](docs/connectors.md)
+- [Breezer profile sharing](docs/breezer.md)
 
 ```sh
 cargo test --locked --workspace

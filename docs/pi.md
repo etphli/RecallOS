@@ -14,6 +14,16 @@ sudo -u recallos /usr/local/lib/recallos/recallos-hub \
 
 Enter the address and token in the desktop app. Use AI & Access to issue a separate limited token for each external app. The Pi stores its database in `/var/lib/recallos`. The service starts at boot. To inspect its status, run `systemctl status recallos-hub`.
 
+### Connect over SSH
+
+When Tailscale HTTPS Serve is unavailable, use SSH forwarding to reach the same loopback listener. In a terminal on the desktop, run:
+
+```sh
+ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:18765:127.0.0.1:8765 PI_USER@PI_TAILSCALE_HOST
+```
+
+Keep this terminal open and pair the desktop with `http://127.0.0.1:18765`. The public demo never needs the hub token.
+
 ## Enable Codex
 
 Install Codex CLI on the Pi, or use a hub host that already has it. With npm, a dedicated installation prefix keeps the service independent of interactive shell settings.
