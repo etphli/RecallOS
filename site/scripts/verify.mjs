@@ -90,6 +90,17 @@ try {
   await sleep(400);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   check("no horizontal scroll at 390px", overflow <= 0, `${overflow}px`);
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+  const trailersLink = await page.$('nav a[href="#trailers"]');
+  check("Trailers is visible in the mobile navigation", !!trailersLink && await trailersLink.isVisible());
+  await trailersLink.click();
+  await page.waitForFunction(() => location.hash === "#trailers" && document.querySelector("#trailers").getBoundingClientRect().top < 100);
+  const films = await page.$$eval("#trailers figure", figures => figures.map(figure => ({
+    title: figure.querySelector("h3")?.textContent,
+    playable: !!figure.querySelector("video[controls]"),
+    direct: figure.querySelector("a")?.href === figure.querySelector("video")?.src,
+  })));
+  check("both named trailers have a player and a direct MP4 link", films.length === 2 && films.every(film => film.title && film.playable && film.direct));
   await page.screenshot({ path: path.join(shots, "site-mobile.png"), fullPage: true });
 
   const app = await browser.newPage();
@@ -133,6 +144,24 @@ try {
     const shown = tapped && await app.evaluate((n) => document.querySelector(`.tabs button:nth-child(${n})`).getAttribute("aria-current") === "page" && document.querySelector(".main .pane:not([hidden])")?.offsetWidth > 0, i + 1);
     check(`mobile tab "${label}" is on screen and opens its view`, visible && shown);
     await app.screenshot({ path: path.join(shots, `demo-mobile-${label.toLowerCase().replace(/\W+/g, "-")}.png`) });
+    if (label === "Connectors") {
+      const rows = await app.$$(".conn-row");
+      const logos = await app.$$eval(".conn-row .connector-logo img", async images => {
+        await Promise.all(images.map(image => image.decode()));
+        return images.filter(image => image.naturalWidth > 0).length;
+      });
+      check("every sample connector row has a working logo", rows.length >= 61 && logos === rows.length, `${logos} logos for ${rows.length} rows`);
+      const search = 'input[aria-label="Search connectors"]';
+      await app.type(search, "jira");
+      await app.waitForFunction(() => document.querySelectorAll(".conn-row").length === 1);
+      await app.click('button[aria-label="Set up Jira"]');
+      const guide = await app.$eval(".conn-detail", element => element.textContent);
+      check("mobile search opens the Jira CSV setup", guide.includes("CSV") && guide.includes("provider_export") && guide.includes("jira"));
+      check("expanded setup fits the phone viewport", await app.$eval(".conn-detail", el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth + 1));
+      await app.screenshot({ path: path.join(shots, "demo-mobile-connector-search.png") });
+      await app.focus(search);
+      await app.keyboard.press("Escape");
+    }
   }
 
   await tap(".tabs button:nth-child(1)");

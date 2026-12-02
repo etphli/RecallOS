@@ -14,6 +14,7 @@ use recallos_connectors::{
     imports::{ExportImport, ImportFormat},
     microsoft::{GraphService, MicrosoftGraph},
     organato::Organato,
+    provider_exports::{ProviderExport, ProviderPreset},
 };
 use serde::{Deserialize, Serialize};
 
@@ -89,6 +90,10 @@ pub enum Source {
     Breezer {
         path: PathBuf,
     },
+    ProviderExport {
+        provider: String,
+        path: PathBuf,
+    },
     LocalFs {
         root: PathBuf,
         root_id: String,
@@ -139,6 +144,12 @@ impl Config {
         if config.interval_seconds < 30 {
             return Err("The polling interval must be at least 30 seconds".into());
         }
+        if let Source::ProviderExport { provider, path } = &config.source {
+            ProviderPreset::find(provider)?;
+            if path.file_name().is_none() {
+                return Err("Select a provider export file or notes folder".into());
+            }
+        }
         if let Some(key) = &config.credential_key_file
             && config.credential_paths().contains(&key.as_path())
         {
@@ -184,7 +195,7 @@ impl Config {
 }
 
 impl Source {
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             Self::Organato { .. } => "organato",
             Self::Canvas { .. } => "canvas",
@@ -196,6 +207,7 @@ impl Source {
             Self::OnenoteGraph { .. } | Self::OnenoteExport { .. } => "onenote",
             Self::Claude { .. } => "claude",
             Self::Breezer { .. } => "breezer",
+            Self::ProviderExport { provider, .. } => provider,
             Self::LocalFs { .. } => "local_fs",
         }
     }
@@ -225,6 +237,7 @@ impl Source {
         &self,
         scope: Scope,
         secrets: &Secrets,
+        state_dir: &Path,
     ) -> Result<Box<dyn ConnectorSync>> {
         if let Some((provider, credential)) = self.oauth() {
             let token = provider.access_token(credential, secrets).await?;
@@ -290,6 +303,9 @@ impl Source {
                 Box::new(export(ImportFormat::Claude, path, import_id.clone(), scope))
             }
             Self::Breezer { path } => Box::new(export(ImportFormat::Breezer, path, None, scope)),
+            Self::ProviderExport { provider, path } => {
+                Box::new(ProviderExport::new(provider, state_dir.join(path), scope)?)
+            }
             _ => return Err("Unsupported connector configuration".into()),
         };
         Ok(connector)

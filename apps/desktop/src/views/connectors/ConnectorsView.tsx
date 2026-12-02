@@ -1,25 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ConnectorStatus, ConnectorWorker } from "../../api/types";
-import { isTauri, openPiViewer, watches, type Watcher } from "../../api/native";
+import { isTauri, openPiViewer, openSourceUrl, watches, type Watcher } from "../../api/native";
 import { errText, services, useStore } from "../../state/store";
 import { ago } from "../../lib/format";
+import { ConnectorLogo } from "./ConnectorLogo";
+import { ImportExportButton } from "./ImportExportButton";
+import {
+  CATALOG, COVERAGE, COVERAGE_ORDER, byCategory, categories, coverageCounts, filterCatalog, formatLabel, unknownEntry,
+  type Coverage, type Entry,
+} from "./catalog";
 
-type Where = "pi" | "device";
-type Entry = { id: string; name: string; glyph: string; color: string; where: Where; desc: string; auth: string; reauth?: "microsoft" | "key" | "oauth" | "folder" };
-
-const CATALOG: Entry[] = [
-  { id: "organato", name: "Organato", glyph: "Or", color: "#4b6bdc", where: "pi", desc: "Subjects, assignments and attached task briefs.", auth: "API key", reauth: "key" },
-  { id: "canvas", name: "Canvas", glyph: "Ca", color: "#c8463d", where: "pi", desc: "Courses, teachers, modules, assignments and grades.", auth: "API key", reauth: "key" },
-  { id: "outlook", name: "School Outlook", glyph: "Ol", color: "#1f6fc9", where: "pi", desc: "Mail, teachers' messages, calendar and attachments.", auth: "Approved Microsoft Graph access or an export from the Pi browser", reauth: "microsoft" },
-  { id: "onenote", name: "School OneNote", glyph: "On", color: "#7b3fb8", where: "pi", desc: "Notebooks, sections and pages, including printouts.", auth: "Approved Microsoft Graph access or an export from the Pi browser", reauth: "microsoft" },
-  { id: "gdrive", name: "Google Drive", glyph: "Dr", color: "#2f9e5b", where: "pi", desc: "Docs, Sheets, Slides and PDFs with folder rules.", auth: "Google sign-in", reauth: "oauth" },
-  { id: "gmail", name: "Gmail", glyph: "Gm", color: "#d3473b", where: "pi", desc: "Email threads and message bodies.", auth: "Google sign-in", reauth: "oauth" },
-  { id: "gcal", name: "Google Calendar", glyph: "Ca", color: "#3b7bea", where: "pi", desc: "Events from your primary calendar.", auth: "Google sign-in", reauth: "oauth" },
-  { id: "github", name: "GitHub", glyph: "Gh", color: "#3a3f55", where: "pi", desc: "Repositories, READMEs, releases, issues and PRs.", auth: "Token", reauth: "key" },
-  { id: "claude", name: "Claude", glyph: "Cl", color: "#8a6a4a", where: "pi", desc: "Conversation exports turned into project notes.", auth: "Conversation export", reauth: "folder" },
-  { id: "breezer", name: "Breezer", glyph: "Br", color: "#2c4ea8", where: "pi", desc: "Bookmarks from an exported HTML file.", auth: "Bookmark export" },
-  { id: "local_fs", name: "Files on this device", glyph: "Fi", color: "#46506f", where: "device", desc: "Watched folders on your Mac or Windows PC.", auth: "Folder access", reauth: "folder" },
-];
+const initials = (name: string) => name.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
+const lowerFirst = (s: string) => (/^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
 
 const STATUS_TEXT = { connected: "Succeeded", needs_reauth: "Authorization needed", error: "Failed" } as const;
 const IGNORES = ["**/.git/**", "**/node_modules/**", "**/target/**", "**/build/**", "**/.next/**", "**/.DS_Store", "files over 2 MB"];
@@ -29,6 +21,12 @@ type Instance =
   | { kind: "legacy"; status: ConnectorStatus }
   | { kind: "unconfigured" };
 
+const instanceKey = (entry: Entry, instance: Instance) => {
+  const id = instance.kind === "worker" ? instance.worker.device
+    : instance.kind === "legacy" ? instance.status.domain_id : "";
+  return `${entry.id}/${instance.kind}/${id}`;
+};
+
 export function ConnectorsView() {
   const mode = useStore((s) => s.mode);
   const offline = useStore((s) => s.offline);
@@ -36,11 +34,19 @@ export function ConnectorsView() {
   const error = useStore((s) => s.connectorsError);
   const [open, setOpen] = useState<string | null>(null);
   const [signIn, setSignIn] = useState<Entry | null>(null);
-  const groups: { where: Where; title: string }[] = [
-    { where: "pi", title: "Network sources and exports" },
-    { where: "device", title: "Files" },
-  ];
+  const [query, setQuery] = useState("");
+  const [coverage, setCoverage] = useState<Coverage | "all">("all");
+  const [category, setCategory] = useState("all");
+  const search = useRef<HTMLInputElement>(null);
   const stale = offline || !!error;
+
+  // Workers can report connector IDs this build doesn't describe; list them rather than hide them.
+  const entries = useMemo(() => {
+    const known = new Set(CATALOG.map((entry) => entry.id));
+    const reported = [...(overview?.workers ?? []).map((w) => w.connector), ...(overview?.connectors ?? []).map((c) => c.connector)];
+    const extra = [...new Set(reported)].filter((id) => !known.has(id)).map(unknownEntry);
+    return [...CATALOG, ...extra];
+  }, [overview]);
   const instances = (entry: Entry): Instance[] => {
     const workers = (overview?.workers ?? []).filter((worker) => worker.connector === entry.id);
     const legacy = (overview?.connectors ?? []).filter((status) => status.connector === entry.id);
@@ -48,6 +54,48 @@ export function ConnectorsView() {
     if (legacy.length > 0) return legacy.map((status) => ({ kind: "legacy", status }));
     return [{ kind: "unconfigured" }];
   };
+  const inUse = (entry: Entry) => instances(entry)[0].kind !== "unconfigured";
+
+  const filter = { query, coverage, category };
+  const shown = filterCatalog(entries, filter);
+  const active = shown.filter(inUse);
+  const available = shown.filter((entry) => !inUse(entry));
+  const scoped = filterCatalog(entries, { query, coverage: "all", category });
+  const counts = coverageCounts(scoped);
+  const filtered = !!query.trim() || coverage !== "all" || category !== "all";
+  const availableNote = overview ? "No worker has reported these yet." : stale ? "Worker status unavailable." : "Checking for workers…";
+  const clear = () => {
+    setQuery("");
+    setCoverage("all");
+    setCategory("all");
+    search.current?.focus();
+  };
+
+  // "/" jumps to search from anywhere in the view, as in most catalogs.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      if (document.querySelector(".modal, .palette")) return;
+      e.preventDefault();
+      search.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const rows = (list: Entry[]) => list.flatMap((entry) => instances(entry).map((instance) => {
+    const key = instanceKey(entry, instance);
+    return (
+      <ConnectorRow
+        key={key} entry={entry} instance={instance}
+        readOnly={stale || mode !== "live"} open={open === key}
+        onToggle={() => setOpen(open === key ? null : key)}
+        onSignIn={() => setSignIn(entry)}
+      />
+    );
+  }));
 
   return (
     <div className="view">
@@ -60,37 +108,99 @@ export function ConnectorsView() {
         </div>
         {mode === "demo" && <p className="muted">Sample activity. Connect a hub to manage its workers.</p>}
         {stale && <p className="form-error" role="status">{error ?? "Hub offline. Showing cached connector activity."}</p>}
-        {groups.map((g) => (
-          <section key={g.where}>
-            <div className="group-title"><h2>{g.title}</h2></div>
-            <div className="conn-list">
-              {CATALOG.filter((entry) => entry.where === g.where).flatMap((entry) => instances(entry).map((instance) => {
-                const id = instance.kind === "worker" ? instance.worker.device
-                  : instance.kind === "legacy" ? instance.status.domain_id : "";
-                const key = `${entry.id}/${instance.kind}/${id}`;
-                return (
-                  <ConnectorRow
-                    key={key} entry={entry} instance={instance}
-                    setupState={overview ? "No worker reported" : stale ? "Status unavailable" : "Checking…"}
-                    readOnly={stale || mode !== "live"} open={open === key}
-                    onToggle={() => setOpen(open === key ? null : key)}
-                    onSignIn={() => setSignIn(entry)}
-                  />
-                );
-              }))}
+
+        <div className="catalog-bar" role="search">
+          <div className="catalog-search">
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="m10.5 10.5 3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
+            <input
+              ref={search} type="search" className="field" value={query} placeholder={`Search ${entries.length} sources`}
+              aria-label="Search connectors" aria-controls="connector-results" autoComplete="off" spellCheck={false}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); setQuery(""); } }}
+            />
+            {!query && <kbd aria-hidden="true">/</kbd>}
+          </div>
+          <select className="field catalog-category" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Category">
+            <option value="all">All categories</option>
+            {categories(entries).map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </div>
+        <div className="coverage-key" role="group" aria-label="How data arrives">
+          {(["all", ...COVERAGE_ORDER] as const).map((c) => (
+            <button key={c} type="button" className="coverage-opt" data-c={c} aria-pressed={coverage === c} aria-describedby={`coverage-${c}`}
+              onClick={() => setCoverage(coverage === c && c !== "all" ? "all" : c)}>
+              <span className="coverage-opt-head">
+                {c !== "all" && <CoverageMark c={c} />}
+                <span className="coverage-opt-label">{c === "all" ? "Every source" : COVERAGE[c].label}</span>
+                <span className="coverage-opt-count">{counts[c]}</span>
+              </span>
+              <span className="coverage-opt-explain" id={`coverage-${c}`}>{c === "all" ? "Live sync, file imports and folders." : COVERAGE[c].explain}</span>
+            </button>
+          ))}
+        </div>
+
+        <div id="connector-results" aria-live="polite">
+          <p className="sr-only">{shown.length === 1 ? "1 source" : `${shown.length} sources`} shown</p>
+          {shown.length === 0 && (
+            <div className="catalog-empty">
+              <p>No sources match{query.trim() ? <> “{query.trim()}”</> : " these filters"}.</p>
+              <p className="muted">Try a provider name, a category, or a file type such as CSV or Markdown.</p>
+              <button className="btn" onClick={clear}>Clear search and filters</button>
             </div>
-          </section>
-        ))}
+          )}
+          {active.length > 0 && (
+            <section>
+              <div className="group-title"><h2>In use</h2><span>{active.length}</span></div>
+              <div className="conn-list">{rows(active)}</div>
+            </section>
+          )}
+          {available.length > 0 && (
+            <section>
+              <div className="group-title">
+                <h2>Available</h2><span>{available.length}</span>
+                <span className="group-note">{availableNote}</span>
+                {filtered && <button className="btn ghost small group-clear" onClick={clear}>Clear filters</button>}
+              </div>
+              {byCategory(available).map((group) => (
+                <div className="catalog-group" key={group.category}>
+                  <h3 className="catalog-cat">{group.category}</h3>
+                  <div className="conn-list">{rows(group.entries)}</div>
+                </div>
+              ))}
+            </section>
+          )}
+        </div>
       </div>
       {signIn && <SignInModal entry={signIn} onClose={() => setSignIn(null)} />}
     </div>
   );
 }
 
-function ConnectorRow({ entry, instance, setupState, readOnly, open, onToggle, onSignIn }: {
+/** Shape, not colour, carries coverage: a loop for live sync, a page for a file, a folder for watched folders. */
+function CoverageMark({ c }: { c: Coverage }) {
+  return (
+    <svg className="cov-mark" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+      {c === "sync" && <><path d="M2.2 5.2A4 4 0 0 1 9.4 3.4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /><path d="M9.8 1.4v2.4H7.4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" /><path d="M9.8 6.8A4 4 0 0 1 2.6 8.6" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /><path d="M2.2 10.6V8.2h2.4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" /></>}
+      {c === "export" && <><path d="M3 1.2h4l2.4 2.4v7.2H3z" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" /><path d="M6.2 5v3.6M4.7 7.2l1.5 1.5 1.5-1.5" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" /></>}
+      {c === "folder" && <path d="M1.4 3h3.2l1 1.2h5v5.6H1.4z" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />}
+    </svg>
+  );
+}
+
+function CoverageTags({ entry }: { entry: Entry }) {
+  if (!entry.coverage.length) return null;
+  return (
+    <span className="cov-tags">
+      {entry.coverage.map((c) => (
+        <span key={c} className="cov" data-c={c} title={COVERAGE[c].explain}><CoverageMark c={c} />{COVERAGE[c].label}</span>
+      ))}
+    </span>
+  );
+}
+
+function ConnectorRow({ entry, instance, readOnly, open, onToggle, onSignIn }: {
   entry: Entry;
   instance: Instance;
-  setupState: string;
   readOnly: boolean;
   open: boolean;
   onToggle: () => void;
@@ -98,6 +208,7 @@ function ConnectorRow({ entry, instance, setupState, readOnly, open, onToggle, o
 }) {
   const domains = useStore((s) => s.domains);
   const toast = useStore((s) => s.toast);
+  const paired = useStore((s) => s.mode === "live");
   const [busy, setBusy] = useState(false);
   const worker = instance.kind === "worker" ? instance.worker : undefined;
   const legacy = instance.kind === "legacy" ? instance.status : undefined;
@@ -111,7 +222,7 @@ function ConnectorRow({ entry, instance, setupState, readOnly, open, onToggle, o
     : worker?.activity === "queued" ? "Queued"
     : worker?.activity === "expired" ? "Sync request expired"
     : worker?.continuous ? worker.online ? "Online" : "Worker offline"
-    : worker ? "One-time import" : legacy ? "Status report" : setupState;
+    : worker ? "One-time import" : "Status report";
   const tone = worker?.continuous && !worker.online ? "none" : state ?? "none";
 
   const update = async (domain?: string) => {
@@ -138,14 +249,24 @@ function ConnectorRow({ entry, instance, setupState, readOnly, open, onToggle, o
 
   return (
     <>
-      <div className="conn-row">
-        <div className="conn-glyph" style={{ "--g": entry.color } as React.CSSProperties} aria-hidden="true">{entry.glyph}</div>
-        <div>
+      <div className="conn-row" data-kind={instance.kind}>
+        <div className="conn-glyph" aria-hidden="true">
+          <ConnectorLogo id={entry.id} name={entry.name} />
+          <span className="conn-initials">{initials(entry.name)}</span>
+        </div>
+        <div className="conn-id">
           <div className="conn-name">{entry.name}</div>
           <div className="conn-desc">{worker?.device ?? entry.desc}</div>
+          <CoverageTags entry={entry} />
         </div>
         <div>
-          <span className="status" data-s={tone}><span className="dot" />{activity}</span>
+          {instance.kind === "unconfigured" ? (
+            <div className="conn-how">
+              {entry.preset
+                ? <span className="muted">{paired ? "Import once from this desktop, or set up a worker to re-import it." : "Not set up"}</span>
+                : <><span className="muted">Needs </span>{lowerFirst(entry.auth)}</>}
+            </div>
+          ) : <span className="status" data-s={tone}><span className="dot" />{activity}</span>}
           {last && <div className="conn-msg" title={new Date(last.finished_at).toLocaleString()}>Last run {ago(last.finished_at)}. {STATUS_TEXT[last.status]}.</div>}
           {last?.message && <div className="conn-msg">{last.message}</div>}
           {worker && !last && <div className="conn-msg">No completed run yet</div>}
@@ -167,7 +288,7 @@ function ConnectorRow({ entry, instance, setupState, readOnly, open, onToggle, o
           {entry.reauth === "microsoft" && <button className="btn" onClick={onSignIn}>
             {state === "connected" && worker?.continuous ? "Pi browser" : "Sign in to School Microsoft"}
           </button>}
-          <button className="btn ghost" onClick={onToggle} aria-expanded={open}>
+          <button className="btn ghost" onClick={onToggle} aria-expanded={open} aria-label={`${open ? "Hide" : instance.kind === "unconfigured" && entry.where === "pi" ? "Set up" : "Details for"} ${entry.name}`}>
             {open ? "Hide" : instance.kind === "unconfigured" && entry.where === "pi" ? "Set up" : "Details"}
           </button>
         </div>
@@ -184,25 +305,69 @@ function ConnectorDetail({ entry, instance }: { entry: Entry; instance: Instance
       <div className="grid">
         <div>
           <h4>How it connects</h4>
-          <p style={{ margin: 0 }}>{entry.auth}. {instance.kind === "unconfigured" && entry.where === "pi" ? "" : entry.where === "pi"
-            ? "For encrypted hub and provider credentials, set credential_key_file in the worker config and import or migrate the credential files."
-            : "Files are read by the device that runs the watcher and uploaded to your hub."}</p>
+          <CoverageExplain entry={entry} />
+          {!(entry.preset && instance.kind === "unconfigured") && (
+            <p style={{ margin: 0 }}>{entry.preset ? "" : `${entry.auth}. `}{instance.kind === "unconfigured" && entry.where === "pi" ? "" : entry.where === "pi"
+              ? "For encrypted hub and provider credentials, set credential_key_file in the worker config and import or migrate the credential files."
+              : "Files are read by the device that runs the watcher and uploaded to your hub."}</p>
+          )}
           {entry.reauth === "microsoft" && <p className="muted">The Pi browser keeps its session in an encrypted vault when locked.</p>}
           {instance.kind === "legacy" && <p className="muted">This report has no worker ID. Upgrade the worker to manage it here.</p>}
+          {entry.unknown && <p className="muted">This desktop build has no description for the {entry.id} connector. Its settings live in the worker's config.</p>}
           {worker && !worker.available_domains.length && <p className="muted">Changing settings and requesting a sync require a hub administrator with write access and matching domain grants.</p>}
           {worker && !worker.worker_authorized && <p className="muted">Check the worker token’s write permission and domain grants.</p>}
           {worker?.continuous && !worker.online && <p className="muted">Start the worker or restore its hub connection to use Sync now.</p>}
           {worker && !worker.continuous && <p className="muted">Run the worker again to import an updated file.</p>}
         </div>
-        {instance.kind === "unconfigured" && entry.where === "pi" ? null : entry.id === "local_fs" ? <Watchers /> : (
+        {entry.preset ? <ExportHelp entry={entry} preset={entry.preset} /> : instance.kind === "unconfigured" && entry.where === "pi" ? null : entry.id === "local_fs" ? <Watchers /> : (
           <div>
             <h4>What it reads</h4>
             <p style={{ margin: 0 }}>{entry.desc}</p>
             {entry.id === "gdrive" && <p className="muted">Drive folder rules take priority over the default domain for new items.</p>}
+            {entry.docsUrl && <p><DocsLink entry={entry} url={entry.docsUrl} /></p>}
           </div>
         )}
       </div>
-      {instance.kind === "unconfigured" && entry.where === "pi" && <SetupGuide entry={entry} />}
+      {instance.kind === "unconfigured" && entry.where === "pi" && !entry.unknown && <SetupGuide entry={entry} />}
+    </div>
+  );
+}
+
+/** Says plainly whether new data arrives on its own or only when a new export is dropped in. */
+function CoverageExplain({ entry }: { entry: Entry }) {
+  const paired = useStore((s) => s.mode === "live");
+  const has = (c: Coverage) => entry.coverage.includes(c);
+  const text = has("sync") && has("export")
+    ? "Syncs through the provider's API when your school approves access. Otherwise, import exported files; those only update when you export again."
+    : has("sync") ? "Syncs through the provider's API. New and changed items arrive on each run without exporting anything."
+    : has("export") && entry.preset && paired ? `No live sync. Download an export from ${entry.name}, then import it once from this desktop, or set up a worker that imports it again whenever you replace the export.`
+    : has("export") ? `No live sync. Download an export from ${entry.name}; the worker imports it and updates only when you replace the export.`
+    : has("folder") ? "Watches folders on this device. Changes upload as you save files."
+    : null;
+  return text ? <p className="cov-explain">{text}</p> : null;
+}
+
+function DocsLink({ entry, url }: { entry: Entry; url: string }) {
+  return (
+    <a href={url} target="_blank" rel="noreferrer" onClick={(event) => {
+      if (!isTauri()) return;
+      event.preventDefault();
+      void openSourceUrl(url).catch(() => useStore.getState().toast("Couldn’t open the link in your browser.", "error"));
+    }}>{entry.name} export help</a>
+  );
+}
+
+function ExportHelp({ entry, preset }: { entry: Entry; preset: NonNullable<Entry["preset"]> }) {
+  const steps = preset.instructions.split(/\n+/).map((step) => step.trim()).filter(Boolean);
+  return (
+    <div>
+      <h4>Export from {entry.name}</h4>
+      {steps.length > 1
+        ? <ol className="export-steps">{steps.map((step, i) => <li key={i}>{step.replace(/^\d+[.)]\s*/, "")}</li>)}</ol>
+        : <p style={{ margin: 0 }}>{steps[0] ?? `Download your data from ${entry.name}.`}</p>}
+      {preset.format && <p className="muted">Expected: {lowerFirst(formatLabel(preset.format))}</p>}
+      {entry.docsUrl && <p><DocsLink entry={entry} url={entry.docsUrl} /></p>}
+      <div className="export-import"><ImportExportButton provider={entry.id} format={preset.format} /></div>
     </div>
   );
 }
@@ -210,7 +375,14 @@ function ConnectorDetail({ entry, instance }: { entry: Entry; instance: Instance
 const BRIDGE = "/usr/local/lib/recallos/recallos-pi-browser-bridge";
 
 /** The `source` block for a first config, following docs/connectors.md#source-settings. Credentials live in the worker's state directory. */
-function sourceConfig(id: string, state: string): { source: Record<string, unknown>; secrets: string[]; oauth: boolean } {
+function sourceConfig(entry: Entry, state: string): { source: Record<string, unknown>; secrets: string[]; oauth: boolean } {
+  const { id } = entry;
+  if (entry.preset) {
+    // Preset paths are relative to the worker's state directory; the service needs an absolute path.
+    const example = entry.preset.examplePath || "inbox/export";
+    const path = example.startsWith("/") ? example : `${state}/${example.replace(/^\.?\//, "")}`;
+    return { source: { type: "provider_export", provider: id, path }, secrets: [], oauth: false };
+  }
   const oauth = (client: string) => ({ type: "oauth", client_id: client, refresh_token_file: `${state}/refresh-token` });
   switch (id) {
     case "organato": return { source: { type: "organato", base: "https://ORGANATO_HOST/api/v1", token_file: `${state}/organato-token` }, secrets: ["organato-token"], oauth: false };
@@ -251,7 +423,7 @@ function SetupGuide({ entry }: { entry: Entry }) {
   const instance = entry.id;
   const config = `/etc/recallos/connectors/${instance}.json`;
   const state = `/var/lib/recallos-${instance}`;
-  const { source, secrets, oauth } = sourceConfig(entry.id, state);
+  const { source, secrets, oauth } = sourceConfig(entry, state);
   const hub = mode === "live" && url ? url : "https://your-hub.example";
   const json = JSON.stringify({
     hub,
@@ -263,13 +435,18 @@ function SetupGuide({ entry }: { entry: Entry }) {
     interval_seconds: 900,
     source,
   }, null, 2);
-  const needsInbox = typeof source.path === "string";
+  // Create the folders the source path needs inside the state directory: its parent, and the folder itself for Markdown notes.
+  const inputPath = typeof source.path === "string" && source.path.startsWith(`${state}/`) ? source.path.slice(state.length + 1) : null;
+  const inputDirs = inputPath ? [
+    ...inputPath.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/")),
+    ...(entry.preset?.format === "markdown" ? [inputPath] : []),
+  ].map((dir) => ` "$state/${dir}"`).join("") : "";
   const prepare = [
     `bridge=${BRIDGE}`,
     `config=${config}`,
     `state=${state}`,
     "sudo install -d -m 0755 /etc/recallos/connectors",
-    `sudo install -d -o recallos -g recallos -m 0700 /etc/recallos/keys "$state"${needsInbox ? ` "$state/inbox"` : ""}`,
+    `sudo install -d -o recallos -g recallos -m 0700 /etc/recallos/keys "$state"${inputDirs}`,
     "sudo test -f /etc/recallos/keys/connector.key ||",
     "  sudo -u recallos \"$bridge\" credential-keygen /etc/recallos/keys/connector.key",
   ].join("\n");
@@ -317,6 +494,7 @@ function SetupGuide({ entry }: { entry: Entry }) {
         <li>
           Save this as <span className="mono">{config}</span>, for example with <span className="mono">sudoedit {config}</span>.
           {SOURCE_NOTE[entry.id] && <> {SOURCE_NOTE[entry.id]}</>}
+          {entry.preset && <> Copy your {entry.name} export to <span className="mono">{String(source.path)}</span>{entry.preset.format === "markdown" ? ", keeping its notes inside that folder" : ""}. The worker imports it on each run, so replace {entry.preset.format === "markdown" ? "the folder's contents" : "the file"} with a newer export to update.</>}
           <Block text={json} what="Config" />
         </li>
         <li>

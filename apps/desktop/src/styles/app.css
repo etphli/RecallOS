@@ -355,7 +355,13 @@ h3 .count { color: var(--faint); font-weight: 400; font-variant-numeric: tabular
 .conn-row { display: grid; grid-template-columns: 28px minmax(0, 1.3fr) minmax(200px, 1.2fr) 110px auto; gap: 14px; align-items: center; padding: 10px 14px; }
 .conn-row + .conn-row, .conn-detail + .conn-row, .conn-row + .conn-detail { border-top: 1px solid var(--line); }
 .conn-row:hover { background: var(--bg-1); }
-.conn-glyph { width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: var(--ink-2); background: var(--bg-2) !important; border: 1px solid var(--line-2); }
+.conn-glyph { width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; overflow: hidden; font-size: 11px; font-weight: 600; color: var(--ink-2); background: var(--bg-2); border: 1px solid var(--line-2); }
+.conn-glyph { position: relative; }
+/* Initials sit under the logo, so sources without a bundled logo still get a mark. */
+.conn-glyph > .connector-logo { position: absolute; inset: 0; width: auto; height: auto; border-radius: 0; }
+.conn-glyph > .connector-logo img { width: 18px; height: 18px; }
+.connector-logo + .conn-initials { display: none; }
+.export-import { margin-top: 10px; }
 .conn-name { font-weight: 550; }
 .conn-desc { font-size: 12px; color: var(--mute); }
 .status { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--ink-2); }
@@ -372,6 +378,48 @@ h3 .count { color: var(--faint); font-weight: 400; font-variant-numeric: tabular
 .conn-detail .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; }
 .conn-detail h4 { margin: 8px 0 6px; font-size: 11.5px; font-weight: 550; color: var(--mute); }
 .conn-detail p { margin: 0; }
+.conn-detail p + p { margin-top: 6px; }
+.conn-detail .cov-explain { color: var(--ink); margin-bottom: 6px; max-width: 62ch; }
+.export-steps { margin: 0; padding-left: 18px; line-height: 1.6; }
+.export-steps li + li { margin-top: 2px; }
+.export-steps li::marker { color: var(--faint); }
+.conn-how { font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+
+/* Connector catalog: search, category, and a coverage key that doubles as the filter. */
+.catalog-bar { display: flex; gap: 8px; align-items: center; margin: 4px 0 10px; }
+.catalog-search { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
+.catalog-search > svg { position: absolute; left: 10px; color: var(--faint); pointer-events: none; }
+.catalog-search input.field { height: 34px; padding: 0 34px 0 31px; font-size: 13px; background: var(--bg); }
+.catalog-search input.field:focus { background: var(--bg-1); }
+.catalog-search input::-webkit-search-cancel-button { filter: invert(0.6); }
+.catalog-search kbd { position: absolute; right: 9px; pointer-events: none; }
+select.field.catalog-category { width: auto; max-width: 220px; height: 34px; background-color: var(--bg); }
+.coverage-key { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 4px; }
+.coverage-opt {
+  position: relative; display: grid; gap: 3px; align-content: start; text-align: left; padding: 9px 11px 10px;
+  border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); color: var(--mute);
+}
+.coverage-opt:hover { border-color: var(--line-2); background: var(--bg-1); }
+.coverage-opt[aria-pressed="true"] { border-color: var(--line-3); background: var(--bg-2); color: var(--ink-2); }
+.coverage-opt-head { display: flex; align-items: center; gap: 7px; color: var(--ink); }
+.coverage-opt-label { font-size: 12.5px; font-weight: 550; }
+.coverage-opt-count { margin-left: auto; font-size: 12px; color: var(--mute); font-variant-numeric: tabular-nums; }
+.coverage-opt-explain { font-size: 11.5px; line-height: 1.45; }
+.cov-mark { flex: none; color: var(--ink-2); }
+.cov-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+/* Solid outline for sources that keep themselves current; dashed for files you bring each time. */
+.cov { display: inline-flex; align-items: center; gap: 5px; height: 19px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--line-2); color: var(--ink-2); font-size: 11px; white-space: nowrap; }
+.cov[data-c="sync"] { border-color: var(--line-3); background: var(--bg-2); color: var(--ink); }
+.cov[data-c="export"] { border-style: dashed; border-color: var(--line-3); }
+.cov[data-c="folder"] { border-color: var(--line-2); }
+.group-title .group-note { color: var(--faint); }
+.group-title .group-clear { margin-left: auto; }
+.catalog-group + .catalog-group { margin-top: 14px; }
+.catalog-cat { margin: 14px 0 6px; font-size: 12px; font-weight: 500; color: var(--mute); }
+.catalog-group:first-of-type .catalog-cat { margin-top: 4px; }
+.catalog-empty { margin-top: 22px; padding: 22px; border: 1px dashed var(--line-2); border-radius: 8px; }
+.catalog-empty p { margin: 0 0 6px; max-width: 64ch; }
+.catalog-empty .btn { margin-top: 8px; }
 .setup-guide { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); max-width: 780px; }
 .setup-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .setup-head h4 { margin: 0; color: var(--ink); font-size: 12.5px; }
@@ -542,6 +590,17 @@ h3 .count { color: var(--faint); font-weight: 400; font-variant-numeric: tabular
   .conn-row > :nth-child(n + 3) { grid-column: 2; }
   .conn-row .conn-actions { justify-content: flex-start; flex-wrap: wrap; }
   .conn-detail { padding-left: 14px; }
+  .catalog-bar { flex-wrap: wrap; }
+  .catalog-search { flex: 1 0 100%; }
+  .catalog-search kbd { display: none; }
+  .catalog-search input.field { padding-right: 10px; }
+  select.field.catalog-category { width: 100%; max-width: none; }
+  /* Narrow: label and count only. The explanation stays as each button's accessible description. */
+  .coverage-key { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .coverage-opt { padding: 7px 10px; }
+  .coverage-opt-explain { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .group-title { flex-wrap: wrap; row-gap: 2px; }
+  .group-title .group-note { flex-basis: 100%; order: 3; }
   /* The client matrix keeps its columns and scrolls sideways inside its own frame. */
   .matrix { display: block; overflow-x: auto; }
   .matrix th, .matrix td { padding: 8px 10px; }

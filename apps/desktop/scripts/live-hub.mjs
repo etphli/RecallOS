@@ -70,11 +70,16 @@ try {
   const errors = [];
   const searches = [];
   const reverts = [];
+  const imports = [];
   let delayedPropertySave;
   let delayedSearch;
   page.on("pageerror", error => errors.push(error.message));
   await page.exposeFunction("fixtureIPC", async (name, args) => {
     if (name === "connection_info") return { url: origin, status: "online" };
+    if (name === "import_provider_export") {
+      imports.push(args.request);
+      return null; // Native picker cancellation. The on-disk path is tested in Rust.
+    }
     if (name === "hub_request") {
       const query = new URL(args.path, origin).searchParams;
       if (args.path.startsWith("/v1/search?")) searches.push(query);
@@ -121,6 +126,21 @@ try {
   await page.reload({ waitUntil: "networkidle0" });
   assert.equal(await page.$(prompt), null);
   assert.equal((await request("GET", "/v1/clarifications")).clarifications.length, 0);
+
+  await page.click('.tabs button[title^="Connectors"]');
+  await page.type('input[aria-label="Search connectors"]', "Jira");
+  await page.click('button[aria-label="Set up Jira"]');
+  const destination = 'select[aria-label="Import destination domain"]';
+  await page.waitForSelector(destination);
+  const fileButton = await page.evaluateHandle(() => Array.from(document.querySelectorAll(".conn-detail button"))
+    .find(button => button.textContent === "Choose CSV file"));
+  assert.ok(await fileButton.evaluate(button => button.disabled));
+  await page.select(destination, "projects");
+  await fileButton.click();
+  await page.waitForFunction(() => [...document.querySelectorAll(".conn-detail button")].some(b => b.textContent === "Choose CSV file" && !b.disabled));
+  const currentClient = await request("GET", "/v1/access/me");
+  assert.deepEqual(imports, [{ provider: "jira", domainId: "projects", clientId: currentClient.id, hubUrl: origin }]);
+  await page.click('.tabs button[title^="Web"]');
 
   // Import after the graph has loaded to exercise opening a search hit outside the snapshot.
   await page.waitForSelector(".web-canvas");

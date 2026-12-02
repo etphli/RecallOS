@@ -1,5 +1,6 @@
 import { isTauri, openSourceUrl } from "../api/native";
 import { useState } from "react";
+import presets from "../views/connectors/import-presets.json";
 import type { Domain, Edge, GraphNode, Source } from "../api/types";
 import { domainColor, useStore } from "../state/store";
 import { ago, humanKey, kindLabel, propValue } from "../lib/format";
@@ -91,6 +92,7 @@ export function LinkList({ rows, limit = 50 }: { rows: LinkRow[]; limit?: number
 }
 
 const CONNECTOR_NAMES: Record<string, string> = {
+  ...Object.fromEntries(presets.map(({ id, name }) => [id, name])),
   organato: "Organato", canvas: "Canvas", outlook: "Outlook", onenote: "OneNote", gdrive: "Google Drive", gmail: "Gmail",
   gcal: "Google Calendar", local_fs: "Files", claude: "Claude", breezer: "Breezer", github: "GitHub", manual: "You",
 };

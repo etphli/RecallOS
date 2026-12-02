@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { errText, useStore } from "../state/store";
 import { isTauri } from "../api/transport";
-import { autostart } from "../api/native";
+import { autostart, openSourceUrl } from "../api/native";
 
 export function HubPanel() {
   const open = useStore((s) => s.hubPanelOpen);
@@ -126,6 +126,13 @@ export function HubPanel() {
           </button>
         </div>
       )}
+      <p className="hub-trailers">
+        <a href="https://etphli.github.io/RecallOS/#trailers" target="_blank" rel="noreferrer" onClick={(event) => {
+          if (!native) return;
+          event.preventDefault();
+          void openSourceUrl(event.currentTarget.href).catch(() => useStore.getState().toast("Couldn’t open the trailers in your browser.", "error"));
+        }}>Watch the RecallOS trailers</a>
+      </p>
       {error && mode === "live" && <p className="form-error" style={{ marginTop: 10 }}>{error}</p>}
     </div>
   );

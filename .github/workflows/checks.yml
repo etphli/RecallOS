@@ -16,6 +16,11 @@ jobs:
       - run: cargo test --locked --workspace
       - run: cargo build --locked --workspace
       - run: python3 tests/hub_smoke.py target/debug/recallos-hub
+      - name: Verify the integration guide against a disposable hub
+        run: |
+          awk '/^```bash$/ { block=1; next } /^```$/ { block=0 } block' docs/agent-integration.md > "$RUNNER_TEMP/recallos-walkthrough.sh"
+          test -s "$RUNNER_TEMP/recallos-walkthrough.sh"
+          bash "$RUNNER_TEMP/recallos-walkthrough.sh"
       - name: Install local OCR engines for the scan fixture
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng
       - run: python3 -m unittest discover -s workers/pi-interactive/tests
@@ -150,6 +155,8 @@ jobs:
           with zipfile.ZipFile(f"RecallOS-MCP-{platform_name}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
               archive.write(binary, binary.name)
               archive.write("docs/ai.md", "SETUP.md")
+              for name in ("agent-integration", "api", "ai", "pi", "connectors", "provider-imports", "streaming"):
+                  archive.write(f"docs/{name}.md", f"{name}.md")
           PYTHON
       - uses: actions/upload-artifact@v4
         with:

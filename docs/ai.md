@@ -1,5 +1,7 @@
 # RecallOS AI integration
 
+Implementing RecallOS in another project? Start with the [agent integration guide](agent-integration.md) for a copyable task brief and a tested end-to-end example.
+
 `recallos-mcp` is a standalone adapter over the hub REST API. It forwards the client's bearer token on each tool call. The hub owns authentication, domain filtering, access logs, pending suggestions and audited edits. MCP has neither a database connection nor an admin credential. The `recall_write_fact` tool goes through the hub's write-policy endpoint.
 
 `recallos-codex` is a standalone library. The hub supplies scoped graph context and source excerpts, then calls `CodexRunner::propose(&ProposalRequest)`. The result is a `Proposal` with a message and typed operations for the hub to preview or stage. The runner has no database handle and cannot apply edits.

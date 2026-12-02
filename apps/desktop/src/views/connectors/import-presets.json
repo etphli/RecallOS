@@ -1,0 +1,452 @@
+[
+  {
+    "id": "chrome",
+    "name": "Google Chrome",
+    "category": "Bookmarks",
+    "format": "bookmarks",
+    "instructions": "Open Bookmark Manager and use its menu to export bookmarks as HTML.",
+    "docsUrl": "https://support.google.com/chrome/answer/96816?hl=en",
+    "examplePath": "inbox/bookmarks.html"
+  },
+  {
+    "id": "firefox",
+    "name": "Mozilla Firefox",
+    "category": "Bookmarks",
+    "format": "bookmarks",
+    "instructions": "In the Bookmarks Library, open Import and Backup and select Export Bookmarks to HTML.",
+    "docsUrl": "https://support.mozilla.org/en-US/kb/export-firefox-bookmarks-to-backup-or-transfer",
+    "examplePath": "inbox/bookmarks.html"
+  },
+  {
+    "id": "edge",
+    "name": "Microsoft Edge",
+    "category": "Bookmarks",
+    "format": "bookmarks",
+    "instructions": "Open Favorites, then use its menu to export favorites as HTML.",
+    "docsUrl": "https://techcommunity.microsoft.com/t5/articles/feature-spotlight-steps-for-sharing-favorites/m-p/1858853/",
+    "examplePath": "inbox/bookmarks.html"
+  },
+  {
+    "id": "safari",
+    "name": "Safari",
+    "category": "Bookmarks",
+    "format": "bookmarks",
+    "instructions": "In Safari on Mac, export browsing data with only bookmarks selected. Extract the ZIP and use the bookmarks HTML file.",
+    "docsUrl": "https://support.apple.com/guide/safari/export-browsing-data-ibrwebf10132/mac",
+    "examplePath": "inbox/bookmarks.html"
+  },
+  {
+    "id": "brave",
+    "name": "Brave",
+    "category": "Bookmarks",
+    "format": "bookmarks",
+    "instructions": "Open Bookmark Manager and use its menu to export bookmarks as HTML.",
+    "docsUrl": "https://support.brave.app/hc/en-us/articles/360019782291-How-do-I-import-or-export-browsing-data",
+    "examplePath": "inbox/bookmarks.html"
+  },
+  {
+    "id": "vivaldi",
+    "name": "Vivaldi",
+    "category": "Bookmarks",
+    "format": "bookmarks",
+    "instructions": "Choose File > Export > Export Bookmarks and save the HTML file.",
+    "docsUrl": "https://help.vivaldi.com/desktop/bookmarks-speed-dial/bookmarks/",
+    "examplePath": "inbox/bookmarks.html"
+  },
+  {
+    "id": "opera",
+    "name": "Opera",
+    "category": "Bookmarks",
+    "format": "bookmarks",
+    "instructions": "Open the full bookmarks manager and choose Export bookmarks.",
+    "docsUrl": "https://help.opera.com/en/latest/features/",
+    "examplePath": "inbox/bookmarks.html"
+  },
+  {
+    "id": "raindrop",
+    "name": "Raindrop.io",
+    "category": "Bookmarks",
+    "format": "bookmarks",
+    "instructions": "In the web app, open Settings > Backups and export bookmarks as HTML.",
+    "docsUrl": "https://help.raindrop.io/export",
+    "examplePath": "inbox/bookmarks.html"
+  },
+  {
+    "id": "obsidian",
+    "name": "Obsidian",
+    "category": "Notes",
+    "format": "markdown",
+    "instructions": "Copy the vault or selected notes as Markdown. Point the worker to the vault folder or a single Markdown file.",
+    "docsUrl": "https://obsidian.md/help/Files+and+folders/How+Obsidian+stores+data",
+    "examplePath": "inbox/notes"
+  },
+  {
+    "id": "logseq",
+    "name": "Logseq",
+    "category": "Notes",
+    "format": "markdown",
+    "instructions": "Copy the Markdown files from a file-based graph. Select the pages folder, journals folder, or a folder containing both.",
+    "docsUrl": "https://github.com/logseq/docs/blob/master/pages/How%20to%20create%20a%20Logseq%20graph%20using%20existing%20Markdown%20files.md",
+    "examplePath": "inbox/notes"
+  },
+  {
+    "id": "joplin",
+    "name": "Joplin",
+    "category": "Notes",
+    "format": "markdown",
+    "instructions": "In Joplin desktop, choose File > Export All > MD - Markdown and select the resulting notes folder.",
+    "docsUrl": "https://joplinapp.org/help/dev/spec/interop_with_frontmatter/",
+    "examplePath": "inbox/notes"
+  },
+  {
+    "id": "notion",
+    "name": "Notion",
+    "category": "Notes",
+    "format": "markdown",
+    "instructions": "Export as Markdown & CSV, then extract the ZIP. Select the extracted folder to import its Markdown pages.",
+    "docsUrl": "https://www.notion.com/help/export-your-content",
+    "examplePath": "inbox/notes"
+  },
+  {
+    "id": "bear",
+    "name": "Bear",
+    "category": "Notes",
+    "format": "markdown",
+    "instructions": "Select notes in Bear, choose File > Export Notes, and select Markdown.",
+    "docsUrl": "https://bear.app/faq/export-your-notes/",
+    "examplePath": "inbox/notes"
+  },
+  {
+    "id": "upnote",
+    "name": "UpNote",
+    "category": "Notes",
+    "format": "markdown",
+    "instructions": "On desktop, open Settings > General and export all notes as Markdown. Select the exported folder.",
+    "docsUrl": "https://help.getupnote.com/import-and-export/export-notes",
+    "examplePath": "inbox/notes"
+  },
+  {
+    "id": "anytype",
+    "name": "Anytype",
+    "category": "Notes",
+    "format": "markdown",
+    "instructions": "In Anytype desktop, export objects as Markdown. Extract the ZIP if you enabled that option, then select the Markdown folder.",
+    "docsUrl": "https://doc.anytype.io/anytype/data/import-and-export",
+    "examplePath": "inbox/notes"
+  },
+  {
+    "id": "zettlr",
+    "name": "Zettlr",
+    "category": "Notes",
+    "format": "markdown",
+    "instructions": "Copy the Markdown files from a Zettlr workspace folder or choose one saved Markdown document.",
+    "docsUrl": "https://docs.zettlr.com/en/file-manager/",
+    "examplePath": "inbox/notes"
+  },
+  {
+    "id": "typora",
+    "name": "Typora",
+    "category": "Notes",
+    "format": "markdown",
+    "instructions": "Save a Markdown document in Typora and select that file or its folder.",
+    "docsUrl": "https://support.typora.io/Markdown-Export/",
+    "examplePath": "inbox/notes"
+  },
+  {
+    "id": "simplenote",
+    "name": "Simplenote",
+    "category": "Notes",
+    "format": "markdown",
+    "instructions": "In the web app, open Settings > Tools > Export Notes. On desktop, use File > Export Notes. Extract the ZIP and select its plain-text notes folder.",
+    "docsUrl": "https://simplenote.com/help/",
+    "examplePath": "inbox/notes"
+  },
+  {
+    "id": "apple_calendar",
+    "name": "Apple Calendar",
+    "category": "Calendars",
+    "format": "ics",
+    "instructions": "On Mac, select a calendar, then choose File > Export > Export to save its ICS file.",
+    "docsUrl": "https://support.apple.com/en-us/guide/calendar/icl1023/mac",
+    "examplePath": "inbox/calendar.ics"
+  },
+  {
+    "id": "thunderbird",
+    "name": "Thunderbird",
+    "category": "Calendars",
+    "format": "ics",
+    "instructions": "In the Calendar tab, right-click a calendar and choose Export Calendar. Select iCalendar.",
+    "docsUrl": "https://support.mozilla.org/en-US/kb/exporting-and-sharing-a-calendar",
+    "examplePath": "inbox/calendar.ics"
+  },
+  {
+    "id": "proton_calendar",
+    "name": "Proton Calendar",
+    "category": "Calendars",
+    "format": "ics",
+    "instructions": "In Calendar settings, find the calendar under My calendars and use its menu to export it.",
+    "docsUrl": "https://proton.me/support/protoncalendar-calendars",
+    "examplePath": "inbox/calendar.ics"
+  },
+  {
+    "id": "nextcloud_calendar",
+    "name": "Nextcloud Calendar",
+    "category": "Calendars",
+    "format": "ics",
+    "instructions": "In the Calendar sidebar, open the calendar menu and select Export.",
+    "docsUrl": "https://docs.nextcloud.com/server/stable/user_manual/en/groupware/calendar.html",
+    "examplePath": "inbox/calendar.ics"
+  },
+  {
+    "id": "zoho_calendar",
+    "name": "Zoho Calendar",
+    "category": "Calendars",
+    "format": "ics",
+    "instructions": "Open Calendar Settings, select the calendar, and export the ICS file.",
+    "docsUrl": "https://www.zoho.com/calendar/subscribe-import-export.html",
+    "examplePath": "inbox/calendar.ics"
+  },
+  {
+    "id": "em_client",
+    "name": "eM Client",
+    "category": "Calendars",
+    "format": "ics",
+    "instructions": "Choose Menu > File > Export and export events to an ICS file.",
+    "docsUrl": "https://www.emclient.com/faq-getting-started",
+    "examplePath": "inbox/calendar.ics"
+  },
+  {
+    "id": "fastmail",
+    "name": "Fastmail",
+    "category": "Calendars",
+    "format": "ics",
+    "instructions": "In Settings > Calendars, click Export beside the calendar you want to download.",
+    "docsUrl": "https://www.fastmail.help/hc/en-us/articles/360060590773-Import-export-your-calendars",
+    "examplePath": "inbox/calendar.ics"
+  },
+  {
+    "id": "tuta_calendar",
+    "name": "Tuta Calendar",
+    "category": "Calendars",
+    "format": "ics",
+    "instructions": "Open the menu next to a calendar and choose Export to download an ICS file.",
+    "docsUrl": "https://github.com/tutao/tutanota/blob/master/src/applications/calendar-app/calendar/view/CalendarView.ts#L1412-L1418",
+    "examplePath": "inbox/calendar.ics"
+  },
+  {
+    "id": "feedly",
+    "name": "Feedly",
+    "category": "Feeds",
+    "format": "opml",
+    "instructions": "Open Feedly on the web and download your subscription list from the OPML export page.",
+    "docsUrl": "https://docs.feedly.com/docs/import-and-export-sources-with-opml",
+    "examplePath": "inbox/feeds.opml"
+  },
+  {
+    "id": "inoreader",
+    "name": "Inoreader",
+    "category": "Feeds",
+    "format": "opml",
+    "instructions": "Choose Preferences > Account > Export and backup and download the OPML file.",
+    "docsUrl": "https://www.inoreader.com/help/pro/output-feeds/what-is-opml-used-for",
+    "examplePath": "inbox/feeds.opml"
+  },
+  {
+    "id": "newsblur",
+    "name": "NewsBlur",
+    "category": "Feeds",
+    "format": "opml",
+    "instructions": "While signed in to NewsBlur, open https://www.newsblur.com/import/opml_export to download your feed subscriptions.",
+    "docsUrl": "https://www.newsblur.com/api",
+    "examplePath": "inbox/feeds.opml"
+  },
+  {
+    "id": "freshrss",
+    "name": "FreshRSS",
+    "category": "Feeds",
+    "format": "opml",
+    "instructions": "In subscription management, open Import / Export and export the feed list as OPML.",
+    "docsUrl": "https://freshrss.github.io/FreshRSS/en/users/04_Subscriptions.html",
+    "examplePath": "inbox/feeds.opml"
+  },
+  {
+    "id": "netnewswire",
+    "name": "NetNewsWire",
+    "category": "Feeds",
+    "format": "opml",
+    "instructions": "Use NetNewsWire's Export OPML command to save your subscriptions.",
+    "docsUrl": "https://netnewswire.com/help/ios/6.0/en/export-opml.html",
+    "examplePath": "inbox/feeds.opml"
+  },
+  {
+    "id": "miniflux",
+    "name": "Miniflux",
+    "category": "Feeds",
+    "format": "opml",
+    "instructions": "In Miniflux, open your feed list and choose Export to download feeds.opml.",
+    "docsUrl": "https://miniflux.app/docs/api.html",
+    "examplePath": "inbox/feeds.opml"
+  },
+  {
+    "id": "feedbin",
+    "name": "Feedbin",
+    "category": "Feeds",
+    "format": "opml",
+    "instructions": "Open Settings > Import & Export, then click Download beside Subscriptions.",
+    "docsUrl": "https://github.com/feedbin/feedbin/blob/main/app/views/settings/imports/index.html.erb#L26-L43",
+    "examplePath": "inbox/feeds.opml"
+  },
+  {
+    "id": "feeder",
+    "name": "Feeder",
+    "category": "Feeds",
+    "format": "opml",
+    "instructions": "In Feeder on the web, open the feed settings and export your subscriptions as OPML.",
+    "docsUrl": "https://feeder.co/knowledge-base/rss-basics/opml-file/",
+    "examplePath": "inbox/feeds.opml"
+  },
+  {
+    "id": "todoist",
+    "name": "Todoist",
+    "category": "Tasks",
+    "format": "csv",
+    "instructions": "Open a project menu and choose Import & export > Export to CSV.",
+    "docsUrl": "https://www.todoist.com/help/account-and-billing/security/import-or-export-a-project-as-a-csv-file-in-todoist-YC8YvN",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "asana",
+    "name": "Asana",
+    "category": "Tasks",
+    "format": "csv",
+    "instructions": "Open the project menu and choose Export/Print > CSV.",
+    "docsUrl": "https://help.asana.com/s/article/project-importing-and-exporting?language=en",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "jira",
+    "name": "Jira",
+    "category": "Tasks",
+    "format": "csv",
+    "instructions": "Export your Jira issue search results as CSV. Include Issue key and Summary.",
+    "docsUrl": "https://support.atlassian.com/jira-software-cloud/docs/export-search-results/",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "clickup",
+    "name": "ClickUp",
+    "category": "Tasks",
+    "format": "csv",
+    "instructions": "Export task data as CSV from Settings or a supported List or Table view.",
+    "docsUrl": "https://help.clickup.com/hc/en-us/articles/6310551109527-Export-task-data",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "linear",
+    "name": "Linear",
+    "category": "Tasks",
+    "format": "csv",
+    "instructions": "Open the issue view menu and choose Export CSV. Select the issues CSV file.",
+    "docsUrl": "https://linear.app/docs/exporting-data",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "trello",
+    "name": "Trello",
+    "category": "Tasks",
+    "format": "csv",
+    "instructions": "From a Premium board, open the board menu and choose Print, export, and share > Export as CSV.",
+    "docsUrl": "https://support.atlassian.com/trello/docs/exporting-data-from-trello/",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "youtrack",
+    "name": "YouTrack",
+    "category": "Tasks",
+    "format": "csv",
+    "instructions": "From the Issues list, use Export issue data > Export in CSV.",
+    "docsUrl": "https://www.jetbrains.com/help/youtrack/cloud/export-issues-csv-excel-format.html",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "gitlab",
+    "name": "GitLab",
+    "category": "Tasks",
+    "format": "csv",
+    "instructions": "On the project's work items page, filter to issues and choose Actions > Export as CSV. Save the attachment from the email.",
+    "docsUrl": "https://docs.gitlab.com/user/project/issues/csv_export/",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "meistertask",
+    "name": "MeisterTask",
+    "category": "Tasks",
+    "format": "csv",
+    "instructions": "From the project menu, choose Export project and select CSV.",
+    "docsUrl": "https://support.meistertask.com/hc/en-us/articles/4403317110290-Export-Project-Data",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "azure_boards",
+    "name": "Azure Boards",
+    "category": "Tasks",
+    "format": "csv",
+    "instructions": "Run a work-item query and export the results to CSV with the ID and Title columns.",
+    "docsUrl": "https://learn.microsoft.com/en-us/azure/devops/boards/queries/import-work-items-from-csv",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "airtable",
+    "name": "Airtable",
+    "category": "Tables",
+    "format": "csv",
+    "instructions": "Open a grid view and choose Download CSV from the view menu.",
+    "docsUrl": "https://support.airtable.com/docs/getting-started-with-airtable-views",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "excel",
+    "name": "Microsoft Excel",
+    "category": "Tables",
+    "format": "csv",
+    "instructions": "Save the active worksheet as CSV UTF-8 (Comma delimited). Use the first row for column names.",
+    "docsUrl": "https://support.microsoft.com/en-us/excel/get-started/import-or-export-text-txt-or-csv-files",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "libreoffice_calc",
+    "name": "LibreOffice Calc",
+    "category": "Tables",
+    "format": "csv",
+    "instructions": "Save the active sheet as Text CSV. Choose UTF-8, a comma delimiter, and double quotes for text.",
+    "docsUrl": "https://help.libreoffice.org/latest/en-US/text/scalc/guide/csv_files.html",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "apple_numbers",
+    "name": "Apple Numbers",
+    "category": "Tables",
+    "format": "csv",
+    "instructions": "Export the spreadsheet as CSV, with a separate file per table and table names excluded. Choose one CSV with column headers.",
+    "docsUrl": "https://support.apple.com/en-us/guide/numbers/tan3b922d4ad/mac",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "google_sheets",
+    "name": "Google Sheets",
+    "category": "Tables",
+    "format": "csv",
+    "instructions": "Choose File > Download > Comma Separated Values for the current sheet. Use the first row for column names.",
+    "docsUrl": "https://support.google.com/docs/answer/49114",
+    "examplePath": "inbox/export.csv"
+  },
+  {
+    "id": "coda",
+    "name": "Coda",
+    "category": "Tables",
+    "format": "csv",
+    "instructions": "Open a table's options and choose Download as CSV.",
+    "docsUrl": "https://help.coda.io/en/articles/1222787-overview-export-data-from-coda",
+    "examplePath": "inbox/export.csv"
+  }
+]

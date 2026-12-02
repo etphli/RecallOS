@@ -16,9 +16,9 @@
     <header class="bar">
       <a class="brand" href="./"><img src="assets/mark.svg" alt="" width="22" height="22" />RecallOS</a>
       <nav aria-label="Site">
-        <a href="#explore">Explore</a>
-        <a href="#edit">Edit</a>
+        <a class="trailers-link" href="#trailers">Trailers</a>
         <a href="#access">Access</a>
+        <a href="https://github.com/etphli/RecallOS/blob/main/docs/agent-integration.md">Integration guide</a>
         <a href="https://github.com/etphli/RecallOS">Source</a>
         <a class="btn" href="https://github.com/etphli/RecallOS/releases">Download</a>
       </nav>
@@ -33,35 +33,30 @@
         </p>
         <div class="actions">
           <a class="btn primary" href="./demo/">Try the sample workspace</a>
-          <a class="btn" href="https://github.com/etphli/RecallOS/releases">Download for macOS or Windows</a>
+          <a class="btn" href="#trailers">Watch both trailers</a>
         </div>
-        <figure class="film" id="explore">
-          <video src="assets/trailer-explore.mp4" poster="assets/trailer-explore.jpg" autoplay muted loop playsinline controls preload="metadata" aria-label="Exploring the 3D web in the RecallOS sample workspace"></video>
-          <figcaption>
-            <strong>Explore.</strong> Orbit the web, pick a subject, follow its links, hide a domain, and jump anywhere with <kbd>⌘K</kbd>. Every node
-            shows the sources it came from.
-          </figcaption>
-        </figure>
       </section>
 
-      <section class="split" id="edit">
-        <div class="copy">
-          <h2>Change it by asking, see the diff first.</h2>
-          <p>
-            Chat turns a request into concrete edits: merge a duplicate, move something to another domain, link two notes, rewrite a file. You see
-            every field and link that will change before anything is written.
-          </p>
-          <ul class="facts">
-            <li><span>Preview</span>Edits are checked against your graph and shown as a diff. Nothing changes until you apply.</li>
-            <li><span>Lock</span>Fields you edit stay yours. The next sync adds new evidence without overwriting them.</li>
-            <li><span>Undo</span>Each applied batch can be reverted in one click, back to the exact previous state.</li>
-            <li><span>Files</span>Attach a text file and get a line diff. RecallOS writes it only after you confirm.</li>
-          </ul>
+      <section class="trailers" id="trailers" aria-labelledby="trailers-title">
+        <h2 id="trailers-title">Watch the trailers</h2>
+        <div class="film-pair">
+          <figure class="film" id="explore">
+            <video src="assets/trailer-explore.mp4" poster="assets/trailer-explore.jpg" playsinline controls preload="metadata" aria-labelledby="explore-title"></video>
+            <figcaption>
+              <div class="film-title"><h3 id="explore-title">Explore the graph</h3><span>0:24</span></div>
+              <p>Follow an assignment back to its sources, filter the web and find it again in Tree.</p>
+              <a href="assets/trailer-explore.mp4" aria-label="Open Explore the graph as an MP4">Open MP4</a>
+            </figcaption>
+          </figure>
+          <figure class="film" id="edit">
+            <video src="assets/trailer-chat.mp4" poster="assets/trailer-chat.jpg" playsinline controls preload="metadata" aria-labelledby="chat-title"></video>
+            <figcaption>
+              <div class="film-title"><h3 id="chat-title">Edit with Chat</h3><span>0:32</span></div>
+              <p>Watch Chat merge two notes, preview a file edit and undo both changes.</p>
+              <a href="assets/trailer-chat.mp4" aria-label="Open Edit with Chat as an MP4">Open MP4</a>
+            </figcaption>
+          </figure>
         </div>
-        <figure class="film">
-          <video data-autoplay src="assets/trailer-chat.mp4" poster="assets/trailer-chat.jpg" muted loop playsinline controls preload="metadata" aria-label="Editing the graph from Chat with a preview diff and undo"></video>
-          <figcaption><strong>Edit.</strong> A merge is previewed, applied and undone, then a note file is changed through the same review.</figcaption>
-        </figure>
       </section>
 
       <section class="parts">
@@ -69,7 +64,7 @@
         <div class="cols">
           <article>
             <h3>The hub</h3>
-            <p>A Raspberry Pi keeps the database and runs your connectors. Sync Canvas, Organato, Google and GitHub. For school Microsoft accounts, use delegated sign-in or import approved exports.</p>
+            <p>A Raspberry Pi keeps the database and runs your connectors. Search 61 sources, from scheduled GitHub and Canvas syncs to file imports for Obsidian, Jira and your calendar.</p>
           </article>
           <article>
             <h3>The desktop app</h3>
@@ -121,18 +116,5 @@
       <span>People, grades and messages in the sample workspace and videos are fictional.</span>
     </footer>
 
-    <script>
-      // The second film plays while it's on screen; both respect reduced motion.
-      const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-      for (const v of document.querySelectorAll("video")) {
-        if (reduce) {
-          v.removeAttribute("autoplay");
-          v.pause();
-          continue;
-        }
-        if (!v.hasAttribute("data-autoplay")) continue;
-        new IntersectionObserver(([e]) => (e.isIntersecting ? v.play().catch(() => {}) : v.pause()), { threshold: 0.4 }).observe(v);
-      }
-    </script>
   </body>
 </html>

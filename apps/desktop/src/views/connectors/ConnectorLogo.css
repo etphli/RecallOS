@@ -1,0 +1,14 @@
+.connector-logo {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.connector-logo img {
+  display: block;
+  object-fit: contain;
+}

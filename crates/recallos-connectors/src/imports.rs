@@ -69,9 +69,9 @@ pub fn import(
     let extension = document::extension(path);
     match (format, extension.as_str()) {
         (ImportFormat::Outlook, "eml") => outlook_mail(&bytes, name, import_id, scope),
-        (ImportFormat::Outlook, "ics") => outlook_calendar(&bytes, name, scope),
+        (ImportFormat::Outlook, "ics") => calendar(&bytes, name, "outlook", "", scope),
         (ImportFormat::Claude, "json") => claude(&bytes, scope),
-        (ImportFormat::Breezer, "htm" | "html") => bookmarks(&bytes, scope),
+        (ImportFormat::Breezer, "htm" | "html") => bookmarks(&bytes, "breezer", "", scope),
         (
             ImportFormat::OneNote,
             "pdf" | "png" | "jpg" | "jpeg" | "md" | "markdown" | "txt" | "docx" | "html" | "htm",
@@ -199,10 +199,19 @@ fn mail_attachment(
     result.push(record)
 }
 
-fn outlook_calendar(bytes: &[u8], name: &str, scope: &Scope) -> Result<SyncResult> {
+pub(crate) fn calendar(
+    bytes: &[u8],
+    name: &str,
+    connector: &str,
+    prefix: &str,
+    scope: &Scope,
+) -> Result<SyncResult> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let mut result = SyncResult::default();
+    let mut valid_calendar = false;
     for calendar in ical::IcalParser::new(BufReader::new(Cursor::new(bytes))) {
         let calendar = calendar.map_err(|_| Error::Format)?;
+        valid_calendar = true;
         for event in calendar.events {
             let value = |key: &str| {
                 event
@@ -215,8 +224,8 @@ fn outlook_calendar(bytes: &[u8], name: &str, scope: &Scope) -> Result<SyncResul
             let instance = value("RECURRENCE-ID").unwrap_or_default();
             let identity = serde_json::to_vec(&(uid, instance)).map_err(|_| Error::Format)?;
             let mut record = IngestedRecord::new(
-                "outlook",
-                format!("ics:{}", hash(&identity)),
+                connector,
+                format!("{prefix}ics:{}", hash(&identity)),
                 scope,
                 "event",
                 value("SUMMARY").unwrap_or(name),
@@ -257,7 +266,7 @@ fn outlook_calendar(bytes: &[u8], name: &str, scope: &Scope) -> Result<SyncResul
             result.push(record)?;
         }
     }
-    if !bytes.starts_with(b"BEGIN:VCALENDAR") && result.records.is_empty() {
+    if !valid_calendar {
         return Err(Error::Format);
     }
     Ok(result)
@@ -357,7 +366,12 @@ fn claude(bytes: &[u8], scope: &Scope) -> Result<SyncResult> {
     Ok(result)
 }
 
-fn bookmarks(bytes: &[u8], scope: &Scope) -> Result<SyncResult> {
+pub(crate) fn bookmarks(
+    bytes: &[u8],
+    connector: &str,
+    prefix: &str,
+    scope: &Scope,
+) -> Result<SyncResult> {
     let source = std::str::from_utf8(bytes).map_err(|_| Error::Format)?;
     if !source
         .to_ascii_lowercase()
@@ -394,8 +408,8 @@ fn bookmarks(bytes: &[u8], scope: &Scope) -> Result<SyncResult> {
             &title
         };
         let mut record = IngestedRecord::new(
-            "breezer",
-            hash(url.as_str().as_bytes()),
+            connector,
+            format!("{prefix}{}", hash(url.as_str().as_bytes())),
             scope,
             "note",
             title,

@@ -5,6 +5,7 @@ pub mod google;
 pub mod imports;
 pub mod microsoft;
 pub mod organato;
+pub mod provider_exports;
 
 mod document;
 mod http;

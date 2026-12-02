@@ -15,6 +15,7 @@ The Rust connector worker reads one source configuration and sends records to th
 | `outlook_export` | An Outlook `.eml` message with supported attachments, or an `.ics` calendar file. |
 | `onenote_export` | A OneNote PDF, or a page saved as Word, Markdown, plain text, or HTML. |
 | `claude` | The extracted `conversations.json` from a Claude export, or a written summary in Markdown or plain text. |
+| `provider_export` | Exports from 50 named sources, including Obsidian, Notion, Todoist, Jira, Firefox and Feedly. [Supported formats and import instructions](provider-imports.md) |
 | `breezer` | An HTML bookmark export from the Chromium Bookmark Manager. Each record stores the URL and title. |
 | `local_fs` | Markdown, plain text, PDF, DOCX, CSV, TSV, JSON, TOML, YAML, and HTML in one selected folder. |
 

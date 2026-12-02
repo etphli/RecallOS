@@ -197,7 +197,7 @@ async fn sync(
             .map_err(|error| ("error", "Could not read the worker cursor.", error))?;
         let source = config
             .source
-            .connector(config.scope(domain_id), secrets)
+            .connector(config.scope(domain_id), secrets, &config.state_dir)
             .await
             .map_err(source_error)?;
         let synced = source
