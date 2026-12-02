@@ -127,3 +127,34 @@ Reviewers tested `147b5ac` and visited the public preview. One reviewer reproduc
 | **Functionality** | 8.7 | 8.4 | 9.2 | 8 |
 | **Visual quality** | 8.8 | 8.9 | 9.3 | 8.6 |
 | **Overall** | 8.7 | 8.6 | 9.2 | 8.2 |
+
+## Round 5
+
+The panel reviewed `3f3880f`, the second public preview and hardware OCR evidence. Five sequential Undo actions restored the original properties in the browser. Reviewers reproduced two further cases: a second in-flight save can replace the Undo action, and importing the same mixed PDF without working OCR can discard earlier recognized text. The mean overall score was 8.87/10.
+
+| Feature | GPT-6.1 Sol | GPT-6.2 Sol | Gemini 4 Hydrogen |
+| --- | ---: | ---: | ---: |
+| First launch, pairing and sample workspace | 8.5 | 8.5 | 9.2 |
+| 3D Web, filtering and large graphs | 8.5 | 9 | 9.2 |
+| Tree, backlinks, sources and editing | 9 | 8.5 | 9.5 |
+| Search and keyboard navigation | 9 | 8.5 | 9.5 |
+| Chat streaming, reasoning summaries and cancellation | 8.5 | 8.5 | 9.5 |
+| Graph previews, conflicts and undo | 9 | 9 | 9.5 |
+| Selected-file edits and undo | 8.5 | 8.5 | 9.1 |
+| Startup questions | 8.5 | 8.5 | 9.2 |
+| Folder watching and background operation | 8.5 | 8.5 | 9 |
+| Offline cache, reconnect and revocation | 9 | 8.5 | 9.4 |
+| Organato and Canvas | 8 | 7.5 | 8.2 |
+| Microsoft sources and Pi session | 8.5 | 8 | 8 |
+| Google Drive, Gmail and Calendar | 7.5 | 7.5 | 8 |
+| GitHub, Claude and Breezer | 9 | 8.5 | 9.2 |
+| Sync controls and domain rules | 8.5 | 8.5 | 8.8 |
+| Client grants, audit, MCP and profile sharing | 9 | 9 | 9.3 |
+| Codex ingestion, profiles and hybrid search | 8.5 | 8 | 9 |
+| Accessibility and visual identity | 8.7 | 9 | 9.2 |
+| Installers, CI, Pi deployment and docs | 9 | 8.5 | 9.4 |
+| Website, demo and trailers | 9.2 | 9 | 9.2 |
+| **UX** | 8.7 | 8.6 | 9.2 |
+| **Functionality** | 8.8 | 8.5 | 9.3 |
+| **Visual quality** | 8.8 | 8.9 | 9.3 |
+| **Overall** | 8.8 | 8.6 | 9.2 |

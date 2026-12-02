@@ -130,6 +130,23 @@ fn validate_records(records: &[IngestedRecord]) -> Result<Vec<Option<Vec<f64>>>>
         .collect()
 }
 
+fn is_degraded_pdf_retry(existing: &Source, record: &IngestedRecord) -> bool {
+    if record.connector != "onenote" {
+        return false;
+    }
+    let (Some(previous), Some(incoming)) = (
+        existing.metadata.get("pdf_ocr"),
+        record.metadata.get("pdf_ocr"),
+    ) else {
+        return false;
+    };
+    previous["complete"].as_bool() == Some(true)
+        && incoming["complete"].as_bool() == Some(false)
+        && previous["input_sha256"]
+            .as_str()
+            .is_some_and(|hash| incoming["input_sha256"].as_str() == Some(hash))
+}
+
 impl Store {
     pub fn ingest(&mut self, client: &Client, records: &[IngestedRecord]) -> Result<IngestBatch> {
         let tx = self.transaction()?;
@@ -175,8 +192,9 @@ impl Store {
             };
             source_domains.push(domain_id.clone());
             if let (Some(existing), Some(node)) = (&existing, &before) {
-                if existing.source.content_hash == record.content_hash
-                    && &existing.source.domain_hint == domain_id
+                if &existing.source.domain_hint == domain_id
+                    && (existing.source.content_hash == record.content_hash
+                        || (preserve_domains && is_degraded_pdf_retry(&existing.source, record)))
                 {
                     results.push(IngestResult {
                         source_id: existing.source.id.clone(),

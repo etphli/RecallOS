@@ -7,7 +7,7 @@ use std::{
 use async_trait::async_trait;
 use mailparse::{DispositionType, MailHeaderMap, ParsedMail};
 use scraper::{Html, Selector};
-use serde_json::Value;
+use serde_json::{Value, json};
 use url::Url;
 
 use crate::{
@@ -66,7 +66,8 @@ pub fn import(
         .file_stem()
         .and_then(|x| x.to_str())
         .ok_or(Error::Format)?;
-    match (format, document::extension(path).as_str()) {
+    let extension = document::extension(path);
+    match (format, extension.as_str()) {
         (ImportFormat::Outlook, "eml") => outlook_mail(&bytes, name, import_id, scope),
         (ImportFormat::Outlook, "ics") => outlook_calendar(&bytes, name, scope),
         (ImportFormat::Claude, "json") => claude(&bytes, scope),
@@ -78,11 +79,29 @@ pub fn import(
         | (ImportFormat::Claude, "md" | "markdown" | "txt") => {
             let key = format!("export:{}", import_id.unwrap_or(name));
             let mut note = IngestedRecord::new(format.name(), key, scope, "note", name);
-            note.raw_text = match format {
+            let (text, warning) = match format {
                 ImportFormat::OneNote => document::extract_with_ocr(path, &bytes)?,
-                _ => document::extract(path, "", &bytes)?,
+                _ => (document::extract(path, "", &bytes)?, None),
             };
+            note.raw_text = text;
+            if extension == "pdf" {
+                note.metadata.insert(
+                    "pdf_ocr".into(),
+                    json!({ "input_sha256": hash(&bytes), "complete": warning.is_none() }),
+                );
+            }
             let mut result = SyncResult::default();
+            if let Some(warning) = warning {
+                let guidance = match warning {
+                    Error::Ocr(guidance) => format!("OCR reported \"{guidance}\"."),
+                    Error::Limit => "OCR exceeded its size limit. Try splitting the PDF.".into(),
+                    _ => "OCR could not read the PDF. Try a new export.".into(),
+                };
+                result.warnings = 1;
+                result.warning_message = Some(format!(
+                    "Partial PDF import. Image text could not be checked this time. {guidance}"
+                ));
+            }
             result.push(note)?;
             Ok(result)
         }

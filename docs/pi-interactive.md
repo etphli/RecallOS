@@ -44,6 +44,8 @@ In OneNote for the web, select the page and use **File → Print** if available.
 
 A text-only PDF uses its selectable text. When a PDF has both selectable text and images, the worker keeps the selectable text and runs OCR on pages with images, including screenshots next to selectable text on the same page. If OCR tools are unavailable or OCR exceeds its limits, the worker can still import the selectable text.
 
+If a run cannot check the images, the terminal and connector run details report a partial import with guidance. When you retry the exact same PDF, RecallOS keeps the text from an earlier successful OCR run. If the PDF has changed, the new import replaces the old text for that import ID. Reimport once with OCR available to record the file fingerprint for PDFs imported by an older worker.
+
 For a PDF with no selectable text or a selected PNG or JPEG, the worker requires OCR to import it. The worker recognizes English text on the Pi and sends the extracted text to the configured hub. The scan and intermediate images stay on the Pi.
 
 For mixed PDFs, OCR checks the first eight pages and the worker extracts selectable text from the whole document. PDFs that require OCR must have at most eight pages. The worker renders PDF pages with a 2400-pixel longest side. PNG and JPEG inputs can have up to 16 megapixels and 8192 pixels on each side. OCR has a one-minute limit per file. The worker saves up to 128 KiB of text per import. When an import requires OCR and a tool is missing, the terminal prints installation guidance. If a scan exceeds a limit, split or resize it. If OCR finds no text, try a clearer scan or a searchable export.
@@ -95,6 +97,6 @@ RECALLOS_TEST_WORKER="$PWD/target/debug/recallos-pi-browser-bridge" \
 cargo test -p recallos-connectors -p recallos-pi-browser-bridge
 ```
 
-With the optional OCR tools installed, the tests check that a disposable hub can find text from scanned printouts, PDFs with both selectable text and images, and PNG and JPEG files. They also check that selectable text imports when OCR tools are missing.
+With the optional OCR tools installed, the tests check that a disposable hub can find text from scanned printouts, PDFs with both selectable text and images, and PNG and JPEG files. They also test retries with missing tools, including replacing a PDF under the same import ID.
 
 On a disposable Debian/Pi account, run the installer twice. Open the viewer through the SSH tunnel and connect with the temporary code. Confirm `ss -ltn` shows ports `15901` and `16081` on `127.0.0.1`. Leave a synthetic Markdown file in the workspace Downloads directory and import it into a test hub. Confirm its text appears in the selected domain. Press Ctrl+C, confirm the two listeners are gone and `findmnt --mountpoint "$HOME/.local/share/recallos/pi-interactive/unlocked"` returns no mount. Reopen and check that the fixture file is still there and that a fresh viewer code is required.

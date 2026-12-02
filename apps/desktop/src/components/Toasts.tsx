@@ -23,19 +23,20 @@ function ToastItem({ toast }: { toast: Toast }) {
   const [paused, setPaused] = useState(false);
   const duration = lifetime(toast);
   const left = useRef({ id: toast.id, ms: duration });
-  const undoing = toast.kind === "property-save" && toast.undoing;
+  const propertyWrite = useStore((s) => toast.kind === "property-save" ? s.propertyWrites.get(toast.nodeId)?.kind : undefined);
+  const busy = propertyWrite !== undefined;
   const actionLabel = toast.kind === "property-save" ? "Undo" : toast.action?.label;
 
   useEffect(() => {
     if (left.current.id !== toast.id) left.current = { id: toast.id, ms: duration };
-    if (paused || undoing) return;
+    if (paused || busy) return;
     const started = Date.now();
     const timer = setTimeout(() => dismiss(toast.id), left.current.ms);
     return () => {
       clearTimeout(timer);
       left.current.ms = Math.max(1500, left.current.ms - (Date.now() - started));
     };
-  }, [paused, undoing, dismiss, toast.id, duration]);
+  }, [paused, busy, dismiss, toast.id, duration]);
 
   return (
     <div
@@ -53,17 +54,17 @@ function ToastItem({ toast }: { toast: Toast }) {
         <>
           <button
             className="btn small toast-action"
-            aria-disabled={undoing || undefined}
+            aria-disabled={busy || undefined}
             onClick={() => {
               if (toast.kind === "property-save") {
-                if (!undoing) void undoPropertySave(toast.id);
+                if (!busy) void undoPropertySave(toast.id);
               } else if (toast.action) {
                 dismiss(toast.id);
                 toast.action.run();
               }
             }}
           >
-            {undoing ? "Undoing…" : actionLabel}
+            {propertyWrite === "save" ? "Saving…" : propertyWrite === "undo" ? "Undoing…" : actionLabel}
           </button>
           <button className="icon-btn toast-close" aria-label="Dismiss" title="Dismiss" onClick={() => dismiss(toast.id)}>
             <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>

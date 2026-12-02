@@ -80,6 +80,12 @@ class OcrTests(unittest.TestCase):
         hybrid_page = (mixed_page_resources, b"q 540 0 0 120 30 0 cm /Printout Do Q " + header_content)
         mixed_page = printout([hybrid_page], rasters["jpeg"])
         mixed_pages = printout([(text_resources, header_content), scan_page], rasters["jpeg"])
+        replacement_text = b"AMBER HANDOUT"
+        replacement_pdf = printout([(text_resources, text_page[1].replace(text, replacement_text))])
+        replacement_image = subprocess.check_output(
+            ["pdftoppm", "-r", "72", "-singlefile", "-jpeg", "-"], input=replacement_pdf, timeout=15,
+        )
+        replacement = printout([(text_resources, header_content), scan_page], replacement_image)
         appendix = b"APPENDIX ON PAGE NINE"
         appendix_page = (hybrid_page[0], hybrid_page[1].replace(header, appendix))
         long_mixed = printout([hybrid_page] + [(b"<< >>", b"")] * 7 + [appendix_page],
@@ -136,11 +142,35 @@ class OcrTests(unittest.TestCase):
                             "source": {"type": "onenote_export", "import_id": filename},
                         }))
                         run = subprocess.run
+                        completed = []
+
+                        def capture_worker(*args, **kwargs):
+                            completed.append(run(*args, **kwargs, capture_output=True, timeout=70))
+
                         with patch.object(session, "is_unlocked", return_value=True), patch(
-                            "workspace.subprocess.run",
-                            side_effect=lambda *args, **kwargs: run(*args, **kwargs, capture_output=True, timeout=70),
+                            "workspace.subprocess.run", side_effect=capture_worker,
                         ):
                             session.import_download(config, filename, worker)
+                        return completed[0].stderr.decode()
+
+                    def last_run():
+                        worker_status, = call("/v1/connectors")["workers"]
+                        return worker_status["last_run"]
+
+                    def assert_partial(stderr, guidance):
+                        run = last_run()
+                        self.assertEqual(run["status"], "connected")
+                        self.assertIn("Partial PDF import", stderr)
+                        self.assertIn(guidance, stderr)
+                        self.assertIn("Partial PDF import", run["message"])
+                        self.assertIn(guidance, run["message"])
+
+                    def find_source(query, filename):
+                        for result in call(f"/v1/search?q={query}&domains=school")["results"]:
+                            source, = call("/v1/nodes/" + result["node"]["id"])["sources"]
+                            if source["external_id"] == "export:" + filename:
+                                return source
+                        return None
 
                     # No OCR commands can resolve on this PATH. Text-layer imports still work.
                     empty_path = root / "empty-path"
@@ -180,6 +210,7 @@ class OcrTests(unittest.TestCase):
                     import_file("mixed-pages.pdf", mixed_pages)
                     import_file("scan.pdf", scanned)
                     with patch.dict(os.environ, {"PATH": str(empty_path)}):
+                        assert_partial(import_file("mixed-page.pdf", mixed_page), "install poppler-utils")
                         with self.assertRaises(subprocess.CalledProcessError):
                             import_file("scan.pdf", scanned)
 
@@ -208,6 +239,23 @@ class OcrTests(unittest.TestCase):
                         self.assertEqual(source["raw_text"].count(header.decode()), 1)
                         expected.remove(source["external_id"])
                     self.assertFalse(expected)
+
+                    original = find_source("zircon", "mixed-pages.pdf")
+                    with patch.dict(os.environ, {"PATH": str(poppler_path)}):
+                        assert_partial(import_file("mixed-pages.pdf", mixed_pages), "install tesseract-ocr")
+                        self.assertEqual(find_source("zircon", "mixed-pages.pdf"), original)
+                        assert_partial(import_file("mixed-pages.pdf", replacement), "install tesseract-ocr")
+                    self.assertIsNone(find_source("zircon", "mixed-pages.pdf"))
+                    self.assertIsNone(find_source("amber", "mixed-pages.pdf"))
+                    partial = find_source("botany", "mixed-pages.pdf")
+                    self.assertEqual(partial["id"], original["id"])
+                    self.assertEqual(partial["raw_text"].strip(), header.decode())
+
+                    import_file("mixed-pages.pdf", replacement)
+                    self.assertIsNone(last_run()["message"])
+                    recovered = find_source("amber", "mixed-pages.pdf")
+                    self.assertEqual(recovered["id"], original["id"])
+                    self.assertIn(replacement_text.decode(), recovered["raw_text"])
                     self.assertEqual(list(session.clear.glob("import-*")), [])
                 finally:
                     if hub.poll() is None:

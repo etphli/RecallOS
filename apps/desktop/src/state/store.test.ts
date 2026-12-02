@@ -103,13 +103,43 @@ describe("property save notices", () => {
     try {
       const id = notice().id;
       await undoPropertySave(id);
-      expect(notice()).toMatchObject({ id, undoing: false });
+      expect(notice().id).toBe(id);
       expect(useStore.getState().toasts).toContainEqual(expect.objectContaining({ tone: "error", text: "Hub unavailable" }));
       await undoPropertySave(id);
       expect(useStore.getState().nodes.get("g-mc")?.properties.platform).toBe("Linux");
       await undoPropertySave(notice().id);
       expect(useStore.getState().nodes.get("g-mc")?.properties.platform).toBe("Windows PC");
     } finally {
+      revert.mockRestore();
+    }
+  });
+
+  it("restores the existing Undo after a pending save fails", async () => {
+    const { saveProperty, undoPropertySave } = useStore.getState();
+    const notice = () => useStore.getState().toasts.find((toast) => toast.kind === "property-save");
+    await saveProperty("g-mc", "platform", "Linux", "Platform saved");
+    const id = notice()!.id;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const apply = vi.spyOn(services.hub, "apply").mockImplementationOnce(async () => {
+      await held;
+      throw new Error("Hub unavailable");
+    });
+    const revert = vi.spyOn(services.hub, "revert");
+    try {
+      const saving = saveProperty("g-mc", "platform", "macOS", "Platform saved");
+      const blockedUndo = undoPropertySave(id);
+      release();
+      expect(await saving).toBe(false);
+      await blockedUndo;
+      expect(revert).not.toHaveBeenCalled();
+      expect(notice()?.id).toBe(id);
+      await undoPropertySave(id);
+      expect(revert).toHaveBeenCalledTimes(1);
+      expect(useStore.getState().nodes.get("g-mc")?.properties.platform).toBe("Windows PC");
+    } finally {
+      release();
+      apply.mockRestore();
       revert.mockRestore();
     }
   });

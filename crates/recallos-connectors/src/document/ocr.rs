@@ -20,29 +20,25 @@ const OCR_TIME: Duration = Duration::from_secs(60);
 const INSTALL_POPPLER: &str = "install poppler-utils on the Pi to read scanned PDFs";
 const INSTALL_TESSERACT: &str = "install tesseract-ocr and tesseract-ocr-eng on the Pi";
 
-pub(super) fn pdf(data: &[u8], mut text_layer: String) -> Result<String> {
+pub(super) fn pdf(data: &[u8], mut text_layer: String) -> Result<(String, Option<Error>)> {
     let deadline = Instant::now() + OCR_TIME;
     if text_layer.trim().is_empty() {
         let pages = pdf_page_count(data, deadline)?;
-        return require_text(recognize_pdf(
-            data,
-            1..=pages,
-            "",
-            MAX_TEXT_BYTES,
-            deadline,
-        )?);
+        let recognized = recognize_pdf(data, 1..=pages, "", MAX_TEXT_BYTES, deadline)?;
+        return Ok((require_text(recognized)?, None));
     }
 
     // PDF imports with selectable text can succeed without the optional OCR tools.
-    if let Some(limit) = MAX_TEXT_BYTES.checked_sub(text_layer.len() + 2)
-        && limit > 0
-        && let Ok(additional) = recognize_pdf_images(data, limit, deadline)
-        && !additional.is_empty()
-    {
+    let limit = MAX_TEXT_BYTES.saturating_sub(text_layer.len() + 2);
+    let additional = match recognize_pdf_images(data, limit, deadline) {
+        Ok(additional) => additional,
+        Err(error) => return Ok((text_layer, Some(error))),
+    };
+    if !additional.is_empty() {
         text_layer.push_str("\n\n");
         text_layer.push_str(&additional);
     }
-    Ok(text_layer)
+    Ok((text_layer, None))
 }
 
 fn recognize_pdf_images(data: &[u8], limit: usize, deadline: Instant) -> Result<String> {
@@ -68,6 +64,9 @@ fn recognize_pdf_images(data: &[u8], limit: usize, deadline: Instant) -> Result<
         .collect();
     if pages.is_empty() {
         return Ok(String::new());
+    }
+    if limit == 0 {
+        return Err(Error::Limit);
     }
     // Poppler delimits the text of each page with a form feed. Use it only
     // to identify OCR lines that are already present on the same page.

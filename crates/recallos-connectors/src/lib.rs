@@ -130,6 +130,7 @@ pub struct SyncResult {
     pub records: Vec<IngestedRecord>,
     pub next_cursor: Option<String>,
     pub warnings: usize,
+    pub warning_message: Option<String>,
     bytes: usize,
     positions: HashMap<String, (usize, usize)>,
 }

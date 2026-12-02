@@ -225,14 +225,19 @@ async fn sync(
                 .save(state_key, cursor)
                 .map_err(|error| ("error", "Could not save the worker cursor.", error))?;
         }
-        Ok::<_, Failure>((synced.records.len(), synced.warnings))
+        Ok::<_, Failure>((
+            synced.records.len(),
+            synced.warnings,
+            synced.warning_message,
+        ))
     };
     let result = tokio::time::timeout(Duration::from_secs(300), run)
         .await
         .unwrap_or_else(|error| Err(("error", "The connector run timed out.", error.into())));
     let (status, message) = match &result {
-        Ok((_, 0)) => ("connected", None),
-        Ok((_, warnings)) => (
+        Ok((_, _, Some(warning))) => ("connected", Some(warning.clone())),
+        Ok((_, 0, None)) => ("connected", None),
+        Ok((_, warnings, None)) => (
             "connected",
             Some(format!(
                 "{warnings} item(s) or document contents could not be imported."
@@ -259,8 +264,11 @@ async fn sync(
     if let Err(error) = &reported {
         eprintln!("Connector run result could not be recorded: {error}");
     }
-    let (records, _) = result.map_err(|(_, _, error)| error)?;
+    let (records, _, warning) = result.map_err(|(_, _, error)| error)?;
     reported?;
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
+    }
     println!(
         "{} sync acknowledged {records} record(s)",
         config.source.name()

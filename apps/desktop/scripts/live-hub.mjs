@@ -69,6 +69,8 @@ try {
   page.setDefaultTimeout(8000);
   const errors = [];
   const searches = [];
+  const reverts = [];
+  let delayedPropertySave;
   let delayedSearch;
   page.on("pageerror", error => errors.push(error.message));
   await page.exposeFunction("fixtureIPC", async (name, args) => {
@@ -76,7 +78,10 @@ try {
     if (name === "hub_request") {
       const query = new URL(args.path, origin).searchParams;
       if (args.path.startsWith("/v1/search?")) searches.push(query);
-      const held = delayedSearch?.query === query.get("q") ? delayedSearch : null;
+      if (args.path.endsWith("/revert")) reverts.push(args.path);
+      const held = args.path === "/v1/batches" && args.body.operations[0]?.properties?.approved === false
+        ? delayedPropertySave
+        : delayedSearch?.query === query.get("q") ? delayedSearch : null;
       const data = await request(args.method, args.path, args.body);
       if (held) {
         held.ready.resolve();
@@ -170,13 +175,36 @@ try {
     const editable = field?.nextElementSibling?.querySelector(".editable");
     return editable?.textContent === (typeof value === "object" ? JSON.stringify(value) : String(value));
   }, {}, label, value);
+  const undo = ".toast button.toast-action";
+  const enabledUndo = `${undo}:not([aria-disabled="true"])`;
   for (const [label, draft, value] of edits) {
-    await edit(label, draft);
+    if (label === "Approved") {
+      const held = { ready: Promise.withResolvers(), release: Promise.withResolvers() };
+      const revertsBeforeSave = reverts.length;
+      let beforeClick, afterClick;
+      delayedPropertySave = held;
+      try {
+        await edit(label, draft);
+        await Promise.race([held.ready.promise, delay(5000, null, { ref: false }).then(() => assert.fail("Second save did not reach hub"))]);
+        const action = () => page.$eval(undo, button => ({ label: button.textContent, disabled: button.getAttribute("aria-disabled") }));
+        beforeClick = await action();
+        await page.click(undo);
+        afterClick = await action();
+      } finally {
+        delayedPropertySave = undefined;
+        held.release.resolve();
+      }
+      await waitForProperty(label, value);
+      await page.waitForSelector(enabledUndo);
+      assert.equal(reverts.length, revertsBeforeSave, "A click during the pending save must send no revert");
+      assert.deepEqual([beforeClick, afterClick], [
+        { label: "Saving…", disabled: "true" }, { label: "Saving…", disabled: "true" },
+      ], "The pending save must disable Undo without entering the undoing state");
+    } else await edit(label, draft);
     await waitForProperty(label, value);
     properties[label.toLowerCase()] = value;
   }
   assert.deepEqual((await read()).properties, properties);
-  const undo = ".toast button.toast-action";
   assert.equal(await page.$$eval(undo, buttons => buttons.length), 1, "Five saves on one node should leave one visible Undo action");
   await page.screenshot({ path: "smoke-output/live-property-saves.png" });
   for (const [label, input] of [["Count", "8oops"], ["Approved", "0"], ["Samples", "{}"], ["Settings", '{"nested":1e400}']]) {
@@ -201,6 +229,7 @@ try {
     assert.deepEqual((await read()).properties, properties, `Undo should restore only the previous ${label} edit`);
   }
   assert.equal(await page.$(undo), null, "Undo should disappear after the last edit is restored");
+  assert.equal(reverts.length, edits.length, "Each saved edit should produce exactly one revert");
   assert.equal((await read()).user_locked, false, "Undo should restore the original sync lock");
 
   const input = '.palette input[role="combobox"]';

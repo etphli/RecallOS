@@ -7,19 +7,19 @@ use crate::{Error, MAX_FILE_BYTES, Result};
 
 mod ocr;
 
-pub(crate) fn extract_with_ocr(name: &Path, data: &[u8]) -> Result<String> {
+pub(crate) fn extract_with_ocr(name: &Path, data: &[u8]) -> Result<(String, Option<Error>)> {
     if data.len() > MAX_FILE_BYTES {
         return Err(Error::Limit);
     }
     let extension = extension(name);
     if matches!(extension.as_str(), "png" | "jpg" | "jpeg") {
-        return ocr::image(&extension, data);
+        return Ok((ocr::image(&extension, data)?, None));
     }
     let text = extract(name, "", data)?;
     if extension == "pdf" {
         return ocr::pdf(data, text);
     }
-    Ok(text)
+    Ok((text, None))
 }
 
 pub(crate) fn supported(path: &Path) -> bool {

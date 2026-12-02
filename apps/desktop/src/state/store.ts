@@ -58,8 +58,9 @@ export type Turn = UserTurn | AssistantTurn;
 type ToastAction = { label: string; run: () => void };
 type ToastBase = { id: number; text: string; tone: "info" | "error" | "success" };
 type PropertySave = { batchId: string; label: string; previous?: PropertySave };
-type PropertySaveToast = ToastBase & { kind: "property-save"; nodeId: string; save: PropertySave; undoing: boolean };
+type PropertySaveToast = ToastBase & { kind: "property-save"; nodeId: string; save: PropertySave };
 export type Toast = (ToastBase & { kind: "notice"; action?: ToastAction }) | PropertySaveToast;
+type PropertyWrite = { kind: "save" | "undo"; task: Promise<unknown> };
 
 type Services = { hub: HubClient; streamer: ChatStreamer; demo: DemoHub | null };
 
@@ -102,6 +103,7 @@ type State = {
   draftContext: string[];
   attached: AttachedFile | null;
   toasts: Toast[];
+  propertyWrites: ReadonlyMap<string, PropertyWrite>;
 };
 
 type Actions = {
@@ -202,15 +204,19 @@ export const useStore = create<State & Actions>((set, get) => {
   const patchGraph = (id: string, p: Partial<GraphCard>) => patchTurn(id, (t) => ({ graph: { ...t.graph!, ...p } }));
   const patchFile = (id: string, p: Partial<FileCard>) => patchTurn(id, (t) => ({ file: { ...t.file!, ...p } }));
 
-  const propertyWrites = new Map<string, Promise<unknown>>();
-  async function queuePropertyWrite<T>(nodeId: string, write: () => Promise<T>): Promise<T> {
-    const key = `${get().workspaceVersion}:${nodeId}`;
-    const task = (propertyWrites.get(key) ?? Promise.resolve()).then(write);
-    propertyWrites.set(key, task);
+  async function queuePropertyWrite<T>(nodeId: string, kind: PropertyWrite["kind"], write: () => Promise<T>): Promise<T> {
+    const task = (get().propertyWrites.get(nodeId)?.task ?? Promise.resolve()).then(write);
+    const pending = { kind, task };
+    set((s) => ({ propertyWrites: new Map(s.propertyWrites).set(nodeId, pending) }));
     try {
       return await task;
     } finally {
-      if (propertyWrites.get(key) === task) propertyWrites.delete(key);
+      set((s) => {
+        if (s.propertyWrites.get(nodeId) !== pending) return s;
+        const propertyWrites = new Map(s.propertyWrites);
+        propertyWrites.delete(nodeId);
+        return { propertyWrites };
+      });
     }
   }
 
@@ -230,7 +236,6 @@ export const useStore = create<State & Actions>((set, get) => {
     kind: "property-save",
     nodeId,
     save,
-    undoing: false,
     text: `${save.label}. Locked against sync.`,
     tone: "success",
   });
@@ -275,7 +280,7 @@ export const useStore = create<State & Actions>((set, get) => {
         return false;
       }
     };
-    return propertyNodeId === undefined ? apply() : queuePropertyWrite(propertyNodeId, apply);
+    return propertyNodeId === undefined ? apply() : queuePropertyWrite(propertyNodeId, "save", apply);
   }
 
   const clearWorkspace = (): Partial<State> => {
@@ -299,6 +304,7 @@ export const useStore = create<State & Actions>((set, get) => {
       draftContext: [],
       attached: null,
       toasts: [],
+      propertyWrites: new Map(),
       connectors: null,
       connectorsError: null,
       loadError: null,
@@ -499,6 +505,7 @@ export const useStore = create<State & Actions>((set, get) => {
     draftContext: [],
     attached: null,
     toasts: [],
+    propertyWrites: new Map(),
 
     boot() {
       bootTask ??= (async () => {
@@ -595,15 +602,11 @@ export const useStore = create<State & Actions>((set, get) => {
 
     async undoPropertySave(id) {
       const notice = get().toasts.find((t) => t.id === id);
-      if (notice?.kind !== "property-save" || notice.undoing) return;
+      if (notice?.kind !== "property-save" || get().propertyWrites.has(notice.nodeId)) return;
       const { nodeId, save } = notice;
       const hub = services.hub;
       const workspace = get().workspaceVersion;
-      const setUndoing = (undoing: boolean) => set((s) => ({
-        toasts: s.toasts.map((t) => t.id === id && t.kind === "property-save" ? { ...t, undoing } : t),
-      }));
-      setUndoing(true);
-      await queuePropertyWrite(nodeId, async () => {
+      await queuePropertyWrite(nodeId, "undo", async () => {
         if (!get().toasts.some((t) => t.id === id)) return;
         try {
           const reverted = await hub.revert(save.batchId);
@@ -616,9 +619,7 @@ export const useStore = create<State & Actions>((set, get) => {
             get().toast("Undone");
           }
         } catch (e) {
-          if (get().workspaceVersion !== workspace) return;
-          setUndoing(false);
-          get().toast(errText(e), "error");
+          if (get().workspaceVersion === workspace) get().toast(errText(e), "error");
         }
       });
     },
