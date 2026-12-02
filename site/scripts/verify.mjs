@@ -158,6 +158,8 @@ try {
   await tap(".narrow-rail");
   await sleep(300);
   const railOk = await inView(".workspace > .rail");
+  const focusIn = (selector) => app.$eval(selector, (el) => el.contains(document.activeElement));
+  check("opening Browse moves keyboard focus into the explorer", await focusIn(".workspace > .rail"));
   await app.screenshot({ path: path.join(shots, "demo-mobile-browse.png") });
   const target = !railOk ? null : await app.$$eval(".workspace > .rail .leaf-row", (rows) => {
     const i = rows.findIndex((r) => r.getAttribute("aria-selected") !== "true");
@@ -171,10 +173,17 @@ try {
   }));
   check("mobile Browse sheet picks a node and shows its details", railOk && !!target && picked.railHidden && picked.details.includes(target.title.slice(0, 12)), `rail ${railOk}, closed ${picked.railHidden}: ${target?.title} -> ${picked.details}`);
   check("mobile details sheet fits the screen", await inView(".workspace > .dock"));
+  check("opening node details moves keyboard focus into the inspector", await focusIn(".workspace > .dock"));
   await app.screenshot({ path: path.join(shots, "demo-mobile-details.png") });
-  await tap(".narrow-dock");
+  await app.keyboard.press("Escape");
   await sleep(300);
   check("mobile details sheet closes back to the web", !(await app.$eval(".workspace > .dock", (d) => d.offsetWidth).catch(() => 0)));
+  check("closing details restores focus to its toggle", await focusIn(".narrow-dock"));
+  await tap(".narrow-rail");
+  const currentRow = await app.waitForSelector('.workspace[data-sheet="rail"] .leaf-row[aria-selected="true"]', { visible: true, timeout: 3500 });
+  await currentRow.tap();
+  await app.waitForSelector('.workspace[data-sheet="dock"]', { timeout: 3500 });
+  check("choosing the current node reopens its details", await focusIn(".workspace > .dock"));
 
   await app.setViewport({ width: 1440, height: 900 });
   await sleep(400);

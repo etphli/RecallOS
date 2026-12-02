@@ -67,7 +67,8 @@ export function WebView() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (useStore.getState().view !== "web" || (e.target as HTMLElement).closest("input, textarea, select")) return;
+      const { view, hubPanelOpen, paletteOpen } = useStore.getState();
+      if (view !== "web" || hubPanelOpen || paletteOpen || (e.target as HTMLElement).closest("input, textarea, select")) return;
       if (e.key === "Escape") select(null);
       if (e.key === "f" && !e.metaKey && !e.ctrlKey) sceneRef.current?.fit();
     };

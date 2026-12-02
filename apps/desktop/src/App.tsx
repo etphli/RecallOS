@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useStore, type View } from "./state/store";
 import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
@@ -31,7 +31,6 @@ export function App() {
   const workspaceVersion = useStore((s) => s.workspaceVersion);
   const connectors = useStore((s) => s.connectors);
   const refreshConnectors = useStore((s) => s.refreshConnectors);
-  const selectedId = useStore((s) => s.selectedId);
   const stats = useWebStats();
   const [sheet, setSheet] = useState<Sheet>(null);
   const { needs, syncing } = useMemo(() => {
@@ -97,20 +96,38 @@ export function App() {
   // A narrow window shows the rail or dock as a sheet. Leaving the view closes it, and
   // picking a node from the rail closes it too, opening the details on the Web view.
   useEffect(() => setSheet(null), [view]);
-  const lastSelected = useRef(selectedId);
-  useEffect(() => {
-    if (lastSelected.current === selectedId) return;
-    lastSelected.current = selectedId;
-    setSheet((s) => (s === "rail" ? (view === "web" && selectedId ? "dock" : null) : s));
-  }, [selectedId, view]);
   useEffect(() => {
     if (!sheet) return;
+    const panel = document.querySelector<HTMLElement>(`.workspace > .${sheet}`);
+    const toggle = document.querySelector<HTMLButtonElement>(`.narrow-${sheet}`);
+    const width = window.matchMedia(sheet === "rail" ? "(max-width: 680px)" : "(max-width: 960px)");
+    if (!panel || !width.matches) {
+      setSheet(null);
+      return;
+    }
+    panel.tabIndex = -1;
+    panel.focus({ preventScroll: true });
+    const onResize = () => {
+      if (!width.matches) setSheet(null);
+    };
+    width.addEventListener("change", onResize);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !useStore.getState().paletteOpen) setSheet(null);
+      if (e.key === "Escape" && !useStore.getState().paletteOpen && !useStore.getState().hubPanelOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSheet(null);
+      }
     };
     // Capture runs before the palette's own Escape handler closes it.
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return () => {
+      width.removeEventListener("change", onResize);
+      window.removeEventListener("keydown", onKey, true);
+      panel.removeAttribute("tabindex");
+      if (document.activeElement === document.body || panel.contains(document.activeElement)) {
+        toggle?.focus({ preventScroll: true });
+      }
+    };
   }, [sheet]);
 
   const dock = view === "web" ? <Inspector /> : view === "tree" ? <TreeDock /> : view === "chat" ? <ChatSide /> : view === "access" ? <AccessDock /> : null;
@@ -137,8 +154,8 @@ export function App() {
           </div>
         ) : (
           <Fragment key={workspaceVersion}>
-            {WITH_EXPLORER.has(view) && <Explorer />}
-            <main className="main">
+            {WITH_EXPLORER.has(view) && <Explorer onChoose={sheet === "rail" ? () => setSheet(view === "web" ? "dock" : null) : undefined} />}
+            <main className="main" inert={sheet !== null}>
               {/* The web stays mounted so its layout and camera survive tab switches. */}
               <div className="pane" hidden={view !== "web"}>
                 <WebView />

@@ -189,3 +189,34 @@ On `7e3831b` the reviewers verified sequential Undo and the same-file OCR retry 
 | **Functionality** | 8.8 | 8.6 | 8.1 |
 | **Visual quality** | 8.8 | 8.9 | 8.6 |
 | **Overall** | 8.8 | 8.7 | 8.3 |
+
+## Round 7
+
+Both reviewers independently verified retention of legacy OCR evidence and successful phone-width navigation on `ce2b27c`. Keyboard focus moved behind the opened Browse or Details sheet, and choosing an already-selected item left Browse open. The two available reviewers scored the build 8.85/10 on average.
+
+| Feature | GPT-6.1 Sol | GPT-6.2 Sol |
+| --- | ---: | ---: |
+| First launch, pairing and sample workspace | 8.7 | 8.5 |
+| 3D Web, filtering and large graphs | 8.5 | 9 |
+| Tree, backlinks, sources and editing | 9 | 9 |
+| Search and keyboard navigation | 9 | 8.5 |
+| Chat streaming, reasoning summaries and cancellation | 8.5 | 8.5 |
+| Graph previews, conflicts and undo | 9 | 9 |
+| Selected-file edits and undo | 8.5 | 8.5 |
+| Startup questions | 8.5 | 8.5 |
+| Folder watching and background operation | 9 | 9 |
+| Offline cache, reconnect and revocation | 9 | 8.5 |
+| Organato and Canvas | 8 | 7.5 |
+| Microsoft sources and Pi session | 8.7 | 8.5 |
+| Google Drive, Gmail and Calendar | 7.5 | 7.5 |
+| GitHub, Claude and Breezer | 9.2 | 9 |
+| Sync controls and domain rules | 8.8 | 9 |
+| Client grants, audit, MCP and profile sharing | 9 | 9 |
+| Codex ingestion, profiles and hybrid search | 8.5 | 8 |
+| Accessibility and visual identity | 9 | 8.5 |
+| Installers, CI, Pi deployment and docs | 9 | 8.5 |
+| Website, demo and trailers | 9.2 | 9 |
+| **UX** | 8.9 | 8.8 |
+| **Functionality** | 8.9 | 8.7 |
+| **Visual quality** | 8.9 | 8.9 |
+| **Overall** | 8.9 | 8.8 |

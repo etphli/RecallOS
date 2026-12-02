@@ -6,7 +6,7 @@ import { kindLabel } from "../lib/format";
 const PAGE = 200;
 
 /** Left rail: every domain → kind → node, with per-domain visibility. Shared by Web, Tree and Chat. */
-export function Explorer() {
+export function Explorer({ onChoose }: { onChoose?: () => void }) {
   const nodes = useStore((s) => s.nodes);
   const domains = useStore((s) => s.domains);
   const version = useStore((s) => s.graphVersion);
@@ -68,6 +68,7 @@ export function Explorer() {
       select(id);
       if (!draftContext.includes(id)) setDraftContext([...draftContext, id]);
     } else select(id, { focus: view === "web" });
+    onChoose?.();
   };
 
   return (
