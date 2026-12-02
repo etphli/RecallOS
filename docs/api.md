@@ -2,7 +2,7 @@
 
 Use `/v1` and send `Authorization: Bearer <token>` on every request except `GET /health`. JSON uses snake_case. IDs are strings and timestamps are UTC RFC 3339 strings. Requests with JSON bodies use `Content-Type: application/json`. List filters `domains` and `kinds` take comma-separated values. Absent domain filters use the token's domain grants. Explicit filters containing an ungranted domain return 403. An object outside the caller's scope returns 404, including on mutation.
 
-Errors have the shape `{"error":{"code":"forbidden","message":"..."}}`. Codes are `invalid_request` (400), `unauthorized` (401), `forbidden` (403), `not_found` (404), `conflict` (409), `body_too_large` (413), and `internal` (500). Bearer tokens are secret and appear only when issued.
+Errors have the shape `{"error":{"code":"forbidden","message":"..."}}`. Codes are `invalid_request` (400), `unauthorized` (401), `forbidden` (403), `not_found` (404), `method_not_allowed` (405), `conflict` (409), `body_too_large` (413), `busy` (429), `internal` (500), and `codex_unavailable` (503). Bearer tokens are secret and appear only when issued.
 
 ## Graph reads
 
@@ -17,7 +17,7 @@ Errors have the shape `{"error":{"code":"forbidden","message":"..."}}`. Codes ar
 | GET /v1/profile | `domain` | `{"nodes":Node[]}` |
 | GET /v1/timeline | `domain,from_iso,to_iso,limit` (default 50, max 500) | `{"nodes":Node[]}` |
 
-Search accepts plain text. POST can supply a vector from the same embedding model as the ingested records. The hub combines lexical and cosine rankings when both are available. Empty queries without a vector return recent matching nodes. Graph, search, and timeline exclude archived nodes. Archived nodes can still be opened by ID. Neighborhoods include the root, are bounded to 500 nodes, and return provenance for the root. An edge is visible only when both endpoints are visible. Source visibility uses the source's domain, including after a node moves. Timeline uses `properties.due_at`, `properties.dueAt`, `properties.dueDateLocal`, `properties.start_at`, `properties.date`, or the node's `updated_at`, in that order.
+Search accepts plain text. POST can supply a vector from the same embedding model as the ingested records. The hub combines lexical and cosine rankings when both are available. Empty queries without a vector return recent matching nodes. Graph, search, and timeline exclude archived nodes. Archived nodes can still be opened by ID. Neighborhoods include the root and are bounded to 500 nodes. They return up to 12 source excerpts of 16,384 characters each for the root. Search returns up to three source excerpts of 1,024 characters each per result. An edge is visible only when both endpoints are visible. Source visibility uses the source's domain, including after a node moves. Timeline uses `properties.due_at`, `properties.dueAt`, `properties.dueDateLocal`, `properties.start_at`, `properties.date`, or the node's `updated_at`, in that order.
 
 ```ts
 type Domain = { id: string; display_name: string; color: string; default_ai_readable: boolean }
@@ -52,13 +52,13 @@ type Operation =
   | { op: "unlink_nodes"; id: string }
   | { op: "archive_node"; id: string }
 
-type Change = { entity: "node" | "edge" | "node_source"; id: string; before: object | null; after: object | null }
+type Change = { entity: "node" | "edge" | "node_source" | "source"; id: string; before: object | null; after: object | null }
 type Batch = { batch_id: string; changes: Change[]; status: "preview" | "applied" | "proposed"; preview_token?: string; proposal_id?: string }
 ```
 
 Updates merge property keys, and manual node/edge edits lock the affected rows. A merge requires both nodes in the same domain. Merging archives the source node and transfers its links and provenance. A domain move requires grants for the old and new domains and any domains touched by incident edges. An edit batch is atomic.
 
-`POST /v1/batches/{batch_id}/revert` returns a new applied `Batch`. Undo rejects a previously reverted batch or a batch whose affected rows changed afterward. Undo is recorded in the journal.
+`POST /v1/batches/{batch_id}/revert` returns a new applied `Batch`. Undo rejects a previously reverted batch or a batch whose affected rows changed afterward. Preview tokens are bound to the issuing client and expire after 15 minutes. Undo is recorded in the journal.
 
 Write policies are `none` (403), `propose_only` (stores a proposal on apply and returns 202), and `auto_with_undo` (applies). Both write policies can preview. Auto writers can undo their own batches within their current scope. Administrators can undo any batch within their own scope.
 
@@ -80,7 +80,7 @@ type IngestedRecord = {
 type IngestResult = { source_id: string; node_id: string; status: "created" | "updated" | "unchanged" }
 ```
 
-A successful response is `{"results":IngestResult[]}`. Link targets resolve by source identity, including records in the same batch. The omitted connector and device ID inherit from the current record. An unresolved reference returns 404. Resolve and submit dependent records together when linking newly synced items.
+A successful response is `{"results":IngestResult[],"batch_id":string|null}`. Revert a non-null batch ID through the batch undo endpoint. Null means the entire request was unchanged. Link targets resolve by source identity, including records in the same batch. The omitted connector and device ID inherit from the current record. An unresolved reference returns 404. Resolve and submit dependent records together when linking newly synced items.
 
 `GET /v1/connectors` returns `{"connectors":ConnectorStatus[]}` in the caller's scope. `PUT /v1/connectors/{connector}` requires an auto writer, accepts `ConnectorStatus` with the `connector` field omitted, and returns the stored status. A status has `connector,domain_id,status,updated_at,message`; omit `updated_at` on write and omit or send null for `message`. Supported statuses are `connected`, `needs_reauth`, and `error`. Keep credentials out of status messages.
 
@@ -111,3 +111,20 @@ type AccessEvent = {
 | POST /v1/domains | `Domain` | `Domain` (201) |
 
 Audit returns recent authenticated requests visible to the administrator. Poll this endpoint for the access log view. The audit stores route metadata and IDs while keeping tokens, request bodies, and query text out of the log. Custom domains created over HTTP are added to the creating administrator's grants.
+
+## Streaming Chat
+
+Use `POST /v1/chat/stream` for Codex responses and graph or file proposals. See [Streaming Chat](streaming.md) for the request and event shapes. Chat accepts a plain file name and at most 64 KiB of explicitly selected text. Graph changes use preview/apply. File proposals return replacement text for the native client to review.
+
+## Hub CLI
+
+```sh
+recallos-hub --database /var/lib/recallos/hub.sqlite client create --name desktop --admin
+recallos-hub --database /var/lib/recallos/hub.sqlite serve --bind 127.0.0.1:8765
+```
+
+The first command prints the new client and its bearer token as JSON. The database stores only the token hash. New Unix database files use mode 0600. Terminate TLS at the host proxy, such as Tailscale Serve. The hub listens on loopback by default.
+
+Issue narrowly scoped clients with `client create --name NAME --domains school,projects --write-policy none`. Available policy values match the JSON contract. Revoke a client locally with `client revoke --id ID`.
+
+To enable automatic Codex extraction and profile digests, pass `--codex-worker-client-id ID` to `serve` or set `RECALLOS_CODEX_WORKER_CLIENT_ID`. The client must be an auto writer. The worker processes one domain at a time within the client's current grants. For a graph-only server, use `serve --without-codex`.

@@ -324,6 +324,12 @@ pub struct ConnectorStatusInput {
 
 /// A durable checkpoint for a scoped background turn.
 pub enum BackgroundCheckpoint<'a> {
-    Source { id: &'a str, synced_at: &'a str },
-    Profile { domain_id: &'a str, context_hash: &'a str },
+    Source {
+        id: &'a str,
+        synced_at: &'a str,
+    },
+    Profile {
+        domain_id: &'a str,
+        context_hash: &'a str,
+    },
 }

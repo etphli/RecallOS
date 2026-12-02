@@ -100,7 +100,11 @@ pub(crate) struct StoredSource {
 pub(crate) fn stored_source_row(row: &Row<'_>) -> rusqlite::Result<StoredSource> {
     Ok(StoredSource {
         source: source_row(row)?,
-        embedding: if matches!(row.get_ref(10)?, rusqlite::types::ValueRef::Null) { None } else { Some(json_column(row, 10)?) },
+        embedding: if matches!(row.get_ref(10)?, rusqlite::types::ValueRef::Null) {
+            None
+        } else {
+            Some(json_column(row, 10)?)
+        },
     })
 }
 
@@ -132,16 +136,25 @@ pub(crate) fn save_source(db: &Connection, stored: &StoredSource) -> Result<()> 
 }
 
 pub(crate) fn refresh_fts(db: &Connection, node_id: &str) -> Result<()> {
-    db.execute("DELETE FROM chunks_fts WHERE node_id = ?1", [node_id])?;
     db.execute(
-        "INSERT INTO chunks_fts
-         SELECT n.id, NULL, n.domain_id, n.title || ' ' || n.summary
-         FROM nodes n WHERE n.id = ?1 AND NOT n.archived
+        "DELETE FROM chunks_fts WHERE rowid IN (SELECT rowid FROM fts_rows WHERE node_id = ?1)",
+        [node_id],
+    )?;
+    db.execute("DELETE FROM fts_rows WHERE node_id = ?1", [node_id])?;
+    db.execute(
+        "INSERT INTO fts_rows (node_id, source_id)
+         SELECT n.id, NULL FROM nodes n WHERE n.id = ?1 AND NOT n.archived
          UNION ALL
-         SELECT n.id, s.id, n.domain_id, n.title || ' ' || s.raw_text
-         FROM nodes n JOIN node_sources ns ON ns.node_id=n.id
+         SELECT n.id, s.id FROM nodes n JOIN node_sources ns ON ns.node_id=n.id
          JOIN sources s ON s.id=ns.source_id AND s.domain_hint=n.domain_id
          WHERE n.id = ?1 AND NOT n.archived",
+        [node_id],
+    )?;
+    db.execute(
+        "INSERT INTO chunks_fts (rowid,node_id,source_id,domain_id,content)
+         SELECT r.rowid,n.id,r.source_id,n.domain_id,n.title || ' ' || coalesce(s.raw_text,n.summary)
+         FROM fts_rows r JOIN nodes n ON n.id=r.node_id
+         LEFT JOIN sources s ON s.id=r.source_id WHERE r.node_id=?1",
         [node_id],
     )?;
     Ok(())

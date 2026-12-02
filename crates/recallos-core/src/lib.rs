@@ -46,17 +46,21 @@ impl Store {
 
     fn initialize(mut db: Connection) -> Result<Self> {
         db.busy_timeout(Duration::from_secs(5))?;
-        db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON; PRAGMA journal_mode = WAL;",
+        )?;
 
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            0 => {
-                tx.execute_batch(include_str!("schema.sql"))?;
-                tx.pragma_update(None, "user_version", 1)?;
-            }
-            1 => {}
-            _ => return Err(Error::Invalid("Database schema is newer than this hub")),
+        if version > 2 {
+            return Err(Error::Invalid("Database schema is newer than this hub"));
+        }
+        if version == 0 {
+            tx.execute_batch(include_str!("schema.sql"))?;
+        }
+        if version < 2 {
+            tx.execute_batch(include_str!("migration_2.sql"))?;
+            tx.pragma_update(None, "user_version", 2)?;
         }
         tx.commit()?;
 
@@ -77,7 +81,9 @@ impl Store {
     }
 
     fn transaction(&mut self) -> Result<Transaction<'_>> {
-        Ok(self.db.transaction_with_behavior(TransactionBehavior::Immediate)?)
+        Ok(self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?)
     }
 }
 
@@ -87,13 +93,19 @@ fn decode_embedding(raw: String) -> rusqlite::Result<Vec<f64>> {
 
 fn normalize_embedding(embedding: &[f64]) -> Result<Vec<f64>> {
     if embedding.is_empty() || embedding.len() > 4096 || embedding.iter().any(|n| !n.is_finite()) {
-        return Err(Error::Invalid("Embedding must contain 1 to 4096 finite values"));
+        return Err(Error::Invalid(
+            "Embedding must contain 1 to 4096 finite values",
+        ));
     }
     let scale = embedding.iter().map(|n| n.abs()).fold(0.0, f64::max);
     if scale == 0.0 {
         return Err(Error::Invalid("Embedding must have a nonzero norm"));
     }
-    let norm = embedding.iter().map(|n| (n / scale).powi(2)).sum::<f64>().sqrt();
+    let norm = embedding
+        .iter()
+        .map(|n| (n / scale).powi(2))
+        .sum::<f64>()
+        .sqrt();
     Ok(embedding.iter().map(|n| (n / scale) / norm).collect())
 }
 
@@ -128,4 +140,45 @@ fn validate_weight(weight: f64) -> Result<()> {
         return Err(Error::Invalid("Weight must be finite and nonnegative"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sqlite_rejects_changes_to_audit_rows() {
+        let mut store = Store::in_memory().unwrap();
+        let admin = store
+            .issue_local_client(
+                "journal owner".to_owned(),
+                None,
+                WritePolicy::AutoWithUndo,
+                true,
+            )
+            .unwrap();
+        let input: BatchInput = serde_json::from_value(serde_json::json!({"operations":[{
+            "op":"create_node","kind":"note","domain_id":"school","title":"Journal fixture"
+        }]}))
+        .unwrap();
+        store.apply(&admin.client, &input).unwrap();
+        for statement in [
+            "UPDATE audit_log SET actor = 'other'",
+            "DELETE FROM audit_log",
+            "INSERT OR REPLACE INTO audit_log SELECT * FROM audit_log",
+            "UPDATE audit_batches SET actor = 'other'",
+            "DELETE FROM audit_batches",
+            "INSERT OR REPLACE INTO audit_batches SELECT * FROM audit_batches",
+        ] {
+            assert!(store.db.execute(statement, []).is_err(), "{statement}");
+        }
+        assert_eq!(
+            store
+                .db
+                .query_row("SELECT count(*) FROM audit_log", [], |row| row
+                    .get::<_, i32>(0))
+                .unwrap(),
+            1
+        );
+    }
 }

@@ -3,12 +3,22 @@ use clap::{Parser, Subcommand, ValueEnum};
 use recallos_codex::{CancellationToken, CodexRunner};
 use recallos_core::{Store, WritePolicy};
 use recallos_hub::Hub;
-use std::{fs::OpenOptions, net::SocketAddr, path::{Path, PathBuf}, time::Duration};
+use std::{
+    fs::OpenOptions,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 #[derive(Parser)]
 #[command(version, about = "RecallOS private graph hub")]
 struct Arguments {
-    #[arg(long, global = true, env = "RECALLOS_DATABASE", default_value = "recallos.sqlite")]
+    #[arg(
+        long,
+        global = true,
+        env = "RECALLOS_DATABASE",
+        default_value = "recallos.sqlite"
+    )]
     database: PathBuf,
     #[command(subcommand)]
     command: Command,
@@ -24,7 +34,11 @@ enum Command {
         #[arg(long, env = "RECALLOS_CORS_ORIGINS", value_delimiter = ',')]
         cors_origin: Vec<HeaderValue>,
         /// Run the scoped Codex worker as this existing auto-writer client.
-        #[arg(long, env = "RECALLOS_CODEX_WORKER_CLIENT_ID", conflicts_with = "without_codex")]
+        #[arg(
+            long,
+            env = "RECALLOS_CODEX_WORKER_CLIENT_ID",
+            conflicts_with = "without_codex"
+        )]
         codex_worker_client_id: Option<String>,
         #[arg(long, env = "RECALLOS_CODEX_WORKER_INTERVAL", default_value_t = 120)]
         codex_worker_interval: u64,
@@ -89,19 +103,35 @@ async fn main() {
 async fn run(args: Arguments) -> Result<(), Box<dyn std::error::Error>> {
     let mut db = open_database(&args.database)?;
     match args.command {
-        Command::Client { command: ClientCommand::Create { name, domains, write_policy, admin } } => {
+        Command::Client {
+            command:
+                ClientCommand::Create {
+                    name,
+                    domains,
+                    write_policy,
+                    admin,
+                },
+        } => {
             let policy = write_policy.map(WritePolicy::from).unwrap_or(if admin {
                 WritePolicy::AutoWithUndo
             } else {
                 WritePolicy::None
             });
-            let issued = db.issue_local_client(name,domains,policy,admin)?;
+            let issued = db.issue_local_client(name, domains, policy, admin)?;
             println!("{}", serde_json::to_string(&issued)?);
         }
-        Command::Client { command: ClientCommand::Revoke { id } } => {
+        Command::Client {
+            command: ClientCommand::Revoke { id },
+        } => {
             db.revoke_local_client(&id)?;
         }
-        Command::Serve { bind, cors_origin, codex_worker_client_id, codex_worker_interval, without_codex } => {
+        Command::Serve {
+            bind,
+            cors_origin,
+            codex_worker_client_id,
+            codex_worker_interval,
+            without_codex,
+        } => {
             let codex = if without_codex {
                 None
             } else {
@@ -114,9 +144,11 @@ async fn run(args: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                     Err(error) => return Err(error.into()),
                 }
             };
-            if let Some(id) = &codex_worker_client_id { db.client_by_id(id)?.require_auto_writer()?; }
+            if let Some(id) = &codex_worker_client_id {
+                db.client_by_id(id)?.require_auto_writer()?;
+            }
             let listener = tokio::net::TcpListener::bind(bind).await?;
-            let hub = Hub::new(db,codex);
+            let hub = Hub::new(db, codex);
             let cancellation = CancellationToken::new();
             let mut origins = vec![
                 HeaderValue::from_static("tauri://localhost"),
@@ -130,17 +162,26 @@ async fn run(args: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                 let hub = hub.clone();
                 let cancellation = cancellation.clone();
                 tokio::spawn(async move {
-                    hub.run_codex_worker(id,Duration::from_secs(codex_worker_interval),cancellation).await;
+                    hub.run_codex_worker(
+                        id,
+                        Duration::from_secs(codex_worker_interval),
+                        cancellation,
+                    )
+                    .await;
                 })
             });
-            eprintln!("recallos-hub: listening on {}",listener.local_addr()?);
+            eprintln!("recallos-hub: listening on {}", listener.local_addr()?);
             let shutdown = cancellation.clone();
-            let result = axum::serve(listener,hub.router(origins)).with_graceful_shutdown(async move {
-                shutdown_signal().await;
-                shutdown.cancel();
-            }).await;
+            let result = axum::serve(listener, hub.router(origins))
+                .with_graceful_shutdown(async move {
+                    shutdown_signal().await;
+                    shutdown.cancel();
+                })
+                .await;
             cancellation.cancel();
-            if let Some(worker) = worker { worker.await?; }
+            if let Some(worker) = worker {
+                worker.await?;
+            }
             result?;
         }
     }
@@ -165,7 +206,9 @@ fn open_database(path: &Path) -> Result<Store, Box<dyn std::error::Error>> {
 
 async fn shutdown_signal() {
     #[cfg(unix)]
-    if let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+    if let Ok(mut terminate) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {},
             _ = terminate.recv() => {},
