@@ -19,6 +19,12 @@ jobs:
       - run: python3 -m unittest discover -s workers/pi-interactive/tests
         env:
           RECALLOS_TEST_WORKER: ${{ github.workspace }}/target/debug/recallos-pi-browser-bridge
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Open a real hub workspace and resolve an uncertain import
+        working-directory: apps/desktop
+        run: npm ci && npm run build && node scripts/live-hub.mjs
   app:
     strategy:
       fail-fast: false
