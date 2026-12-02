@@ -154,16 +154,24 @@ impl<'a> Route<'a> {
                 | ["nodes", _]
                 | ["access", "me"],
             ) => true,
-            (&Method::GET, ["connectors" | "proposals"] | ["access", "clients" | "audit"])
+            (
+                &Method::GET,
+                ["clarifications" | "connectors" | "proposals"] | ["access", "clients" | "audit"],
+            )
             | (
                 &Method::POST,
                 ["search" | "batches" | "domains"]
                 | ["batches", "preview"]
                 | ["batches", _, "revert"]
+                | ["clarifications", _, "defer" | "resolve"]
+                | ["connectors", _, "sync"]
                 | ["proposals", _, "apply" | "reject"]
                 | ["access", "clients"],
             )
-            | (&Method::PUT, ["connectors", _] | ["access", "clients", _])
+            | (
+                &Method::PUT,
+                ["connectors", _] | ["connectors", _, "settings"] | ["access", "clients", _],
+            )
             | (&Method::DELETE, ["access", "clients", _]) => false,
             _ => return Err(invalid()),
         };
@@ -183,9 +191,11 @@ impl<'a> Route<'a> {
     }
 
     pub fn changes_graph_or_grants(&self) -> bool {
+        let path = self.path.split('?').next().unwrap_or(self.path);
         self.method != Method::GET
             && self.path != "/v1/search"
             && self.path != "/v1/batches/preview"
+            && !(path.starts_with("/v1/clarifications/") && path.ends_with("/defer"))
     }
 }
 
@@ -345,6 +355,13 @@ mod tests {
                 .cacheable
         );
         assert!(!Route::parse("GET", "/v1/access/clients").unwrap().cacheable);
+        assert!(!Route::parse("GET", "/v1/clarifications").unwrap().cacheable);
+        let resolve = Route::parse("POST", "/v1/clarifications/test-node/resolve").unwrap();
+        assert!(!resolve.cacheable);
+        assert!(resolve.changes_graph_or_grants());
+        let defer = Route::parse("POST", "/v1/clarifications/test-node/defer").unwrap();
+        assert!(!defer.cacheable);
+        assert!(!defer.changes_graph_or_grants());
         assert!(
             !Route::parse("POST", "/v1/batches/0123/revert")
                 .unwrap()
@@ -362,6 +379,9 @@ mod tests {
             assert!(Route::parse("GET", path).is_err(), "{path}");
         }
         assert!(Route::parse("POST", "/v1/ingest").is_err());
+        assert!(Route::parse("POST", "/v1/connectors/onenote/worker").is_err());
+        assert!(!Route::parse("POST", "/v1/connectors/onenote/sync").unwrap().cacheable);
+        assert!(!Route::parse("PUT", "/v1/connectors/onenote/settings").unwrap().cacheable);
         assert!(Route::parse("POST", "/v1/chat/stream").is_err());
     }
 }

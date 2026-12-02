@@ -7,6 +7,7 @@ mod credentials;
 mod edits;
 mod local_files;
 mod transport;
+mod watch_store;
 mod watches;
 
 #[cfg(test)]
@@ -77,6 +78,16 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool> {
     launcher.is_enabled().map_err(|_| autostart_error())
 }
 
+#[tauri::command]
+async fn open_pi_viewer() -> Result<()> {
+    open::that_detached("http://127.0.0.1:16081/vnc.html").map_err(|_| {
+        Error::new(
+            "pi_viewer",
+            "Could not open the Pi viewer in the system browser.",
+        )
+    })
+}
+
 fn autostart_error() -> Error {
     Error::new(
         "autostart",
@@ -110,7 +121,6 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(autostart.build())
         .manage(local_files::DialogGate::new(()))
-        .manage(watches::Watches::default())
         .manage(edits::Edits::default())
         .manage(chat::Streams::default())
         .invoke_handler(tauri::generate_handler![
@@ -129,6 +139,7 @@ fn main() {
             edits::undo_file_edit,
             chat::stream_chat,
             chat::cancel_chat,
+            open_pi_viewer,
         ])
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;
@@ -138,6 +149,7 @@ fn main() {
                 app.config().identifier.clone(),
                 data_dir,
             ));
+            tauri::async_runtime::spawn(watches::restore(app.handle().clone()));
             let dev_url = app
                 .config()
                 .build

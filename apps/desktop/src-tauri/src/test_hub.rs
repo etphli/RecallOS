@@ -38,7 +38,7 @@ pub(crate) fn serve_observed(
     listener.set_nonblocking(true).unwrap();
     let handle = thread::spawn(move || {
         for reply in replies {
-            let until = Instant::now() + Duration::from_secs(4);
+            let until = Instant::now() + Duration::from_secs(12);
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
@@ -51,6 +51,8 @@ pub(crate) fn serve_observed(
                     Err(err) => panic!("no request for {}: {err}", reply.route),
                 }
             };
+            // Some platforms inherit nonblocking mode from the listener.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(4)))
                 .unwrap();
@@ -84,4 +86,27 @@ pub(crate) fn serve_observed(
 
 pub(crate) fn hub(url: String, directory: &Path) -> Hub {
     Hub::new(&Profile::new(url, "test-token".into()), directory).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpStream;
+
+    #[test]
+    fn accepts_connections_before_the_request_bytes_arrive() {
+        let (url, server) = serve(vec![Reply::json("GET /test HTTP", 200, "{}")]);
+        let mut client = TcpStream::connect(url.strip_prefix("http://").unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        thread::sleep(Duration::from_millis(150));
+        client.write_all(
+            b"GET /test HTTP/1.1\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n",
+        ).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"));
+        server.join().unwrap();
+    }
 }

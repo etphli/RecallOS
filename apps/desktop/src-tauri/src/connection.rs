@@ -2,6 +2,7 @@ use crate::{
     cache::Cache,
     credentials::{Profile, Vault},
     transport::{self, Error, Result, Route},
+    watches::Watches,
 };
 use reqwest::{header::HeaderValue, Client, Method, Url};
 use serde::{Deserialize, Serialize};
@@ -21,12 +22,14 @@ pub(crate) struct Desktop {
     data_dir: PathBuf,
     active: Mutex<Option<Arc<Hub>>>,
     transition: Mutex<()>,
+    device_lock: std::sync::Mutex<()>,
 }
 
 pub(crate) struct Hub {
     pub origin: Url,
     pub authorization: HeaderValue,
     pub stopped: CancellationToken,
+    pub watches: Watches,
     cache_path: PathBuf,
     state: Mutex<HubState>,
 }
@@ -50,7 +53,7 @@ pub(crate) struct HubResponse {
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Scope {
-    id: String,
+    pub id: String,
     pub allowed_domains: Vec<String>,
     write_policy: String,
     is_admin: bool,
@@ -85,6 +88,7 @@ impl Desktop {
             data_dir,
             active: Mutex::new(active),
             transition: Mutex::new(()),
+            device_lock: std::sync::Mutex::new(()),
         }
     }
 
@@ -138,6 +142,7 @@ impl Desktop {
     }
 
     pub fn device_id(&self) -> Result<Uuid> {
+        let _guard = self.device_lock.lock().expect("device ID lock poisoned");
         let path = self.data_dir.join("device-id");
         let result = (|| -> std::io::Result<Uuid> {
             match std::fs::read_to_string(&path) {
@@ -168,10 +173,13 @@ impl Hub {
         let authorization = transport::bearer(&profile.token)?;
         let cache_path = data_dir.join(format!("hub-cache-{}.sqlite3", profile.id));
         let cache = Cache::open(&cache_path, &profile.cache_key).ok();
+        let stopped = CancellationToken::new();
+        let watches = Watches::new(data_dir, profile, &stopped);
         Ok(Self {
             origin,
             authorization,
-            stopped: CancellationToken::new(),
+            stopped,
+            watches,
             cache_path,
             state: Mutex::new(HubState {
                 cache,
@@ -182,6 +190,7 @@ impl Hub {
 
     async fn forget(&self) {
         self.stopped.cancel();
+        self.watches.forget();
         self.state.lock().await.cache = None;
         let _ = std::fs::remove_file(&self.cache_path);
     }
@@ -273,17 +282,12 @@ impl Hub {
         }
     }
 
-    pub async fn ingest(
+    pub async fn send_ingest(
         &self,
         client: &Client,
         stop: &CancellationToken,
-        domain: &str,
         record: Value,
     ) -> Result<()> {
-        stop.run_until_cancelled(self.probe(client))
-            .await
-            .unwrap_or_else(|| Err(Error::changed()))?
-            .require_ingest(domain)?;
         // An ingest can block on the network. Keep it outside the graph-read queue.
         let result = stop
             .run_until_cancelled(transport::request(
@@ -394,6 +398,7 @@ mod tests {
         let (url, server) = test_hub::serve(vec![
             Reply::json("GET /v1/access/me HTTP", 200, SCOPE),
             Reply::json("GET /v1/graph?domains=school HTTP", 200, GRAPH),
+            Reply::json("GET /v1/access/me HTTP", 503, "{}"),
         ]);
         let hub = test_hub::hub(url, directory.path());
         let client = transport::client().unwrap();
@@ -401,7 +406,6 @@ mod tests {
         let live = hub.request(&client, &route, None).await.unwrap();
         assert!(!live.offline);
         assert_eq!(live.data["nodes"][0]["id"], "math");
-        server.join().unwrap();
         let stale = hub.request(&client, &route, None).await.unwrap();
         assert!(stale.offline);
         assert_eq!(live.data, stale.data);
@@ -412,6 +416,7 @@ mod tests {
             .err()
             .unwrap()
             .is_offline());
+        server.join().unwrap();
         let write = Route::parse("POST", "/v1/batches").unwrap();
         assert!(hub
             .request(&client, &write, None)
@@ -419,28 +424,6 @@ mod tests {
             .err()
             .unwrap()
             .is_offline());
-    }
-
-    #[tokio::test]
-    async fn file_upload_requires_a_current_domain_grant() {
-        let directory = tempfile::tempdir().unwrap();
-        let (url, server) = test_hub::serve(vec![Reply::json(
-            "GET /v1/access/me HTTP",
-            200,
-            SMALLER_SCOPE,
-        )]);
-        let hub = test_hub::hub(url, directory.path());
-        let error = hub
-            .ingest(
-                &transport::client().unwrap(),
-                &hub.stopped.child_token(),
-                "school",
-                serde_json::json!({"records": [{"raw_text": "Keep this on the desktop"}]}),
-            )
-            .await
-            .unwrap_err();
-        server.join().unwrap();
-        assert_eq!(error.code, "forbidden");
     }
 
     #[tokio::test]
@@ -454,19 +437,20 @@ mod tests {
                 Reply::json("GET /v1/access/me HTTP", 200, SCOPE),
                 Reply::json("GET /v1/graph HTTP", 200, GRAPH),
                 last_probe,
+                Reply::json("GET /v1/access/me HTTP", 503, "{}"),
             ]);
             let hub = test_hub::hub(url, directory.path());
             let client = transport::client().unwrap();
             let route = Route::parse("GET", "/v1/graph").unwrap();
             assert!(!hub.request(&client, &route, None).await.unwrap().offline);
             let _ = hub.probe(&client).await;
-            server.join().unwrap();
             assert!(hub
                 .request(&client, &route, None)
                 .await
                 .err()
                 .unwrap()
                 .is_offline());
+            server.join().unwrap();
         }
     }
 }

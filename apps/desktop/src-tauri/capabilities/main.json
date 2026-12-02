@@ -18,6 +18,7 @@
     "allow-apply-file-edit",
     "allow-undo-file-edit",
     "allow-stream-chat",
-    "allow-cancel-chat"
+    "allow-cancel-chat",
+    "allow-open-pi-viewer"
   ]
 }

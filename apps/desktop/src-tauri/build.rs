@@ -16,6 +16,7 @@ fn main() {
             "undo_file_edit",
             "stream_chat",
             "cancel_chat",
+            "open_pi_viewer",
         ]),
     ))
     .expect("invalid RecallOS desktop configuration");
