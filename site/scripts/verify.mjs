@@ -13,7 +13,7 @@ const demo = process.env.DEMO_DIR ?? path.join(site, "demo");
 const shots = path.join(site, ".trailer-frames", "verify");
 mkdirSync(shots, { recursive: true });
 const CHROME = process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".jpg": "image/jpeg", ".mp4": "video/mp4", ".woff2": "font/woff2", ".woff": "font/woff" };
+const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".jpg": "image/jpeg", ".mp4": "video/mp4", ".vtt": "text/vtt", ".woff2": "font/woff2", ".woff": "font/woff" };
 const misses = [];
 
 const server = http.createServer(async (req, res) => {
@@ -68,14 +68,34 @@ try {
     const r = await page.evaluate(async (s) => {
       const v = document.querySelector(`video[src="${s}"]`);
       v.scrollIntoView();
+      const captions = v.textTracks[0];
+      if (captions) captions.mode = "hidden";
       if (v.readyState < 1) await new Promise((ok) => v.addEventListener("loadedmetadata", ok, { once: true }));
       await v.play();
       const t0 = v.currentTime;
-      await new Promise((ok) => setTimeout(ok, 1500));
-      return { duration: v.duration, w: v.videoWidth, h: v.videoHeight, advanced: v.currentTime - t0, error: v.error?.message ?? null };
+      await new Promise((resolve) => {
+        const finish = () => {
+          clearTimeout(limit);
+          v.removeEventListener("timeupdate", progress);
+          resolve();
+        };
+        const progress = () => { if (v.currentTime - t0 >= 1) finish(); };
+        const limit = setTimeout(finish, 10000);
+        v.addEventListener("timeupdate", progress);
+      });
+      const cues = Array.from(captions?.cues ?? []);
+      return {
+        duration: v.duration, w: v.videoWidth, h: v.videoHeight, advanced: v.currentTime - t0, error: v.error?.message ?? null,
+        timedCaptions: captions?.language === "en" && cues.length > 1 && cues.every(cue => cue.text.trim() && cue.startTime < cue.endTime && cue.endTime <= v.duration + 0.25),
+        timeLabel: v.closest("figure").querySelector(".film-title span").textContent,
+      };
     }, src);
     check(`${src} plays`, !r.error && r.duration > 15 && r.advanced > 0.8 && r.w >= 1280, `${r.duration.toFixed(1)}s ${r.w}x${r.h}, advanced ${r.advanced.toFixed(2)}s`);
+    check(`${src} has English captions matched to the footage`, r.timedCaptions);
+    const seconds = Math.round(r.duration);
+    check(`${src} has the correct running time`, r.timeLabel === `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
   }
+  check("starting the second trailer pauses the first", await page.$$eval(".film video", ([first, second]) => first.paused && !second.paused));
 
   const links = await page.$$eval("a[href]", (as) => as.map((a) => ({ text: a.textContent.trim(), href: a.getAttribute("href"), abs: a.href })));
   const local = links.filter((l) => l.abs.startsWith(origin + "/"));
@@ -98,10 +118,14 @@ try {
   const films = await page.$$eval("#trailers figure", figures => figures.map(figure => ({
     title: figure.querySelector("h3")?.textContent,
     playable: !!figure.querySelector("video[controls]"),
-    direct: figure.querySelector("a")?.href === figure.querySelector("video")?.src,
+    direct: figure.querySelector('a[href$=".mp4"]')?.href === figure.querySelector("video")?.src,
   })));
   check("both named trailers have a player and a direct MP4 link", films.length === 2 && films.every(film => film.title && film.playable && film.direct));
   await page.screenshot({ path: path.join(shots, "site-mobile.png"), fullPage: true });
+
+  await page.click('#edit a[href*="view=chat"]');
+  await page.waitForSelector('.workspace[data-view="chat"] textarea');
+  check("the Chat trailer opens a working sample composer", !!(await page.$(".status-demo")));
 
   const app = await browser.newPage();
   await app.setViewport({ width: 1440, height: 900 });
