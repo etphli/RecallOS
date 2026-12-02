@@ -45,4 +45,4 @@ The worker checks for new sources and changed profiles every two minutes. Its do
 
 ## Updates and backup
 
-Before updating, take a consistent backup using the SQLite backup command, or stop the hub while copying its database and WAL files. Protect backups with the same access controls as the live database. Extract the new release to a fresh directory and run its installer. It replaces service binaries and keeps the database in the state directory.
+Before updating, take a consistent backup using the SQLite backup command, or stop the hub while copying its database and WAL files. Protect backups with the same access controls as the live database. Extract the new release to a fresh directory and run its installer. It replaces the binaries, checks the restarted hub and restarts active connector services with the new worker. Your database stays in its state directory.

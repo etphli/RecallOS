@@ -27,6 +27,7 @@ systemctl restart recallos-hub.service
 for attempt in 1 2 3 4 5; do
   if curl --fail --silent http://127.0.0.1:8765/health; then
     echo
+    systemctl try-restart 'recallos-connector@*.service'
     exit 0
   fi
   sleep 1
