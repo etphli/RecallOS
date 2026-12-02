@@ -1,0 +1,462 @@
+use crate::{
+    local_files::{self, DialogGate},
+    transport::{Error, Result},
+};
+use cap_std::fs::{Dir, OpenOptions};
+use serde::Serialize;
+use similar::TextDiff;
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, State};
+use uuid::Uuid;
+
+const MAX_FILE_BYTES: usize = 64 * 1024;
+const MAX_CONFIRMATION_BYTES: usize = 3_000;
+const MAX_HANDLES: usize = 32;
+const HANDLE_LIFETIME: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Default)]
+pub(crate) struct Edits {
+    files: Mutex<HashMap<Uuid, Arc<SelectedFile>>>,
+    changes: Mutex<HashMap<Uuid, Change>>,
+}
+
+pub(crate) struct SelectedFile {
+    selected: Instant,
+    path: PathBuf,
+    dir: Dir,
+    dir_identity: same_file::Handle,
+    basename: OsString,
+    pub name: String,
+    pub text: String,
+}
+
+struct Change {
+    file: Arc<SelectedFile>,
+    before: String,
+    after: String,
+    created: Instant,
+    undo: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Selection {
+    file_id: Uuid,
+    path: String,
+    name: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Preview {
+    id: Uuid,
+    path: String,
+    diff: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Applied {
+    path: String,
+    undo_id: Uuid,
+}
+
+#[tauri::command]
+pub(crate) async fn pick_edit_file(
+    app: AppHandle,
+    gate: State<'_, DialogGate>,
+    edits: State<'_, Edits>,
+) -> Result<Option<Selection>> {
+    let _dialog = gate.lock().await;
+    let Some(path) = local_files::pick(&app, false, "Choose a text file for RecallOS").await else {
+        return Ok(None);
+    };
+    let file = Arc::new(SelectedFile::open(path)?);
+    let file_id = Uuid::new_v4();
+    let selection = Selection {
+        file_id,
+        path: file.display_path(),
+        name: file.name.clone(),
+        text: file.text.clone(),
+    };
+    let mut files = edits.files.lock().expect("edit files lock poisoned");
+    files.retain(|_, value| value.selected.elapsed() < HANDLE_LIFETIME);
+    if files.len() >= MAX_HANDLES {
+        return Err(too_many());
+    }
+    files.insert(file_id, file);
+    Ok(Some(selection))
+}
+
+#[tauri::command]
+pub(crate) async fn preview_file_edit(
+    edits: State<'_, Edits>,
+    file_id: Uuid,
+    text: String,
+) -> Result<Preview> {
+    edits.preview(edits.file(file_id)?, text)
+}
+
+#[tauri::command]
+pub(crate) async fn apply_file_edit(
+    app: AppHandle,
+    gate: State<'_, DialogGate>,
+    edits: State<'_, Edits>,
+    id: Uuid,
+) -> Result<Option<Applied>> {
+    let _dialog = gate.lock().await;
+    let Some(change) = edits.execute(&app, id, false).await? else {
+        return Ok(None);
+    };
+    let path = change.file.display_path();
+    let undo_id = Uuid::new_v4();
+    // An apply consumes one preview and creates a single inverse, even at the handle limit.
+    edits
+        .changes
+        .lock()
+        .expect("edit changes lock poisoned")
+        .insert(
+            undo_id,
+            Change {
+                file: change.file,
+                before: change.after,
+                after: change.before,
+                created: Instant::now(),
+                undo: true,
+            },
+        );
+    Ok(Some(Applied { path, undo_id }))
+}
+
+#[tauri::command]
+pub(crate) async fn undo_file_edit(
+    app: AppHandle,
+    gate: State<'_, DialogGate>,
+    edits: State<'_, Edits>,
+    id: Uuid,
+) -> Result<Option<serde_json::Value>> {
+    let _dialog = gate.lock().await;
+    Ok(edits
+        .execute(&app, id, true)
+        .await?
+        .map(|change| serde_json::json!({"path": change.file.display_path()})))
+}
+
+impl Edits {
+    pub fn file(&self, id: Uuid) -> Result<Arc<SelectedFile>> {
+        self.files
+            .lock()
+            .expect("edit files lock poisoned")
+            .get(&id)
+            .filter(|file| file.selected.elapsed() < HANDLE_LIFETIME)
+            .cloned()
+            .ok_or_else(expired)
+    }
+
+    pub fn preview(&self, file: Arc<SelectedFile>, text: String) -> Result<Preview> {
+        validate_text(&text)?;
+        let diff = diff(&file.text, &text)?;
+        let mut changes = self.changes.lock().expect("edit changes lock poisoned");
+        changes.retain(|_, value| value.created.elapsed() < HANDLE_LIFETIME);
+        if changes.len() >= MAX_HANDLES {
+            return Err(too_many());
+        }
+        let id = Uuid::new_v4();
+        let path = file.display_path();
+        changes.insert(
+            id,
+            Change {
+                before: file.text.clone(),
+                after: text,
+                file,
+                created: Instant::now(),
+                undo: false,
+            },
+        );
+        Ok(Preview { id, path, diff })
+    }
+
+    async fn execute(&self, app: &AppHandle, id: Uuid, undo: bool) -> Result<Option<Change>> {
+        let (title, message) = {
+            let changes = self.changes.lock().expect("edit changes lock poisoned");
+            let change = changes
+                .get(&id)
+                .filter(|change| change.undo == undo && change.created.elapsed() < HANDLE_LIFETIME)
+                .ok_or_else(expired)?;
+            let title = if undo {
+                "Undo RecallOS file edit"
+            } else {
+                "Apply RecallOS file edit"
+            };
+            let patch = diff(&change.before, &change.after)?;
+            (
+                title,
+                format!("{}\n\n{patch}", change.file.display_path().escape_debug()),
+            )
+        };
+        if !local_files::confirm(app, title, message).await {
+            return Ok(None);
+        }
+        let change = self
+            .changes
+            .lock()
+            .expect("edit changes lock poisoned")
+            .remove(&id)
+            .ok_or_else(expired)?;
+        change
+            .file
+            .replace(change.before.as_bytes(), change.after.as_bytes())?;
+        Ok(Some(change))
+    }
+}
+
+impl SelectedFile {
+    fn open(path: PathBuf) -> Result<Self> {
+        let parent = path
+            .parent()
+            .ok_or_else(file_error)?
+            .canonicalize()
+            .map_err(|_| file_error())?;
+        let basename = path.file_name().ok_or_else(file_error)?.to_os_string();
+        let name = basename.to_str().ok_or_else(file_error)?.to_string();
+        let dir = local_files::directory(&parent).map_err(|_| file_error())?;
+        let file =
+            local_files::regular_file(&dir, Path::new(&basename)).map_err(|_| file_error())?;
+        let bytes = local_files::bounded_read(&file, MAX_FILE_BYTES).map_err(|_| file_error())?;
+        let text = String::from_utf8(bytes).map_err(|_| file_error())?;
+        validate_text(&text)?;
+        let path = parent.join(&basename);
+        let dir_identity = directory_identity(&dir).map_err(|_| file_error())?;
+        Ok(Self {
+            selected: Instant::now(),
+            path,
+            dir,
+            dir_identity,
+            basename,
+            name,
+            text,
+        })
+    }
+
+    fn display_path(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+
+    fn replace(&self, expected: &[u8], replacement: &[u8]) -> Result<()> {
+        let target = Path::new(&self.basename);
+        let temporary = format!(".recallos-{}.tmp", Uuid::new_v4());
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut staged = self
+            .dir
+            .open_with(&temporary, &options)
+            .map_err(|_| write_error())?;
+        let result = (|| {
+            staged.write_all(replacement).map_err(|_| write_error())?;
+            let current = local_files::regular_file(&self.dir, target).map_err(|_| conflict())?;
+            let permissions = current.metadata().map_err(|_| write_error())?.permissions();
+            if permissions.readonly() {
+                return Err(write_error());
+            }
+            staged
+                .set_permissions(permissions)
+                .map_err(|_| write_error())?;
+            staged.sync_all().map_err(|_| write_error())?;
+            drop(staged);
+
+            let parent = self.path.parent().ok_or_else(conflict)?;
+            let visible_dir = local_files::directory(parent).map_err(|_| conflict())?;
+            if directory_identity(&visible_dir).map_err(|_| conflict())? != self.dir_identity {
+                return Err(conflict());
+            }
+            let latest = local_files::regular_file(&self.dir, target).map_err(|_| conflict())?;
+            let observed =
+                local_files::bounded_read(&latest, MAX_FILE_BYTES).map_err(|_| conflict())?;
+            if observed != expected {
+                return Err(conflict());
+            }
+            let expected_identity =
+                same_file::Handle::from_file(latest.into_std()).map_err(|_| conflict())?;
+            let visible = local_files::regular_file(&self.dir, target).map_err(|_| conflict())?;
+            if same_file::Handle::from_file(visible.into_std()).map_err(|_| conflict())?
+                != expected_identity
+            {
+                return Err(conflict());
+            }
+            drop(expected_identity);
+            drop(current);
+            self.dir
+                .rename(&temporary, &self.dir, target)
+                .map_err(|_| write_error())
+        })();
+        if result.is_err() {
+            let _ = self.dir.remove_file(&temporary);
+        }
+        result
+    }
+}
+
+fn directory_identity(dir: &Dir) -> std::io::Result<same_file::Handle> {
+    same_file::Handle::from_file(dir.try_clone()?.into_std_file())
+}
+
+fn validate_text(text: &str) -> Result<()> {
+    if text.len() <= MAX_FILE_BYTES && !text.contains('\0') {
+        return Ok(());
+    }
+    Err(Error::new(
+        "invalid_file",
+        "Choose a UTF-8 text document no larger than 64 KiB.",
+    ))
+}
+
+fn diff(before: &str, after: &str) -> Result<String> {
+    if before == after {
+        return Err(Error::new(
+            "no_changes",
+            "The file proposal contains no changes.",
+        ));
+    }
+    // Preserve lines for the diff while making control characters and invisible formatting visible.
+    let escaped = |text: &str| {
+        let mut visible = String::new();
+        for ch in text.chars() {
+            if ch == '\n' {
+                visible.push(ch);
+            } else {
+                visible.extend(ch.escape_debug());
+            }
+        }
+        visible
+    };
+    let diff = TextDiff::from_lines(&escaped(before), &escaped(after))
+        .unified_diff()
+        .context_radius(2)
+        .to_string();
+    if diff.len() > MAX_CONFIRMATION_BYTES {
+        return Err(Error::new(
+            "diff_too_large",
+            "The edit is too large to review in one native dialog.",
+        ));
+    }
+    Ok(diff)
+}
+
+fn file_error() -> Error {
+    Error::new(
+        "invalid_file",
+        "Select a regular UTF-8 text file no larger than 64 KiB.",
+    )
+}
+fn write_error() -> Error {
+    Error::new(
+        "file_write",
+        "RecallOS could not replace the selected file.",
+    )
+}
+fn conflict() -> Error {
+    Error::new(
+        "file_conflict",
+        "The selected file changed. Open it again before editing.",
+    )
+}
+fn expired() -> Error {
+    Error::new(
+        "expired_file_handle",
+        "The local file selection or edit expired. Select the file again.",
+    )
+}
+fn too_many() -> Error {
+    Error::new(
+        "file_limit",
+        "Too many active file selections or edits. Try again after the older selections expire.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn replaces_and_undoes_only_when_expected_bytes_match() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("notes.md");
+        fs::write(&path, "first\r\n").unwrap();
+        let file = SelectedFile::open(path.clone()).unwrap();
+        let preview = Edits::default()
+            .preview(
+                Arc::new(SelectedFile::open(path.clone()).unwrap()),
+                "second\n".into(),
+            )
+            .unwrap();
+        assert!(
+            preview.diff.contains("-first\\r\n+second\n"),
+            "{}",
+            preview.diff
+        );
+        fs::write(&path, "another app changed this").unwrap();
+        assert_eq!(
+            file.replace(b"first\r\n", b"second\n").unwrap_err().code,
+            "file_conflict"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "another app changed this"
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        fs::write(&path, "first\r\n").unwrap();
+        file.replace(b"first\r\n", b"second\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second\n");
+        file.replace(b"second\n", b"first\r\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first\r\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_file_and_directory_replacements_after_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("editable");
+        fs::create_dir(&parent).unwrap();
+        let path = parent.join("notes.md");
+        fs::write(&path, "original").unwrap();
+        let file = SelectedFile::open(path.clone()).unwrap();
+        let outside = root.path().join("outside.md");
+        fs::write(&outside, "original").unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert_eq!(
+            file.replace(b"original", b"edited").unwrap_err().code,
+            "file_conflict"
+        );
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "original");
+        assert!(SelectedFile::open(path.clone()).is_err());
+
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "original").unwrap();
+        let moved = root.path().join("moved");
+        fs::rename(&parent, &moved).unwrap();
+        fs::create_dir(&parent).unwrap();
+        fs::write(&path, "original").unwrap();
+        assert_eq!(
+            file.replace(b"original", b"edited").unwrap_err().code,
+            "file_conflict"
+        );
+        assert_eq!(
+            fs::read_to_string(moved.join("notes.md")).unwrap(),
+            "original"
+        );
+    }
+}
