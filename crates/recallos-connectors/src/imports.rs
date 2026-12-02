@@ -251,7 +251,7 @@ pub(crate) fn calendar(
                             .properties
                             .insert(target.into(), unescape_ical(value).into());
                         if source == "DTSTART"
-                            && let Some(date) = ical_date(value)
+                            && let Some(date) = ical_date(value, property.params.as_deref())
                         {
                             record.properties.insert("start_at".into(), date.into());
                         }
@@ -272,26 +272,30 @@ pub(crate) fn calendar(
     Ok(result)
 }
 
-fn ical_date(value: &str) -> Option<String> {
-    let date = value.get(..8)?;
-    if !date.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+fn ical_date(value: &str, params: Option<&[(String, Vec<String>)]>) -> Option<String> {
+    use chrono::{NaiveDate, NaiveDateTime, TimeZone, Utc};
+    if value.len() == 8 {
+        return NaiveDate::parse_from_str(value, "%Y%m%d")
+            .ok()
+            .map(|d| d.to_string());
     }
-    let date = format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..]);
-    let Some(time) = value.get(9..15) else {
-        return Some(date);
+    let local = NaiveDateTime::parse_from_str(value.trim_end_matches('Z'), "%Y%m%dT%H%M%S").ok()?;
+    let zone = params
+        .unwrap_or_default()
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("TZID"))
+        .and_then(|(_, values)| values.first());
+    let utc = if value.ends_with('Z') {
+        local.and_utc()
+    } else if let Some(name) = zone {
+        let zone: chrono_tz::Tz = name.trim_matches('"').parse().ok()?;
+        zone.from_local_datetime(&local)
+            .earliest()?
+            .with_timezone(&Utc)
+    } else {
+        return Some(local.format("%Y-%m-%dT%H:%M:%S").to_string());
     };
-    if !time.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    // Keep TZID in start_params. Local clock times carry no invented UTC offset.
-    Some(format!(
-        "{date}T{}:{}:{}{}",
-        &time[..2],
-        &time[2..4],
-        &time[4..],
-        if value.ends_with('Z') { "Z" } else { "" }
-    ))
+    Some(utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
 fn unescape_ical(text: &str) -> String {
@@ -384,7 +388,7 @@ pub(crate) fn bookmarks(
     let mut result = SyncResult::default();
     let mut seen = std::collections::HashSet::new();
     for anchor in page.select(&anchors) {
-        let Some(mut url) = anchor
+        let Some(url) = anchor
             .value()
             .attr("href")
             .and_then(|href| Url::parse(href).ok())
@@ -397,7 +401,6 @@ pub(crate) fn bookmarks(
         {
             continue;
         }
-        url.set_fragment(None);
         if !seen.insert(url.clone()) {
             continue;
         }

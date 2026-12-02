@@ -353,6 +353,7 @@ fn file_error() -> Error {
 
 fn parse_error(error: ConnectorError) -> Error {
     match error {
+        ConnectorError::AmbiguousDelimiter => Error::new("ambiguous_delimiter", &error.to_string()),
         ConnectorError::Limit => Error::new(
             "export_limit",
             "This export has too much data. Split it into smaller files.",

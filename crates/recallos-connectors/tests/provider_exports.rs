@@ -92,3 +92,63 @@ async fn notes_folder_skips_hidden_files_and_symlinks() {
     let connector = ProviderExport::new("obsidian", root.join("file-link.md"), scope()).unwrap();
     assert!(matches!(connector.sync(None).await, Err(Error::Format)));
 }
+
+#[test]
+fn table_ids_need_not_be_unique_and_excel_accepts_locale_separators() {
+    for (provider, file) in [
+        ("google_sheets", "ID,Name\n42,Ada\n42,Grace\n"),
+        ("excel", "ID;Name\n42;Ada\n42;Grace\n"),
+    ] {
+        let result = import_bytes(provider, "people.csv", file.as_bytes(), &scope()).unwrap();
+        assert_eq!(result.records.len(), 2);
+        assert_eq!(result.records[0].title, "Ada");
+        assert_eq!(result.records[1].title, "Grace");
+        assert_ne!(result.records[0].external_id, result.records[1].external_id);
+    }
+}
+
+#[test]
+fn bookmarks_preserve_section_destinations() {
+    let html = br#"<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><DT><A HREF="https://example.org/manual#setup">Setup</A><DT><A HREF="https://example.org/manual#backup">Backup</A></DL>"#;
+    let result = import_bytes("firefox", "bookmarks.html", html, &scope()).unwrap();
+    assert_eq!(result.records.len(), 2);
+    assert_eq!(
+        result.records[1].raw_uri.as_deref(),
+        Some("https://example.org/manual#backup")
+    );
+}
+
+#[test]
+fn calendar_and_clickup_instants_use_utc() {
+    let ics = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:local-test\r\nDTSTART;TZID=Australia/Sydney:20260103T020000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let result = import_bytes("thunderbird", "calendar.ics", ics, &scope()).unwrap();
+    assert_eq!(
+        result.records[0].properties["start_at"],
+        "2026-01-02T15:00:00Z"
+    );
+    let result = import_bytes(
+        "clickup",
+        "tasks.csv",
+        b"Task ID,Task Name,Due Date\na,Send,1704067200000\n",
+        &scope(),
+    )
+    .unwrap();
+    assert_eq!(
+        result.records[0].properties["due_at"],
+        "2024-01-01T00:00:00Z"
+    );
+}
+
+#[test]
+fn ambiguous_excel_separators_require_an_explicit_choice() {
+    let sample = "ID;Name;Price, incl. GST\r\n42;Ada;3,50\r\n";
+    let read = |text: &str| import_bytes("excel", "prices.csv", text.as_bytes(), &scope());
+    assert!(read(sample).is_err());
+    let result = read(&format!("sep=;\r\n{sample}")).unwrap();
+    assert_eq!(result.records[0].title, "Ada");
+    assert!(
+        result.records[0]
+            .raw_text
+            .contains("Price, incl. GST: 3,50")
+    );
+}

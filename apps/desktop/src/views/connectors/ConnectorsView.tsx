@@ -366,6 +366,7 @@ function ExportHelp({ entry, preset }: { entry: Entry; preset: NonNullable<Entry
         ? <ol className="export-steps">{steps.map((step, i) => <li key={i}>{step.replace(/^\d+[.)]\s*/, "")}</li>)}</ol>
         : <p style={{ margin: 0 }}>{steps[0] ?? `Download your data from ${entry.name}.`}</p>}
       {preset.format && <p className="muted">Expected: {lowerFirst(formatLabel(preset.format))}</p>}
+      {preset.format === "opml" && <p>Anyone with read access to the destination domain can see complete feed URLs. Remove private subscription links from the export before sharing it.</p>}
       {entry.docsUrl && <p><DocsLink entry={entry} url={entry.docsUrl} /></p>}
       <div className="export-import"><ImportExportButton provider={entry.id} format={preset.format} /></div>
     </div>

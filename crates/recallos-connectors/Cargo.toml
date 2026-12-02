@@ -8,6 +8,8 @@ async-trait = "0.1"
 base64 = "0.22"
 cap-fs-ext = "3"
 cap-std = "3"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
 csv = "1.4"
 html2text = "0.16"
 ical = "0.11"

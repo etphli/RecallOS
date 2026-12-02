@@ -80,10 +80,10 @@ const FORMAT_LABEL: Record<string, string> = {
 };
 /** What a preset brings in, by category, so rows say more than the file type. */
 const PRESET_DESC: Record<string, string> = {
-  Bookmarks: "Saved bookmarks and their folders from an HTML export.",
+  Bookmarks: "Bookmark titles and web addresses from an HTML export.",
   Notes: "Notes and their links from a folder of Markdown files.",
   Calendars: "Calendar events and recurrence from an ICS file.",
-  Feeds: "Feed subscriptions and folders from an OPML list.",
+  Feeds: "Feed titles and subscription URLs from an OPML list.",
   Tasks: "Issue and task rows from a CSV export.",
   Tables: "Spreadsheet rows from a CSV file.",
 };

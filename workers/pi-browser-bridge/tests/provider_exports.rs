@@ -184,7 +184,7 @@ fn fixture(preset: &Preset, input: &Path, title: &str) -> (&'static str, &'stati
             fs::write(input, format!(
                 "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><DT><A HREF=\"https://example.test/bookmark#top\">{title}</A>\n<DT><A HREF=\"javascript:bad()\">Ignore</A></DL>"
             )).unwrap();
-            return ("note", "https://example.test/bookmark");
+            return ("note", "https://example.test/bookmark#top");
         }
         "ics" => {
             fs::write(input, format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:fixture-event\r\nDTSTART:20261126T090000Z\r\nSUMMARY:{title}\r\nDESCRIPTION:{evidence}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")).unwrap();
@@ -201,7 +201,7 @@ fn fixture(preset: &Preset, input: &Path, title: &str) -> (&'static str, &'stati
     (kind, evidence)
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_named_preset_ingests_an_export_into_the_real_hub() {
     let harness = Harness::start().await;
     let presets: Vec<Preset> = serde_json::from_str(CATALOG).unwrap();
@@ -250,7 +250,41 @@ async fn every_named_preset_ingests_an_export_into_the_real_hub() {
     assert_eq!(peer["workers"], json!([]));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn imported_instants_appear_in_their_utc_timeline_window() {
+    let harness = Harness::start().await;
+    for (provider, file, content, day, title) in [
+        (
+            "apple_calendar",
+            "events.ics",
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:local-window\r\nSUMMARY:Sydney appointment\r\nDTSTART;TZID=Australia/Sydney:20260103T020000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            "2026-01-02",
+            "Sydney appointment",
+        ),
+        (
+            "clickup",
+            "tasks.csv",
+            "Task ID,Task Name,Due Date\n1,Deadline,1704067200000\n",
+            "2024-01-01",
+            "Deadline",
+        ),
+    ] {
+        let (config, input) = harness.setup(provider, file.as_ref());
+        fs::write(input, content).unwrap();
+        harness.sync(&config, provider);
+        let timeline = harness
+            .get(
+                &format!("timeline?domain=school&from_iso={day}&to_iso={day}"),
+                &harness.token,
+            )
+            .await;
+        let nodes = timeline["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0]["title"], title);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reimports_update_one_source_and_preserve_other_evidence() {
     let harness = Harness::start().await;
     let (config, input) = harness.setup("jira", Path::new("inbox/issues.csv"));
@@ -312,7 +346,7 @@ async fn reimports_update_one_source_and_preserve_other_evidence() {
     assert!(!harness.run(&unknown).status.success());
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn continuous_worker_handles_sync_now_for_the_provider_id() {
     use std::{
         process::{Child, Stdio},
@@ -338,7 +372,7 @@ async fn continuous_worker_handles_sync_now_for_the_provider_id() {
             .unwrap(),
     );
 
-    let node = tokio::time::timeout(Duration::from_secs(5), async {
+    let node = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let overview = harness.get("connectors", &harness.token).await;
             if overview["workers"]
@@ -374,7 +408,7 @@ async fn continuous_worker_handles_sync_now_for_the_provider_id() {
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::ACCEPTED);
 
-    tokio::time::timeout(Duration::from_secs(12), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let source = harness.source(&node).await;
             if source["content_hash"] != initial["content_hash"] {

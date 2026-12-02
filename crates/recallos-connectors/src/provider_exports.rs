@@ -313,7 +313,43 @@ fn table(
     text: &str,
     scope: &Scope,
 ) -> Result<SyncResult> {
-    let mut reader = csv::Reader::from_reader(text.as_bytes());
+    let (text, declared) = if preset.id == "excel" {
+        match text
+            .split_once('\n')
+            .map(|(line, rest)| (line.trim_end_matches('\r'), rest))
+        {
+            Some(("sep=;", rest)) => (rest, Some(b';')),
+            Some(("sep=,", rest)) => (rest, Some(b',')),
+            _ => (text, None),
+        }
+    } else {
+        (text, None)
+    };
+    let open = |delimiter| {
+        csv::ReaderBuilder::new()
+            .delimiter(delimiter)
+            .from_reader(text.as_bytes())
+    };
+    let delimiter = if let Some(delimiter) = declared {
+        delimiter
+    } else if preset.id == "excel" && open(b';').headers().map_err(|_| Error::Format)?.len() > 1 {
+        if open(b',').headers().map_err(|_| Error::Format)?.len() <= 1 {
+            b';'
+        } else {
+            match (
+                open(b',').records().all(|r| r.is_ok()),
+                open(b';').records().all(|r| r.is_ok()),
+            ) {
+                (true, false) => b',',
+                (false, true) => b';',
+                (true, true) => return Err(Error::AmbiguousDelimiter),
+                (false, false) => return Err(Error::Format),
+            }
+        }
+    } else {
+        b','
+    };
+    let mut reader = open(delimiter);
     let headers = reader.headers().map_err(|_| Error::Format)?.clone();
     if headers.is_empty() || headers.iter().all(|header| header.trim().is_empty()) {
         return Err(Error::Format);
@@ -352,6 +388,23 @@ fn table(
     } else {
         "note"
     };
+    let mut repeated = HashSet::new();
+    if preset.category == "Tables"
+        && let Some(index) = id
+    {
+        let mut seen = HashSet::new();
+        for row in open(delimiter).records() {
+            let row = row.map_err(|_| Error::Format)?;
+            if let Some(value) = row.get(index).map(str::trim).filter(|s| !s.is_empty()) {
+                if !seen.insert(value.to_owned()) {
+                    repeated.insert(value.to_owned());
+                }
+                if seen.len() > MAX_ENTRIES {
+                    return Err(Error::Limit);
+                }
+            }
+        }
+    }
     let row_type = column(&["type"]);
     let properties = [
         ("status", column(&["status", "state", "list name"])),
@@ -380,7 +433,7 @@ fn table(
         let Some(first) = row.iter().map(str::trim).find(|s| !s.is_empty()) else {
             continue;
         };
-        let key = if let Some(id) = cell(id) {
+        let key = if let Some(id) = cell(id).filter(|v| !repeated.contains(*v)) {
             let id = hash(id.as_bytes());
             if !known_ids.insert(id.clone()) {
                 return Err(Error::Format);
@@ -409,9 +462,21 @@ fn table(
         if kind == "task" {
             for (name, index) in properties {
                 if let Some(value) = cell(index) {
-                    record
-                        .properties
-                        .insert(name.into(), bounded(value, MAX_FIELD_BYTES).into());
+                    let formatted = if preset.id == "clickup" && name == "due_at" {
+                        value
+                            .parse::<i64>()
+                            .ok()
+                            .and_then(chrono::DateTime::from_timestamp_millis)
+                            .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+                    } else {
+                        None
+                    };
+                    record.properties.insert(
+                        name.into(),
+                        formatted
+                            .unwrap_or_else(|| bounded(value, MAX_FIELD_BYTES))
+                            .into(),
+                    );
                 }
             }
         }

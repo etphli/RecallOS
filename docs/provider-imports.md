@@ -26,11 +26,11 @@ A relative `path` is relative to `state_dir`. An absolute path selects a file or
 
 | Format | Input | Stored in RecallOS |
 | --- | --- | --- |
-| CSV | One UTF-8, comma-delimited file with column headers. Quoted cells can contain commas and line breaks. | Task or table records with the row's text. Task fields such as status and due date are captured when present. Todoist imports task rows. |
+| CSV | One UTF-8, comma-delimited file with column headers. Excel also accepts semicolons. If both separators form valid columns, add `sep=;` or `sep=,` on its own first line to select one. Quoted cells can contain commas and line breaks. | Task or table records with the row's text. Task fields such as status and due date are captured when present. Todoist imports task rows. |
 | Markdown | A `.md` or `.markdown` file or a folder of notes. Simplenote also accepts exported `.txt` notes. | One note per file. Attachments, archives, hidden entries, and symbolic links inside folders are skipped. |
 | Bookmark HTML | A Netscape-format `.html` or `.htm` export. | HTTP and HTTPS URLs and bookmark titles. Links containing user information are skipped. |
 | iCalendar | One UTF-8 `.ics` file. | Events and recurrence rules with their IDs and dates. The importer retains the rules without expanding each occurrence. |
-| OPML | One UTF-8 `.opml` or `.xml` file containing subscriptions. | Feed URLs, titles and descriptions when supplied. Articles and read state stay in the feed reader. |
+| OPML | One UTF-8 `.opml` or `.xml` file containing subscriptions. | Feed URLs, titles and descriptions when supplied. Readers of the destination domain can see complete feed URLs, including private subscription tokens in paths or query parameters. Remove private feed links before importing into a shared domain. |
 
 An export file can be up to 8 MiB. A notes folder can contain up to 64 MiB of eligible files across 25,000 examined entries and 32 directory levels. The worker imports up to 10,000 records per run, subject to the shared projection limits. CSV allows up to 1,024 columns.
 
