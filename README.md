@@ -1,4 +1,4 @@
-<img src="assets/recallos.png" width="80" height="80" alt="RecallOS">
+<img src="apps/desktop/src/assets/recallos-mark.svg" width="80" height="80" alt="RecallOS">
 
 # RecallOS
 
