@@ -1,13 +1,27 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AccessEvent, Client, ClientInput, WritePolicy } from "../../api/types";
 import { domainColor, errText, services, useStore } from "../../state/store";
-import { ago } from "../../lib/format";
+import { ago, count } from "../../lib/format";
 
 const POLICIES: { id: WritePolicy; label: string; hint: string }[] = [
   { id: "none", label: "Read only", hint: "Can search and read. Write attempts are refused." },
   { id: "propose_only", label: "Propose", hint: "Edits wait in Chat until you approve them." },
   { id: "auto_with_undo", label: "Edit with undo", hint: "Edits apply immediately and can be undone." },
 ];
+
+/** REST writes, plus MCP tools that write. Search, previews and chat streams only read. */
+const READ_POSTS = new Set(["POST /v1/search", "POST /v1/batches/preview", "POST /v1/chat/stream"]);
+const isWrite = (endpoint: string) =>
+  /^mcp:.*write/.test(endpoint) || (/^(POST|PATCH|PUT|DELETE) /.test(endpoint) && !READ_POSTS.has(endpoint));
+
+/** One line describing what a request did: what it read, what it changed or why it was refused. */
+export function outcome(e: AccessEvent) {
+  const n = e.returned_node_ids.length;
+  if (e.status >= 400) return e.status === 403 ? "Blocked: no grant for this domain" : e.query_summary || "Rejected";
+  if (e.status === 202) return n ? `Proposed a change to ${count(n, "node")}, waiting for review` : "Proposed a change, waiting for review";
+  if (isWrite(e.tool_or_endpoint)) return n ? `Changed ${count(n, "node")}` : "Change saved";
+  return n ? `${count(n, "node")} returned` : e.query_summary;
+}
 
 export function AccessView() {
   const domains = useStore((s) => s.domains);
@@ -17,7 +31,7 @@ export function AccessView() {
   const reloadGraph = useStore((s) => s.reloadGraph);
   const [clients, setClients] = useState<Client[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [issued, setIssued] = useState<{ name: string; token: string } | null>(null);
+  const [issued, setIssued] = useState<Issued | null>(null);
   const [rotationTarget, setRotationTarget] = useState<Client | null>(null);
 
   const load = () =>
@@ -138,27 +152,65 @@ export function AccessView() {
                 })}
               </tbody>
             </table>
-            {me?.is_admin && <NewClient onCreated={(client, token) => { setClients((cs) => [...(cs ?? []), client]); setIssued({ name: client.name, token }); }} />}
-            {issued && (
-              <div className="new-client" style={{ borderColor: "var(--warn)" }}>
-                <h3>Token for {issued.name}</h3>
-                <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>Copy it now. The hub stores only a hash, so it won't be shown again.</p>
-                <div className="token-box">
-                  <code>{issued.token}</code>
-                  <button className="btn small" onClick={() => navigator.clipboard.writeText(issued.token).then(() => toast("Token copied", "success"))}>Copy</button>
-                </div>
-                <p className="muted" style={{ fontSize: 13 }}>
-                  For Claude Code or T3 Code, add the RecallOS MCP server with this token as <span className="mono">RECALLOS_TOKEN</span>.
-                </p>
-                <button className="btn small ghost" onClick={() => setIssued(null)}>I've saved it</button>
-              </div>
-            )}
+            {me?.is_admin && <NewClient onCreated={(client, token) => { setClients((cs) => [...(cs ?? []), client]); setIssued({ client, token }); }} />}
+            {issued && <IssuedToken issued={issued} onDone={() => setIssued(null)} />}
             {me?.is_admin && <NewDomain onCreated={() => reloadGraph()} />}
             {rotationTarget && <RotateClient client={rotationTarget} onClose={() => setRotationTarget(null)} />}
           </div>
         </div>
       </div>
     </div>
+  );
+}
+
+type Issued = { client: Client; token: string };
+
+/** The stdio config every MCP client accepts. The token travels in RECALLOS_MCP_TOKEN, never as an argument. */
+export function mcpConfig(hubUrl: string, token: string) {
+  return JSON.stringify({
+    mcpServers: {
+      recallos: { command: "recallos-mcp", args: ["stdio"], env: { RECALLOS_HUB_URL: hubUrl, RECALLOS_MCP_TOKEN: token } },
+    },
+  }, null, 2);
+}
+
+function IssuedToken({ issued, onDone }: { issued: Issued; onDone: () => void }) {
+  const domains = useStore((s) => s.domains);
+  const url = useStore((s) => s.conn.url);
+  const toast = useStore((s) => s.toast);
+  const { client, token } = issued;
+  const hubUrl = url ?? "https://your-hub.example";
+  const config = mcpConfig(hubUrl, token);
+  const reads = client.allowed_domains.map((id) => domains.find((d) => d.id === id)?.display_name ?? id);
+  const writes = POLICIES.find((p) => p.id === client.write_policy)?.hint ?? "";
+  const copy = (text: string, what: string) =>
+    navigator.clipboard.writeText(text).then(
+      () => toast(`${what} copied`, "success"),
+      () => toast("Couldn't reach the clipboard. Select the text and copy it.", "error"),
+    );
+  return (
+    <section className="new-client issued" aria-labelledby="issued-title">
+      <h3 id="issued-title">Token for {client.name}</h3>
+      <p className="muted">Copy it now. The hub stores only a hash, so it won't be shown again.</p>
+      <div className="token-box">
+        <code>{token}</code>
+        <button className="btn small" onClick={() => copy(token, "Token")}>Copy</button>
+      </div>
+      <h4>Add RecallOS to {client.name}</h4>
+      <p className="muted">
+        Paste this into the app's MCP servers config, such as <span className="mono">.mcp.json</span> for Claude Code
+        or <span className="mono">claude_desktop_config.json</span>. Use the full path to <span className="mono">recallos-mcp</span> if it isn't on your PATH.
+      </p>
+      <div className="token-box config-box">
+        <pre>{config}</pre>
+        <button className="btn small" onClick={() => copy(config, "MCP config")}>Copy config</button>
+      </div>
+      <p className="scope-line">
+        This token reads {reads.length ? reads.join(", ") : "no domains"}. {writes}
+        {url?.startsWith("http://") && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])/.test(url) ? " Remote hubs need an HTTPS address." : ""}
+      </p>
+      <button className="btn small" onClick={onDone}>I've saved it</button>
+    </section>
   );
 }
 
@@ -218,7 +270,7 @@ function RotateClient({ client, onClose }: { client: Client; onClose: () => void
       {rotation.kind === "issued" ? (
         <>
           <h2 id="rotate-title">New token for {client.name}</h2>
-          <p id="rotate-description">Copy this token before closing. Replace the token in {client.name} to restore its access.</p>
+          <p id="rotate-description">Copy this token before closing. Replace <span className="mono">RECALLOS_MCP_TOKEN</span> in {client.name}'s MCP config to restore its access.</p>
           <div className="token-box">
             <code>{rotation.token}</code>
             <button
@@ -422,7 +474,7 @@ function AccessLog({ clients }: { clients: Client[] }) {
                   <span key={d} className="chip domain" style={{ "--c": domainColor(domains, d) } as React.CSSProperties}>{domains.find((x) => x.id === d)?.display_name ?? d}</span>
                 ))}
                 <span className="muted">
-                  {denied ? (e.status === 403 ? "Blocked: no grant for this domain" : e.query_summary || "Rejected") : e.returned_node_ids.length ? `${e.returned_node_ids.length} node${e.returned_node_ids.length > 1 ? "s" : ""} returned` : e.query_summary}
+                  {outcome(e)}
                 </span>
               </div>
             </li>

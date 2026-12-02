@@ -61,6 +61,7 @@ try {
   const selectedId = await importNote(selected);
   const linkedId = await importNote(record("Linked note"));
   await importNote(record("School note", "school"));
+  await importNote({ ...record("Launch checklist", "school"), kind: "project" });
   await call("POST", "/v1/batches", {
     operations: [
       { op: "link_nodes", from_node_id: selectedId, to_node_id: linkedId, relation: "related_to" },
@@ -84,10 +85,11 @@ try {
   let pairedToken = desktop.token;
   let online = true;
   let graphReads = 0;
+  let searchReads = 0;
   const cache = new Map();
   const failure = (status, body) => ({ error: { status, code: body?.error?.code ?? "transport", message: body?.error?.message ?? "Fixture error" } });
   await page.exposeFunction("fixtureIPC", async (name, args) => {
-    if (name === "connection_info") return { value: { url: origin, status: "online" } };
+    if (name === "connection_info") return { value: { url: origin, status: online ? "online" : "offline" } };
     if (name === "autostart_status") return { value: false };
     if (name === "connect_hub") {
       assert.equal(args.url, origin);
@@ -99,6 +101,7 @@ try {
     }
     assert.equal(name, "hub_request");
     assert.match(args.path, /^\/v1\//);
+    if (args.path.startsWith("/v1/search?")) searchReads++;
     if (!online) {
       if (args.method === "GET" && cache.has(args.path)) return { value: { data: cache.get(args.path), offline: true } };
       return { error: { code: "offline", message: "The hub is unreachable." } };
@@ -107,6 +110,10 @@ try {
     if (!res.ok) {
       if (res.status === 401) cache.clear();
       return failure(res.status, res.data);
+    }
+    if (args.path === "/v1/access/me") {
+      const previous = cache.get(args.path);
+      if (previous && JSON.stringify(previous.allowed_domains) !== JSON.stringify(res.data.allowed_domains)) cache.clear();
     }
     if (args.method === "GET") cache.set(args.path, res.data);
     if (args.path.startsWith("/v1/graph?")) graphReads++;
@@ -126,6 +133,13 @@ try {
   const waitText = (selector, text, timeout = 5000) => page.waitForFunction(
     (selector, text) => document.querySelector(selector)?.textContent.includes(text), { timeout }, selector, text,
   );
+  const paletteInput = '.palette input[role="combobox"]';
+  const paletteStatus = '.palette [role="status"]';
+  const paletteOption = '.palette [role="option"]';
+  const searchInPalette = async (query) => {
+    await page.click(".search-trigger");
+    await page.type(paletteInput, query);
+  };
   const select = async (title) => {
     await page.type(".rail-filter", title);
     await page.click(`.leaf-row[title="${title}"]`);
@@ -158,7 +172,7 @@ try {
   await page.click(".doc button::-p-text(Archive)");
   await waitText(".statusbar", "0 links");
   await page.click(".toasts button::-p-text(Undo)");
-  await waitText(".statusbar", "1 links");
+  await waitText(".statusbar", "1 link");
   await select(selected.title);
   await waitText(".doc h1", selected.title);
   await importNote({ ...selected, content_hash: "source-revision", raw_text: "Updated source on a locked note" });
@@ -192,9 +206,34 @@ try {
   await call("POST", workerPath, { action: "finish", device: worker.device, run_id: runId, status: "connected" });
   await waitText(".explorer", "Synced in another tab", 9000);
 
+  await searchInPalette("Updated source");
+  await waitText(paletteOption, "Updated source on a locked note");
+  await page.keyboard.press("Escape");
   online = false;
-  await foreground();
+  await searchInPalette("  locked summ  ");
+  await waitText(paletteOption, selected.title);
+  await waitText(paletteOption, "Summary Locked user summary");
+  await waitText(paletteStatus, "Offline · Results from the cached graph");
   await page.waitForSelector(".conn[data-status=offline]");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".palette", { hidden: true });
+  await waitText(".doc h1", selected.title);
+  const searchesBeforeOffline = searchReads;
+  await searchInPalette("project");
+  await waitText(paletteOption, "Launch checklist");
+  await page.keyboard.press("Escape");
+  await page.click('button[aria-label="Hide School in the web"]');
+  await searchInPalette("Launch checklist");
+  await waitText(paletteStatus, "Nothing in the cached graph matches");
+  assert.equal(await page.$(paletteOption), null);
+  await page.keyboard.press("Escape");
+  await page.click('button[aria-label="Show School in the web"]');
+  await searchInPalette("Updated source");
+  await waitText(paletteStatus, "Nothing in the cached graph matches");
+  assert.equal(await page.$(paletteOption), null);
+  await page.keyboard.press("Escape");
+  assert.equal(searchReads, searchesBeforeOffline, "Offline palette queries must use the graph");
+
   await importNote(record("Imported while offline"));
   online = true;
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
@@ -229,8 +268,23 @@ try {
     && document.querySelector(".composer textarea")?.value === "");
   assert.ok(await page.$(".conn[data-status=online]"));
   assert.ok(!await page.$eval(".composer", (el) => el.textContent.includes("Selected note")));
+
+  online = false;
+  await page.reload({ waitUntil: "networkidle0" });
+  await page.waitForSelector(".conn[data-status=offline]");
+  await searchInPalette(selected.title);
+  await waitText(paletteStatus, "Nothing in the cached graph matches");
+  assert.equal(await page.$(paletteOption), null, "Offline search must omit a revoked domain after restart");
+  await page.keyboard.press("Escape");
+  await searchInPalette("Launch checklist");
+  await waitText(paletteOption, "Launch checklist");
+  await waitText(paletteStatus, "Offline · Results from the cached graph");
+  cache.clear();
+  await foreground();
+  await waitText(paletteStatus, "No cached graph is available to search");
+  assert.equal(await page.$(paletteOption), null, "A failed cache refresh must remove the displayed matches");
   assert.deepEqual(errors, []);
-  console.log("Live refresh passed: foreground, no-op redraw, archive undo, source refresh, connector completion, background timer, reconnect, re-pair, and grant removal.");
+  console.log("Live refresh passed: foreground, no-op redraw, archive undo, source refresh, connector completion, background timer, reconnect, re-pair, grant removal, and offline palette search.");
 } finally {
   await browser?.close();
   if (ui) await new Promise((done) => ui.httpServer.close(done));

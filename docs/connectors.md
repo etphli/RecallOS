@@ -9,7 +9,7 @@ The Rust connector worker reads one source configuration and sends records to th
 | `gdrive` | Files visible to the OAuth grant, folder-to-domain rules, native document exports, and the Drive changes feed. |
 | `gmail` | Email threads and plain-text or HTML message bodies, with basic sender and recipient information. |
 | `gcal` | Primary-calendar events and recurrence rules, with incremental sync after the first scan. |
-| `github` | Repositories available to the token, READMEs, releases, and issue or pull request entries. |
+| `github` | Selected repositories or repositories discovered through a token, plus READMEs, releases, and issue or pull request entries. |
 | `outlook_graph` | Outlook mail, supported file attachments and calendar events through delegated Graph access. |
 | `onenote_graph` | OneNote notebooks, section groups, sections, pages and supported embedded files through delegated Graph access. |
 | `outlook_export` | An Outlook `.eml` message with supported attachments, or an `.ics` calendar file. |
@@ -103,12 +103,23 @@ Set `source` to the settings for one connector. Each token file holds a single u
 | --- | --- |
 | `organato` | `base` is the hosted URL ending in `/api/v1`. Set `token_file`. |
 | `canvas` | `base` is the institution's Canvas origin, for example `https://canvas.example.invalid`. Set `token_file` to an authorized Canvas API key. |
-| `github` | Set `token_file` to a token granted read access to the desired repos, contents, and issues. GitHub lists PRs alongside issues in the repository issues API. |
+| `github` | Set `repositories` to a nonempty list of `owner/repo` names to sync only those repositories. Set `token_file` for authenticated access. Discovery requires a token. |
 | `gdrive` | Set `credential` and optionally `folder_domains`, a map from Google Drive folder IDs to RecallOS domains. The nearest matching ancestor wins. |
 | `gmail`, `gcal`, `outlook_graph`, `onenote_graph` | Set `credential`. |
 | `outlook_export`, `onenote_export`, `claude` | Set `path` and optionally `import_id`. |
 | `breezer` | Set `path` to the exported bookmarks HTML file. |
 | `local_fs` | Set `root` to the selected folder and `root_id` to a stable name unique on the device. Optionally set `max_file_bytes`, up to 20 MiB. |
+
+For example, this `source` syncs the public RecallOS repository anonymously.
+
+```json
+{
+  "type": "github",
+  "repositories": ["etphli/RecallOS"]
+}
+```
+
+Add more `owner/repo` names to sync multiple repositories. To authenticate selected lookups, add `token_file` pointing to a GitHub token with read access to those repositories, their contents, and issues. Omit `repositories` and set `token_file` to discover repositories available to the token. GitHub lists pull requests alongside issues in the repository issues API. Anonymous requests share a GitHub limit of 60 requests per hour per IP address. The worker still needs its own hub token. [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
 
 An external secret manager can supply a short-lived token through `"credential": {"type":"access_token","token_file":"/path/to/access-token"}`. To let the worker renew a delegated token, set an OAuth credential and run the consent command on the same computer as your browser.
 

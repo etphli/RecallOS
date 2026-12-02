@@ -167,7 +167,9 @@ function ConnectorRow({ entry, instance, setupState, readOnly, open, onToggle, o
           {entry.reauth === "microsoft" && <button className="btn" onClick={onSignIn}>
             {state === "connected" && worker?.continuous ? "Pi browser" : "Sign in to School Microsoft"}
           </button>}
-          <button className="btn ghost" onClick={onToggle} aria-expanded={open}>{open ? "Hide" : "Details"}</button>
+          <button className="btn ghost" onClick={onToggle} aria-expanded={open}>
+            {open ? "Hide" : instance.kind === "unconfigured" && entry.where === "pi" ? "Set up" : "Details"}
+          </button>
         </div>
       </div>
       {open && <ConnectorDetail entry={entry} instance={instance} />}
@@ -182,7 +184,7 @@ function ConnectorDetail({ entry, instance }: { entry: Entry; instance: Instance
       <div className="grid">
         <div>
           <h4>How it connects</h4>
-          <p style={{ margin: 0 }}>{entry.auth}. {entry.where === "pi"
+          <p style={{ margin: 0 }}>{entry.auth}. {instance.kind === "unconfigured" && entry.where === "pi" ? "" : entry.where === "pi"
             ? "For encrypted hub and provider credentials, set credential_key_file in the worker config and import or migrate the credential files."
             : "Files are read by the device that runs the watcher and uploaded to your hub."}</p>
           {entry.reauth === "microsoft" && <p className="muted">The Pi browser keeps its session in an encrypted vault when locked.</p>}
@@ -191,9 +193,8 @@ function ConnectorDetail({ entry, instance }: { entry: Entry; instance: Instance
           {worker && !worker.worker_authorized && <p className="muted">Check the worker token’s write permission and domain grants.</p>}
           {worker?.continuous && !worker.online && <p className="muted">Start the worker or restore its hub connection to use Sync now.</p>}
           {worker && !worker.continuous && <p className="muted">Run the worker again to import an updated file.</p>}
-          {instance.kind === "unconfigured" && entry.where === "pi" && <p className="muted">Set up a worker for this source on your Pi or another trusted host. Its device ID appears here after it checks in.</p>}
         </div>
-        {entry.id === "local_fs" ? <Watchers /> : (
+        {instance.kind === "unconfigured" && entry.where === "pi" ? null : entry.id === "local_fs" ? <Watchers /> : (
           <div>
             <h4>What it reads</h4>
             <p style={{ margin: 0 }}>{entry.desc}</p>
@@ -201,6 +202,133 @@ function ConnectorDetail({ entry, instance }: { entry: Entry; instance: Instance
           </div>
         )}
       </div>
+      {instance.kind === "unconfigured" && entry.where === "pi" && <SetupGuide entry={entry} />}
+    </div>
+  );
+}
+
+const BRIDGE = "/usr/local/lib/recallos/recallos-pi-browser-bridge";
+
+/** The `source` block for a first config, following docs/connectors.md#source-settings. Credentials live in the worker's state directory. */
+function sourceConfig(id: string, state: string): { source: Record<string, unknown>; secrets: string[]; oauth: boolean } {
+  const oauth = (client: string) => ({ type: "oauth", client_id: client, refresh_token_file: `${state}/refresh-token` });
+  switch (id) {
+    case "organato": return { source: { type: "organato", base: "https://ORGANATO_HOST/api/v1", token_file: `${state}/organato-token` }, secrets: ["organato-token"], oauth: false };
+    case "canvas": return { source: { type: "canvas", base: "https://CANVAS_HOST", token_file: `${state}/canvas-token` }, secrets: ["canvas-token"], oauth: false };
+    case "github": return { source: { type: "github", token_file: `${state}/github-token` }, secrets: ["github-token"], oauth: false };
+    case "gdrive": return { source: { type: "gdrive", credential: oauth("YOUR_GOOGLE_CLIENT_ID"), folder_domains: {} }, secrets: [], oauth: true };
+    case "gmail":
+    case "gcal": return { source: { type: id, credential: oauth("YOUR_GOOGLE_CLIENT_ID") }, secrets: [], oauth: true };
+    case "outlook": return { source: { type: "outlook_export", path: `${state}/inbox/message.eml` }, secrets: [], oauth: false };
+    case "onenote": return { source: { type: "onenote_export", path: `${state}/inbox/section.pdf`, import_id: "notebook-section" }, secrets: [], oauth: false };
+    case "claude": return { source: { type: "claude", path: `${state}/inbox/conversations.json` }, secrets: [], oauth: false };
+    case "breezer": return { source: { type: "breezer", path: `${state}/inbox/bookmarks.html` }, secrets: [], oauth: false };
+    default: return { source: { type: id }, secrets: [], oauth: false };
+  }
+}
+
+const SOURCE_NOTE: Record<string, string> = {
+  organato: "Replace ORGANATO_HOST with your Organato address and keep the /api/v1 ending.",
+  canvas: "Replace CANVAS_HOST with your school's Canvas address. Create the API key under Account, Settings in Canvas.",
+  github: "Use a fine-grained token with read access to the repositories, contents and issues you want. To sync only some repositories, add \"repositories\": [\"owner/repo\"] to source.",
+  gdrive: "Register a Google Desktop app OAuth client and replace YOUR_GOOGLE_CLIENT_ID. Add Drive folder IDs to folder_domains to file folders into other domains.",
+  gmail: "Register a Google Desktop app OAuth client with the Gmail API enabled and replace YOUR_GOOGLE_CLIENT_ID.",
+  gcal: "Register a Google Desktop app OAuth client with the Calendar API enabled and replace YOUR_GOOGLE_CLIENT_ID.",
+  outlook: "Copy an EML message or ICS calendar file you're allowed to export into the inbox folder. If your school approves Microsoft Graph, use the outlook_graph source instead.",
+  onenote: "Copy a OneNote PDF export into the inbox folder. Give each page or section its own import_id.",
+  claude: "Extract conversations.json from your Claude data export and copy it into the inbox folder.",
+  breezer: "Export bookmarks from Breezer's Bookmark Manager as HTML and copy the file into the inbox folder.",
+};
+
+/** First-time setup for a source that no worker has reported yet, filled in from the connected hub. */
+function SetupGuide({ entry }: { entry: Entry }) {
+  const domains = useStore((s) => s.domains);
+  const url = useStore((s) => s.conn.url);
+  const mode = useStore((s) => s.mode);
+  const setView = useStore((s) => s.setView);
+  const toast = useStore((s) => s.toast);
+  const [domain, setDomain] = useState(() => domains.find((d) => d.id === "school")?.id ?? domains[0]?.id ?? "school");
+  const instance = entry.id;
+  const config = `/etc/recallos/connectors/${instance}.json`;
+  const state = `/var/lib/recallos-${instance}`;
+  const { source, secrets, oauth } = sourceConfig(entry.id, state);
+  const hub = mode === "live" && url ? url : "https://your-hub.example";
+  const json = JSON.stringify({
+    hub,
+    hub_token_file: `${state}/hub-token`,
+    credential_key_file: "/etc/recallos/keys/connector.key",
+    domain,
+    device: `pi-${instance}`,
+    state_dir: state,
+    interval_seconds: 900,
+    source,
+  }, null, 2);
+  const needsInbox = typeof source.path === "string";
+  const prepare = [
+    `bridge=${BRIDGE}`,
+    `config=${config}`,
+    `state=${state}`,
+    "sudo install -d -m 0755 /etc/recallos/connectors",
+    `sudo install -d -o recallos -g recallos -m 0700 /etc/recallos/keys "$state"${needsInbox ? ` "$state/inbox"` : ""}`,
+    "sudo test -f /etc/recallos/keys/connector.key ||",
+    "  sudo -u recallos \"$bridge\" credential-keygen /etc/recallos/keys/connector.key",
+  ].join("\n");
+  const importLine = (file: string, label: string) =>
+    `read -rs -p '${label}: ' t; echo; printf '%s\\n' "$t" | sudo -u recallos "$bridge" credential-import "$config" "$state/${file}"; unset t`;
+  const credentials = ["sudo -v", importLine("hub-token", "Hub token"), ...secrets.map((file) => importLine(file, `${entry.name} token`))].join("\n");
+  const start = [`sudo -u recallos "$bridge" run "$config" --once`, `sudo systemctl enable --now recallos-connector@${instance}.service`].join("\n");
+  const domainName = domains.find((d) => d.id === domain)?.display_name ?? domain;
+  const copy = (text: string, what: string) =>
+    navigator.clipboard.writeText(text).then(
+      () => toast(`${what} copied`, "success"),
+      () => toast("Couldn't reach the clipboard. Select the text and copy it.", "error"),
+    );
+  const Block = ({ text, what }: { text: string; what: string }) => (
+    <div className="token-box config-box">
+      <pre>{text}</pre>
+      <button className="btn small" onClick={() => void copy(text, what)}>Copy</button>
+    </div>
+  );
+
+  return (
+    <div className="setup-guide">
+      <div className="setup-head">
+        <h4>Set up {entry.name} on your Pi</h4>
+        <label className="inline">
+          <span className="muted">File new items in</span>
+          <select className="field" style={{ width: "auto" }} value={domain} onChange={(e) => setDomain(e.target.value)} aria-label={`Domain for ${entry.name}`}>
+            {domains.map((d) => <option key={d.id} value={d.id}>{d.display_name}</option>)}
+          </select>
+        </label>
+      </div>
+      {mode !== "live" && <p className="muted">Connect your hub first. The config below then uses its address.</p>}
+      <ol className="steps">
+        <li>
+          Create a token for the worker. In AI & Access, connect a new app named <span className="mono">pi-{instance}</span> that
+          can read {domainName}, with Edit with undo. Copy the token it shows.
+          <div className="inline" style={{ marginTop: 6 }}>
+            <button className="btn small" onClick={() => setView("access")}>Open AI & Access</button>
+          </div>
+        </li>
+        <li>
+          On the Pi, create the worker's folders and the credential key. The key is created once and shared by every worker.
+          <Block text={prepare} what="Commands" />
+        </li>
+        <li>
+          Save this as <span className="mono">{config}</span>, for example with <span className="mono">sudoedit {config}</span>.
+          {SOURCE_NOTE[entry.id] && <> {SOURCE_NOTE[entry.id]}</>}
+          <Block text={json} what="Config" />
+        </li>
+        <li>
+          Store the hub token{secrets.length ? ` and your ${entry.name} token` : ""} encrypted. Each prompt hides what you paste.
+          {oauth && <> Then sign in to Google: run <span className="mono">recallos-pi-browser-bridge authorize</span> with a copy of this config on the computer with your browser, and import the refresh token the same way as <span className="mono">refresh-token</span>.</>}
+          <Block text={credentials} what="Commands" />
+        </li>
+        <li>
+          Run one import to check it, then start the worker. It appears in this list after its first check-in.
+          <Block text={start} what="Commands" />
+        </li>
+      </ol>
     </div>
   );
 }

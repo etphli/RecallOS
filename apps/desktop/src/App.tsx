@@ -129,10 +129,10 @@ export function App() {
           </Fragment>
         )}
         <HubPanel />
+        <Toasts />
       </div>
       <StatusBar fps={stats.fps} settling={stats.settling} />
       <CommandPalette key={`palette-${workspaceVersion}`} />
-      <Toasts />
       <StartupClarification key={`clarification-${workspaceVersion}`} />
     </div>
   );

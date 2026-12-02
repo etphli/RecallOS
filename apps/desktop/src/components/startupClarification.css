@@ -18,7 +18,10 @@
   white-space: nowrap;
   overflow: hidden;
 }
-.clarification-source strong { font-weight: 500; }
+.clarification-origin { color: var(--ink-2); font-weight: 500; }
+.clarification-source q { margin-left: 8px; color: var(--mute); }
+.clarification-source q::before { content: "“"; }
+.clarification-source q::after { content: "”"; }
 .startup-clarification form { display: flex; flex-wrap: wrap; gap: 6px 12px; }
 .startup-clarification h2 {
   margin: 0;

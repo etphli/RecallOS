@@ -27,7 +27,7 @@ Graph, search, and timeline exclude archived nodes. Archived nodes can still be 
 
 The hub builds binary word vectors from node titles, summaries, and eligible source text as part of its normal SQLite indexing transaction. It lowercases words, removes common English stop words, and maps a small, built-in list of English synonyms to shared terms. Related matches depend on those shared terms. For example, a search for `automobile` can find a source that says `car`.
 
-Each indexed passage contributes up to 128 distinct terms from its first 4,096 characters. The query contributes up to 32 distinct terms. Both skip words longer than 48 characters. SQLite uses an inverted index to find matching passages and scores up to 512 eligible rows in descending index row ID order. Each node takes its best passage cosine score. The hub combines up to 100 nodes from each ranking using reciprocal rank fusion within the text-match priorities above. The returned score is a ranking score.
+Each indexed passage contributes up to 128 distinct terms from its first 4,096 characters. The query contributes up to 32 distinct terms. Both skip words longer than 48 characters. SQLite uses the inverted index for the query terms and scores eligible passages that share at least one of those terms. Each node takes its best passage cosine score, regardless of when the passage was indexed. The hub combines up to 100 nodes from each ranking using reciprocal rank fusion within the text-match priorities above. The returned score is a ranking score.
 
 ```ts
 type Domain = { id: string; display_name: string; color: string; default_ai_readable: boolean }

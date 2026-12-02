@@ -3,7 +3,7 @@ import type { Proposal } from "../../api/types";
 import { files as nativeFiles, isTauri } from "../../api/native";
 import { domainColor, errText, services, useStore, type AssistantTurn, type Turn } from "../../state/store";
 import { ChangeList, FileDiffCard, GraphDiffCard } from "./DiffCards";
-import { ago } from "../../lib/format";
+import { ago, count } from "../../lib/format";
 
 const SUGGESTIONS_DEMO = [
   "merge Mod 6 Prac Report into Module 6 practical report",
@@ -331,7 +331,7 @@ export function ChatSide() {
             {history.map((t) => (
               <li key={t.id}>
                 <span className="state-pill" data-state={t.graph!.state}>{t.graph!.state === "reverted" ? "Undone" : t.graph!.state === "proposed" ? "Proposed" : "Applied"}</span>
-                <span>{(t.graph!.applied ?? t.graph!.preview)?.changes.length ?? 0} changes</span>
+                <span>{count((t.graph!.applied ?? t.graph!.preview)?.changes.length ?? 0, "change")}</span>
               </li>
             ))}
           </ul>

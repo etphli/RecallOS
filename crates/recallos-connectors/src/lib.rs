@@ -24,6 +24,8 @@ pub const MAX_TEXT_BYTES: usize = 128 * 1024;
 pub enum Error {
     #[error("invalid connector configuration")]
     Configuration,
+    #[error("GitHub repositories must be a nonempty list of owner/repo names")]
+    GitHubRepositories,
     #[error("upstream returned HTTP {0}")]
     Http(u16),
     #[error("request timed out or failed")]
@@ -34,6 +36,8 @@ pub enum Error {
     Limit,
     #[error("file could not be read")]
     Io,
+    #[error("local OCR: {0}")]
+    Ocr(&'static str),
     #[error("folder watcher failed")]
     Watch,
     #[error("OAuth authorization must be renewed")]

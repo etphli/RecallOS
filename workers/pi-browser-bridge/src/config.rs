@@ -49,7 +49,13 @@ pub enum Source {
         token_file: PathBuf,
     },
     Github {
-        token_file: PathBuf,
+        token_file: Option<PathBuf>,
+        #[serde(
+            default,
+            deserialize_with = "explicit_repositories",
+            skip_serializing_if = "Option::is_none"
+        )]
+        repositories: Option<Vec<String>>,
     },
     Gdrive {
         credential: Credential,
@@ -89,6 +95,15 @@ pub enum Source {
         #[serde(default = "file_limit")]
         max_file_bytes: usize,
     },
+}
+
+fn explicit_repositories<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -137,7 +152,10 @@ impl Config {
         match &self.source {
             Source::Organato { token_file, .. }
             | Source::Canvas { token_file, .. }
-            | Source::Github { token_file } => paths.push(token_file),
+            | Source::Github {
+                token_file: Some(token_file),
+                ..
+            } => paths.push(token_file),
             source => match source.oauth() {
                 Some((_, Credential::AccessToken { token_file })) => paths.push(token_file),
                 Some((
@@ -230,7 +248,22 @@ impl Source {
             Self::Canvas { base, token_file } => {
                 Box::new(Canvas::new(base, secrets.read(token_file)?, scope)?)
             }
-            Self::Github { token_file } => Box::new(GitHub::new(secrets.read(token_file)?, scope)?),
+            Self::Github {
+                token_file,
+                repositories,
+            } => {
+                let token = token_file
+                    .as_ref()
+                    .map(|path| secrets.read(path))
+                    .transpose()?;
+                let github = match repositories {
+                    Some(repositories) => GitHub::for_repositories(repositories, token, scope)?,
+                    None => {
+                        GitHub::new(token.ok_or("GitHub discovery requires token_file")?, scope)?
+                    }
+                };
+                Box::new(github)
+            }
             Self::LocalFs {
                 root,
                 root_id,

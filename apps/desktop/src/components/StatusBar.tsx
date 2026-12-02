@@ -1,4 +1,5 @@
 import { useStore } from "../state/store";
+import { count } from "../lib/format";
 
 /** Bottom bar: counts, layout state and what kind of data you're looking at. */
 export function StatusBar({ fps, settling }: { fps: number; settling: boolean }) {
@@ -21,8 +22,8 @@ export function StatusBar({ fps, settling }: { fps: number; settling: boolean })
       )}
       <span className="spacer" />
       <span className="web-stats">
-        <span>{nodes.toLocaleString()} nodes</span>
-        <span>{edges.toLocaleString()} links</span>
+        <span>{count(nodes, "node")}</span>
+        <span>{count(edges, "link")}</span>
         {hidden > 0 && <span>{hidden} hidden</span>}
         {view === "web" && <span data-testid="fps">{fps} fps</span>}
         {view === "web" && settling && <span>arranging</span>}

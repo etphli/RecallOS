@@ -86,7 +86,11 @@ export function planFor(hub: DemoHub, req: ChatRequest): Plan {
     const b = resolve(m[2]);
     if (typeof a === "string") return say(a);
     if (typeof b === "string") return say(b);
-    return edit(`Merge two records of the same thing. Links and sources move to “${b.title}”; the other is archived.`, `Merged “${a.title}” into “${b.title}”. Its links and source evidence now sit on “${b.title}”.`, [{ op: "merge_nodes", source_id: a.id, target_id: b.id }]);
+    return edit(
+      "Propose a merge for review.",
+      `Approve this proposal to merge “${a.title}” into “${b.title}”. The merge will move links and sources to “${b.title}” and archive “${a.title}”.`,
+      [{ op: "merge_nodes", source_id: a.id, target_id: b.id }],
+    );
   }
   if ((m = msg.match(/^(?:link|connect)\s+(.+?)\s+(?:to|with|and)\s+(.+?)(?:\s+as\s+([\w_ ]+))?$/i))) {
     const a = resolve(m[1]);

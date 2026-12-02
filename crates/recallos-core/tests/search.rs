@@ -78,6 +78,42 @@ fn text_search_fuses_exact_and_local_ranks_within_scope() {
 }
 
 #[test]
+fn older_synonym_only_match_competes_with_hundreds_of_newer_matches() {
+    let mut store = Store::in_memory().unwrap();
+    let writer = store
+        .issue_local_client("fixture".into(), None, WritePolicy::AutoWithUndo, true)
+        .unwrap()
+        .client;
+    let original = store
+        .ingest(&writer, &[record("original", "school", "Log", "car")])
+        .unwrap();
+    let newer: Vec<_> = (0..600)
+        .map(|index| {
+            record(
+                &format!("new-{index}"),
+                "school",
+                &format!("Notes {index}"),
+                "car tire garage insurance registration",
+            )
+        })
+        .collect();
+    for records in newer.chunks(300) {
+        store.ingest(&writer, records).unwrap();
+    }
+    let results = store
+        .search(
+            &writer.allowed_domains,
+            &Search {
+                query: "automobile".into(),
+                limit: Some(1),
+                ..Search::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(results[0].node.id, original.results[0].node_id);
+}
+
+#[test]
 fn local_index_tracks_connector_updates_moves_and_undo() {
     let mut store = Store::in_memory().unwrap();
     let writer = store

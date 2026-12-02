@@ -19,6 +19,22 @@ describe("demo chat model", () => {
     expect(plan.file).toEqual({ name: "notes.md", content: "a final\nmore final" });
   });
 
+  it("describes a merge as awaiting approval in the streamed reply", async () => {
+    const events: ChatEvent[] = [];
+    await new DemoChatStreamer(hub, 0).start(
+      "merge",
+      { message: "merge Mod 6 Prac Report into Module 6 practical report" },
+      (event) => events.push(event),
+    );
+    const reply = events.filter((event) => event.type === "text_delta").map((event) => event.text).join("");
+    expect(reply).toMatch(/^Approve this proposal to merge “Mod 6 Prac Report” into “Module 6 practical report”\./);
+    expect(events.at(-2)).toMatchObject({
+      type: "proposal",
+      operations: [{ op: "merge_nodes", source_id: "a-chem-dup", target_id: "a-chem" }],
+    });
+    expect(hub.nodes.get("a-chem-dup")?.archived).toBe(false);
+  });
+
   it("streams progress, summary, text, proposal, then done; cancel rejects", async () => {
     const s = new DemoChatStreamer(hub, 0);
     const events: ChatEvent[] = [];

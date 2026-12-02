@@ -76,6 +76,7 @@ type State = {
   mode: Mode;
   conn: { url: string | null; status: ConnStatus; note?: string };
   offline: boolean;
+  offlineGraphAvailable: boolean;
   me: Client | null;
   view: View;
   domains: Domain[];
@@ -113,6 +114,7 @@ type Actions = {
   /** The sample workspace opens on a node with links and two sources, so the inspector has something real to show. */
   selectSampleDefault(): void;
   toast(text: string, tone?: Toast["tone"], action?: Toast["action"]): void;
+  dismissToast(id: number): void;
   manualEdit(ops: Operation[], label: string): Promise<boolean>;
   setPalette(open: boolean): void;
   setHubPanel(open: boolean): void;
@@ -201,6 +203,7 @@ export const useStore = create<State & Actions>((set, get) => {
     }
     return {
       me: null,
+      offlineGraphAvailable: false,
       domains: [],
       nodes: new Map(),
       edges: new Map(),
@@ -309,6 +312,7 @@ export const useStore = create<State & Actions>((set, get) => {
           neighborhoodVersion: s.neighborhoodVersion + (live && !usedCache && s.selectedId ? 1 : 0),
           selectedId: s.selectedId && nodes.has(s.selectedId) ? s.selectedId : null,
           offline: usedCache,
+          offlineGraphAvailable: usedCache,
           conn: s.conn.status === status ? s.conn : { ...s.conn, status },
           loading: false,
           loadError: null,
@@ -326,6 +330,8 @@ export const useStore = create<State & Actions>((set, get) => {
       const offline = usedCache || (e instanceof HubError && e.code === "offline");
       set({
         loading: false,
+        // The previous graph can stay on screen even when a scoped cache read fails.
+        offlineGraphAvailable: false,
         loadError: s.loading || s.loadError ? errText(e) : null,
         ...(offline && !s.offline ? { offline, conn: { ...s.conn, status: "offline" } } : {}),
       });
@@ -389,6 +395,7 @@ export const useStore = create<State & Actions>((set, get) => {
     mode: "demo",
     conn: { url: null, status: "demo" },
     offline: false,
+    offlineGraphAvailable: false,
     me: null,
     view: "web",
     domains: [],
@@ -498,8 +505,19 @@ export const useStore = create<State & Actions>((set, get) => {
 
     toast(text, tone = "info", action) {
       const id = ++toastSeq;
-      set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, tone, action }] }));
-      setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), tone === "error" ? 6500 : action ? 8000 : 3800);
+      set((s) => {
+        // Keep at most four. Plain notices make way first so an Undo stays reachable.
+        const toasts = [...s.toasts, { id, text, tone, action }];
+        while (toasts.length > 4) {
+          const plain = toasts.findIndex((t) => !t.action);
+          toasts.splice(plain >= 0 ? plain : 0, 1);
+        }
+        return { toasts };
+      });
+    },
+
+    dismissToast(id) {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
     },
 
     async manualEdit(ops, label) {

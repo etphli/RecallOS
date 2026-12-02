@@ -109,7 +109,7 @@ fn locally_ranked_nodes(
     }
     let mut statement = db.prepare_cached(&format!(
         "WITH candidates AS MATERIALIZED (
-            SELECT n.id AS node_id, highlight(local_search_v1,0,'[',']') AS matched_terms
+            SELECT n.id AS node_id, local_cosine_v1(?2,highlight(local_search_v1,0,'[',']')) AS cosine
             FROM local_search_v1
             CROSS JOIN fts_rows r ON r.rowid=local_search_v1.rowid
             CROSS JOIN nodes n ON n.id=r.node_id
@@ -118,9 +118,8 @@ fn locally_ranked_nodes(
               AND n.domain_id IN (SELECT value FROM json_each(?3)) AND NOT n.archived
               AND (?4 = '[]' OR n.kind IN (SELECT value FROM json_each(?4)))
               AND (r.source_id IS NULL OR s.domain_hint=n.domain_id)
-            ORDER BY local_search_v1.rowid DESC LIMIT 512
          ), ranked AS (
-            SELECT node_id, MAX(local_cosine_v1(?2,matched_terms)) AS cosine
+            SELECT node_id, MAX(cosine) AS cosine
             FROM candidates GROUP BY node_id ORDER BY cosine DESC,node_id LIMIT 100
          )
          SELECT {NODE_COLUMNS} FROM ranked JOIN nodes n ON n.id=ranked.node_id

@@ -26,10 +26,11 @@ function isoAt(now: number, offsetDays: number, hour = 9) {
 }
 
 export function buildSeed(now = Date.now()): Seed {
+  // Same defaults the hub seeds in crates/recallos-core/src/schema.sql, so sample and live graphs read alike.
   const domains: Domain[] = [
-    { id: "school", display_name: "School", color: "#F2C14E", default_ai_readable: true },
-    { id: "personal", display_name: "Personal", color: "#EE7B9C", default_ai_readable: false },
-    { id: "projects", display_name: "Projects", color: "#5FD0BE", default_ai_readable: true },
+    { id: "school", display_name: "School", color: "#67a3ff", default_ai_readable: true },
+    { id: "personal", display_name: "Personal", color: "#f4aa70", default_ai_readable: false },
+    { id: "projects", display_name: "Projects", color: "#5bd9a6", default_ai_readable: true },
   ];
 
   const nodes: GraphNode[] = [];

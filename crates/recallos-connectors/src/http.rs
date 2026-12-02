@@ -1,7 +1,7 @@
 use std::{collections::HashSet, time::Duration};
 
 use reqwest::{
-    Client, Response,
+    Client, Method, RequestBuilder, Response,
     header::{HeaderMap, LINK},
 };
 use serde::Serialize;
@@ -17,12 +17,16 @@ pub(crate) const MAX_PAGES: usize = 100;
 pub struct ApiClient {
     client: Client,
     base: Url,
-    token: String,
+    token: Option<String>,
     headers: HeaderMap,
 }
 
 impl ApiClient {
     pub fn new(base: &str, token: String) -> Result<Self> {
+        Self::with_optional_token(base, Some(token))
+    }
+
+    pub(crate) fn with_optional_token(base: &str, token: Option<String>) -> Result<Self> {
         let mut base = Url::parse(base).map_err(|_| Error::Configuration)?;
         let loopback = match base.host() {
             Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
@@ -36,7 +40,7 @@ impl ApiClient {
             || base.password().is_some()
             || base.query().is_some()
             || base.fragment().is_some()
-            || token.trim().is_empty()
+            || token.as_ref().is_some_and(|token| token.trim().is_empty())
         {
             return Err(Error::Configuration);
         }
@@ -97,16 +101,22 @@ impl ApiClient {
     pub(crate) async fn download(&self, url: Url, max: usize) -> Result<(HeaderMap, Vec<u8>)> {
         self.check_url(&url)?;
         let response = self
-            .client
-            .get(url)
+            .request(Method::GET, url)
             .headers(self.headers.clone())
-            .bearer_auth(&self.token)
             .send()
             .await
             .map_err(|_| Error::Transport)?;
         let headers = response.headers().clone();
         let bytes = response_bytes(response, max).await?;
         Ok((headers, bytes))
+    }
+
+    fn request(&self, method: Method, url: Url) -> RequestBuilder {
+        let request = self.client.request(method, url);
+        match &self.token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
     }
 
     pub(crate) async fn json(&self, url: Url) -> Result<Value> {
@@ -146,9 +156,7 @@ impl ApiClient {
         input: &T,
     ) -> Result<Value> {
         let response = self
-            .client
             .request(method, self.endpoint(segments)?)
-            .bearer_auth(&self.token)
             .json(input)
             .send()
             .await

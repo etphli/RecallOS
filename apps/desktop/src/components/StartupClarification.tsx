@@ -4,6 +4,7 @@ import { HubError } from "../api/transport";
 import type { Clarification, ClarificationDeferral, Domain } from "../api/types";
 import { services, useStore } from "../state/store";
 import { connectorName } from "./NodeParts";
+import { sourceExcerpt } from "../lib/format";
 import { useNeighborhood } from "./useNeighborhood";
 import "./startupClarification.css";
 
@@ -135,7 +136,8 @@ function QuestionCard({ question, domains, busy, error, onAnswer }: {
   const [domain, setDomain] = useState(question.domain_id);
   const { data } = useNeighborhood(question.node_id);
   const source = data?.sources[0];
-  const excerpt = source?.raw_text.replace(/\s+/g, " ").trim().slice(0, 120);
+  const conversation = source?.connector === "claude";
+  const excerpt = sourceExcerpt(source?.raw_text, { conversation });
   const selection = domains.some((choice) => choice.id === domain) ? domain : question.domain_id;
 
   return (
@@ -149,7 +151,12 @@ function QuestionCard({ question, domains, busy, error, onAnswer }: {
         title="View the import and its sources"
         onClick={() => useStore.getState().select(question.node_id, { view: "tree" })}
       >{question.title}</button>
-      {source && <p className="clarification-source"><strong>{connectorName(source.connector)}</strong>{excerpt && <> · {excerpt}</>}</p>}
+      {source && (
+        <p className="clarification-source" title={excerpt || undefined}>
+          <span className="clarification-origin">{conversation ? "Claude conversation" : `From ${connectorName(source.connector)}`}</span>
+          {excerpt && <q>{excerpt}</q>}
+        </p>
+      )}
       </div>
       <form onSubmit={(event) => {
         event.preventDefault();

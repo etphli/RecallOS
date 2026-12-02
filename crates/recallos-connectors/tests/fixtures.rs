@@ -30,10 +30,22 @@ fn json_response(data: Value) -> Response {
 async fn serve(
     handler: impl Fn(String, String) -> Response + Send + Sync + Clone + 'static,
 ) -> String {
+    serve_with_auth(Some("Bearer sample-token"), handler).await
+}
+
+async fn serve_with_auth(
+    authorization: Option<&'static str>,
+    handler: impl Fn(String, String) -> Response + Send + Sync + Clone + 'static,
+) -> String {
     let app = Router::new().fallback(move |req: Request| {
         let handler = handler.clone();
         async move {
-            assert_eq!(req.headers()["authorization"], "Bearer sample-token");
+            assert_eq!(
+                req.headers()
+                    .get("authorization")
+                    .map(|value| value.to_str().unwrap()),
+                authorization
+            );
             handler(
                 req.uri().path().to_owned(),
                 req.uri().query().unwrap_or_default().to_owned(),
@@ -201,8 +213,8 @@ async fn discovery_and_changes_map_google_folder_domains() {
 
 #[tokio::test]
 async fn github_gets_readmes_releases_issues_and_prs_via_supported_api() {
-    let base = serve(|path, _| json_response(match path.as_str() {
-        "/user/repos" => json!([{"id":1,"full_name":"sample/demo","description":"Fixture repo"}]),
+    let base = serve(|path, query| json_response(match path.as_str() {
+        "/user/repos" if query == "per_page=100&affiliation=owner%2Ccollaborator%2Corganization_member" => json!([{"id":1,"full_name":"sample/demo","description":"Fixture repo"}]),
         "/repos/sample/demo/readme" => json!({"content":"IyBEZW1v\n", "html_url":"https://example.invalid/readme"}),
         "/repos/sample/demo/releases" => json!([{"id":5,"tag_name":"v0.1","body":"Fixture release"}]),
         "/repos/sample/demo/issues" => json!([{"id":2,"title":"Fixture issue"},{"id":3,"title":"Fixture PR","pull_request":{}}]),
@@ -219,6 +231,81 @@ async fn github_gets_readmes_releases_issues_and_prs_via_supported_api() {
             .collect::<Vec<_>>(),
         ["project", "note", "release", "issue", "pull_request"]
     );
+}
+
+#[tokio::test]
+async fn github_fetches_only_selected_repositories_with_optional_authentication() {
+    for token in [None, Some("sample-token".to_owned())] {
+        let authorization = token.as_ref().map(|_| "Bearer sample-token");
+        let base = serve_with_auth(authorization, |path, query| match path.as_str() {
+            "/repos/sample/demo" => json_response(json!({
+                "id": 1, "full_name": "sample/Demo", "html_url": "https://example.invalid/Demo"
+            })),
+            "/repos/sample/Demo/readme" => json_response(json!({
+                "content": "IyBEZW1v\n", "html_url": "https://example.invalid/Demo/blob/main/README.md"
+            })),
+            "/repos/example/other" => json_response(json!({"id": 2, "full_name": "example/other"})),
+            "/repos/example/other/readme" => Response::builder()
+                .status(404)
+                .body(Body::empty())
+                .unwrap(),
+            "/repos/sample/Demo/releases" | "/repos/example/other/releases"
+                if query == "per_page=100" =>
+            {
+                json_response(json!([]))
+            }
+            "/repos/sample/Demo/issues" | "/repos/example/other/issues"
+                if query == "per_page=100&state=all" =>
+            {
+                json_response(json!([]))
+            }
+            _ => panic!("Unexpected GitHub request {path}?{query}"),
+        })
+        .await;
+        let repositories = ["sample/demo", "SAMPLE/DEMO", "example/other"].map(str::to_owned);
+        let source =
+            GitHub::for_repositories_with_base(&base, &repositories, token, scope()).unwrap();
+        let result = source.sync(None).await.unwrap();
+        assert_eq!(
+            result
+                .records
+                .iter()
+                .map(|record| record.external_id.as_str())
+                .collect::<Vec<_>>(),
+            ["repo:1", "repo:1:readme", "repo:2"]
+        );
+        let readme = &result.records[1];
+        assert_eq!(readme.raw_text, "# Demo");
+        assert_eq!(
+            readme.raw_uri.as_deref(),
+            Some("https://example.invalid/Demo/blob/main/README.md")
+        );
+        assert_eq!(readme.links[0].target.external_id, "repo:1");
+        assert_eq!(result.records, source.sync(None).await.unwrap().records);
+    }
+}
+
+#[test]
+fn github_rejects_empty_and_malformed_repository_selections() {
+    for repositories in [
+        vec![],
+        vec!["sample"],
+        vec!["/demo"],
+        vec!["sample/"],
+        vec!["sample/.."],
+        vec!["sample/demo/extra"],
+        vec!["https://github.com/sample/demo"],
+        vec!["sample/%2e"],
+    ] {
+        let repositories = repositories
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert!(matches!(
+            GitHub::for_repositories(&repositories, Some("sample-token".into()), scope()),
+            Err(Error::GitHubRepositories)
+        ));
+    }
 }
 
 #[tokio::test]

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
@@ -9,17 +11,64 @@ use crate::{
 pub struct GitHub {
     api: ApiClient,
     scope: Scope,
+    repositories: Option<Vec<(String, String)>>,
 }
+
+const API: &str = "https://api.github.com";
 
 impl GitHub {
     pub fn new(token: String, scope: Scope) -> Result<Self> {
-        Self::with_base("https://api.github.com", token, scope)
+        Self::with_base(API, token, scope)
     }
 
     pub fn with_base(base: &str, token: String, scope: Scope) -> Result<Self> {
         Ok(Self {
             api: ApiClient::new(base, token)?,
             scope,
+            repositories: None,
+        })
+    }
+
+    pub fn for_repositories(
+        repositories: &[String],
+        token: Option<String>,
+        scope: Scope,
+    ) -> Result<Self> {
+        Self::for_repositories_with_base(API, repositories, token, scope)
+    }
+
+    pub fn for_repositories_with_base(
+        base: &str,
+        repositories: &[String],
+        token: Option<String>,
+        scope: Scope,
+    ) -> Result<Self> {
+        if repositories.is_empty() {
+            return Err(Error::GitHubRepositories);
+        }
+        let mut selected = Vec::new();
+        let mut seen = HashSet::new();
+        for repository in repositories {
+            let (owner, name) = repository
+                .split_once('/')
+                .ok_or(Error::GitHubRepositories)?;
+            let valid = |part: &str, punctuation: &[u8]| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || punctuation.contains(&byte))
+            };
+            if !valid(owner, b"-_") || !valid(name, b"-_.") || matches!(name, "." | "..") {
+                return Err(Error::GitHubRepositories);
+            }
+            if seen.insert(repository.to_ascii_lowercase()) {
+                selected.push((owner.to_owned(), name.to_owned()));
+            }
+        }
+        Ok(Self {
+            api: ApiClient::with_optional_token(base, token)?,
+            scope,
+            repositories: Some(selected),
         })
     }
 
@@ -132,12 +181,20 @@ impl GitHub {
 #[async_trait]
 impl ConnectorSync for GitHub {
     async fn sync(&self, _: Option<&str>) -> Result<SyncResult> {
+        let mut result = SyncResult::default();
+        if let Some(repositories) = &self.repositories {
+            for (owner, name) in repositories {
+                let repo = self.api.get_json(&["repos", owner, name]).await?;
+                self.repository(&mut result, &repo).await?;
+            }
+            return Ok(result);
+        }
+
         let mut url = self.api.endpoint(&["user", "repos"])?;
         url.query_pairs_mut().extend_pairs([
             ("per_page", "100"),
             ("affiliation", "owner,collaborator,organization_member"),
         ]);
-        let mut result = SyncResult::default();
         for repo in self.api.array_pages(url).await? {
             self.repository(&mut result, &repo).await?;
         }
