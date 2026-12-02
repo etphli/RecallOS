@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useStore, type View } from "./state/store";
 import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
@@ -6,6 +6,7 @@ import { Explorer } from "./components/Explorer";
 import { HubPanel } from "./components/HubPanel";
 import { CommandPalette } from "./components/CommandPalette";
 import { Toasts } from "./components/Toasts";
+import { NarrowBar, type Sheet } from "./components/NarrowBar";
 import { StartupClarification } from "./components/StartupClarification";
 import { WebView, useWebStats } from "./views/web/WebView";
 import { Inspector } from "./views/web/Inspector";
@@ -30,7 +31,9 @@ export function App() {
   const workspaceVersion = useStore((s) => s.workspaceVersion);
   const connectors = useStore((s) => s.connectors);
   const refreshConnectors = useStore((s) => s.refreshConnectors);
+  const selectedId = useStore((s) => s.selectedId);
   const stats = useWebStats();
+  const [sheet, setSheet] = useState<Sheet>(null);
   const { needs, syncing } = useMemo(() => {
     const workers = connectors?.workers ?? [];
     const managed = new Set(workers.map((worker) => worker.connector));
@@ -91,6 +94,25 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // A narrow window shows the rail or dock as a sheet. Leaving the view closes it, and
+  // picking a node from the rail closes it too, opening the details on the Web view.
+  useEffect(() => setSheet(null), [view]);
+  const lastSelected = useRef(selectedId);
+  useEffect(() => {
+    if (lastSelected.current === selectedId) return;
+    lastSelected.current = selectedId;
+    setSheet((s) => (s === "rail" ? (view === "web" && selectedId ? "dock" : null) : s));
+  }, [selectedId, view]);
+  useEffect(() => {
+    if (!sheet) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !useStore.getState().paletteOpen) setSheet(null);
+    };
+    // Capture runs before the palette's own Escape handler closes it.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [sheet]);
+
   const dock = view === "web" ? <Inspector /> : view === "tree" ? <TreeDock /> : view === "chat" ? <ChatSide /> : view === "access" ? <AccessDock /> : null;
 
   return (
@@ -104,7 +126,8 @@ export function App() {
           <button className="btn small" onClick={() => reloadGraph(true)}>Retry</button>
         </div>
       )}
-      <div className="workspace" data-view={view} data-rail={WITH_EXPLORER.has(view) || undefined} data-dock={!!dock || undefined}>
+      {booted && !loading && !loadError && <NarrowBar view={view} rail={WITH_EXPLORER.has(view)} dock={!!dock} sheet={sheet} setSheet={setSheet} />}
+      <div className="workspace" data-view={view} data-rail={WITH_EXPLORER.has(view) || undefined} data-dock={!!dock || undefined} data-sheet={sheet ?? undefined}>
         {!booted || loading ? (
           <div className="loading">Opening your graph</div>
         ) : loadError ? (

@@ -39,7 +39,7 @@ export function TopBar({ attention }: { attention: { connectors: number } }) {
         ))}
       </nav>
       <div className="spacer" />
-      <button className="search-trigger" onClick={() => setPalette(true)}>
+      <button className="search-trigger" onClick={() => setPalette(true)} aria-label="Search" title={`Search  ${mac ? "⌘K" : "Ctrl K"}`}>
         <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="m10.5 10.5 3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
         <span>Search</span>
         <kbd>{mac ? "⌘K" : "Ctrl K"}</kbd>

@@ -102,6 +102,82 @@ try {
   const counts = await app.$eval(".web-stats", (el) => el.textContent);
   check("demo opens the sample workspace under /RecallOS/demo/", /\d+ nodes/.test(counts) && !!(await app.$(".status-demo")), counts);
   await app.screenshot({ path: path.join(shots, "demo.png") });
+  const desktopBar = await app.evaluate(() => ({
+    bar: document.querySelector(".narrow-bar") ? getComputedStyle(document.querySelector(".narrow-bar")).display : "none",
+    rail: !!document.querySelector(".workspace > .rail")?.offsetWidth,
+    dock: !!document.querySelector(".workspace > .dock")?.offsetWidth,
+  }));
+  check("desktop demo keeps the rail and inspector without the narrow bar", desktopBar.bar === "none" && desktopBar.rail && desktopBar.dock, JSON.stringify(desktopBar));
+
+  // Phone width: every view, Search and the hub menu must be reachable, and the hidden
+  // rail and dock must open as sheets so node navigation and details stay usable.
+  // Touch input without isMobile: mobile emulation widens the layout viewport to fit
+  // overflowing content, which would hide exactly the overflow this checks for.
+  await app.setViewport({ width: 390, height: 844, hasTouch: true });
+  await sleep(600);
+  const inView = (sel) => app.$eval(sel, (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
+  }).catch(() => false);
+  const tap = (sel) => app.tap(sel).then(() => true, () => false);
+  const header = await app.evaluate(() => ({ header: document.querySelector(".titlebar").scrollWidth, page: document.documentElement.scrollWidth, vw: innerWidth }));
+  check("demo has no horizontal overflow at 390px", header.vw === 390 && header.header <= 390 && header.page <= 390, JSON.stringify(header));
+  check("Search and hub menu are on screen at 390px", (await inView(".search-trigger")) && (await inView(".conn")));
+
+  const tabs = await app.$$eval(".tabs button", (bs) => bs.map((b) => b.textContent.replace(/\d+$/, "").trim()));
+  for (const [i, label] of tabs.entries()) {
+    const sel = `.tabs button:nth-child(${i + 1})`;
+    const visible = await inView(sel);
+    const tapped = await tap(sel);
+    await sleep(500);
+    const shown = tapped && await app.evaluate((n) => document.querySelector(`.tabs button:nth-child(${n})`).getAttribute("aria-current") === "page" && document.querySelector(".main .pane:not([hidden])")?.offsetWidth > 0, i + 1);
+    check(`mobile tab "${label}" is on screen and opens its view`, visible && shown);
+    await app.screenshot({ path: path.join(shots, `demo-mobile-${label.toLowerCase().replace(/\W+/g, "-")}.png`) });
+  }
+
+  await tap(".tabs button:nth-child(1)");
+  await sleep(400);
+  await tap(".search-trigger");
+  await app.waitForSelector(".palette input", { timeout: 3000 }).catch(() => null);
+  const paletteOk = await inView(".palette");
+  await app.keyboard.type("prac");
+  await sleep(300);
+  const hits = await app.$$eval(".palette li", (li) => li.length).catch(() => 0);
+  await app.keyboard.press("Escape");
+  await sleep(200);
+  check("mobile Search opens, finds nodes and closes", paletteOk && hits > 0 && !(await app.$(".palette")), `${hits} results`);
+
+  await tap(".conn");
+  await sleep(300);
+  const hubOk = await inView(".popover");
+  await app.screenshot({ path: path.join(shots, "demo-mobile-hub.png") });
+  await app.keyboard.press("Escape");
+  await sleep(200);
+  check("mobile hub menu opens on screen and closes", hubOk && !(await app.$(".popover")));
+
+  await tap(".narrow-rail");
+  await sleep(300);
+  const railOk = await inView(".workspace > .rail");
+  await app.screenshot({ path: path.join(shots, "demo-mobile-browse.png") });
+  const target = !railOk ? null : await app.$$eval(".workspace > .rail .leaf-row", (rows) => {
+    const i = rows.findIndex((r) => r.getAttribute("aria-selected") !== "true");
+    return i < 0 ? null : { i, title: rows[i].textContent.trim() };
+  });
+  if (target) await (await app.$$(".workspace > .rail .leaf-row"))[target.i].tap();
+  await sleep(500);
+  const picked = await app.evaluate(() => ({
+    railHidden: !document.querySelector(".workspace > .rail")?.offsetWidth,
+    details: document.querySelector(".workspace > .dock.inspector")?.getAttribute("aria-label") ?? "",
+  }));
+  check("mobile Browse sheet picks a node and shows its details", railOk && !!target && picked.railHidden && picked.details.includes(target.title.slice(0, 12)), `rail ${railOk}, closed ${picked.railHidden}: ${target?.title} -> ${picked.details}`);
+  check("mobile details sheet fits the screen", await inView(".workspace > .dock"));
+  await app.screenshot({ path: path.join(shots, "demo-mobile-details.png") });
+  await tap(".narrow-dock");
+  await sleep(300);
+  check("mobile details sheet closes back to the web", !(await app.$eval(".workspace > .dock", (d) => d.offsetWidth).catch(() => 0)));
+
+  await app.setViewport({ width: 1440, height: 900 });
+  await sleep(400);
 
   check("no 404s under /RecallOS/", misses.filter((m) => !m.endsWith("favicon.ico")).length === 0, misses.join(", "));
   check("no page errors", errors.length + appErrors.length === 0, [...errors, ...appErrors].slice(0, 3).join(" | "));

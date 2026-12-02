@@ -103,12 +103,13 @@ kbd, .kbd { font-family: var(--mono); font-size: 10.5px; padding: 0 4px; border-
 .seg button[aria-pressed="true"] { background: var(--bg-3); color: var(--ink); }
 
 /* ── Shell ────────────────────────────────────────────────────────────── */
-.app { display: grid; grid-template-rows: var(--title-h) auto minmax(0, 1fr) auto var(--status-h); height: 100%; }
+.app { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--title-h) auto auto minmax(0, 1fr) auto var(--status-h); height: 100%; }
 .app > .titlebar { grid-row: 1; }
 .app > .notice { grid-row: 2; }
-.app > .workspace { grid-row: 3; }
-.app > .startup-clarification { grid-row: 4; }
-.app > .statusbar { grid-row: 5; }
+.app > .narrow-bar { grid-row: 3; }
+.app > .workspace { grid-row: 4; }
+.app > .startup-clarification { grid-row: 5; }
+.app > .statusbar { grid-row: 6; }
 .titlebar {
   display: flex; align-items: center; gap: 4px; padding: 0 10px 0 14px;
   border-bottom: 1px solid var(--line); background: var(--bg);
@@ -491,18 +492,60 @@ h3 .count { color: var(--faint); font-weight: 400; font-variant-numeric: tabular
   :root { --dock-w: 300px; --rail-w: 230px; }
   .search-trigger { width: 150px; }
 }
+/* The narrow bar opens the hidden rail or dock as a sheet; it only appears once a panel is hidden. */
+.narrow-bar { display: none; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.narrow-bar button {
+  display: inline-flex; align-items: center; gap: 7px; min-width: 0; height: 32px; padding: 0 10px;
+  border: 1px solid transparent; border-radius: var(--r); background: none; color: var(--ink-2); font-size: 12.5px; font-weight: 500;
+}
+.narrow-bar button:hover { background: var(--bg-1); color: var(--ink); }
+.narrow-bar button[aria-pressed="true"] { background: var(--bg-2); border-color: var(--line-2); color: var(--ink); }
+.narrow-bar .narrow-dock { margin-left: auto; max-width: 70%; }
+.narrow-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.narrow-bar svg { flex: none; color: var(--mute); }
+
 @media (max-width: 960px) {
+  .workspace[data-sheet="rail"] > .rail, .workspace[data-sheet="dock"] > .dock { position: absolute; top: 0; bottom: 0; z-index: 35; box-shadow: 0 0 48px -8px #000; }
+  .workspace[data-sheet="dock"] > .dock { right: 0; }
+  .workspace[data-sheet="rail"] > .rail { left: 0; }
   .workspace[data-rail][data-dock] { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
   .workspace[data-rail][data-dock] > .dock { display: none; }
   .workspace[data-rail][data-dock] > .toasts { right: 0; }
+  .workspace[data-rail][data-dock][data-sheet="dock"] > .dock { display: flex; width: var(--dock-w); }
+  .narrow-bar[data-rail][data-dock] { display: flex; }
+  .narrow-bar .narrow-rail { display: none; }
   .search-trigger span, .brand span { display: none; }
 }
 @media (max-width: 680px) {
+  .app { grid-template-rows: auto auto auto minmax(0, 1fr) auto var(--status-h); }
+  /* Brand, Search and the hub menu share the first row; the five views get a full-width second row. */
+  .titlebar { flex-wrap: wrap; gap: 0 4px; padding: 6px 8px 0 12px; }
+  .brand { margin-right: 0; height: 34px; }
+  .tabs {
+    order: 1; flex: 1 0 100%; height: 38px; margin: 0 -8px 0 -12px; padding: 0 8px;
+    overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tabs button { flex: none; height: 30px; padding: 0 9px; white-space: nowrap; }
+  .search-trigger { width: 34px; height: 34px; margin-right: 2px; padding: 0; justify-content: center; color: var(--mute); }
+  .search-trigger kbd { display: none; }
+  .conn { height: 34px; max-width: 52vw; white-space: nowrap; overflow: hidden; }
+  .popover { left: 8px; right: 8px; width: auto; }
   .workspace[data-rail], .workspace[data-dock], .workspace[data-rail][data-dock] { grid-template-columns: minmax(0, 1fr); }
   .workspace > .rail, .workspace > .dock { display: none; }
+  .workspace[data-sheet="rail"] > .rail, .workspace[data-sheet="dock"] > .dock { display: flex; left: 0; right: 0; width: auto !important; border: 0; box-shadow: none; }
   .workspace > .toasts { left: 0 !important; right: 0 !important; }
-  .tabs button { padding: 0 6px; }
-  .conn-row { grid-template-columns: 28px 1fr; }
+  .narrow-bar[data-rail], .narrow-bar[data-dock] { display: flex; }
+  .narrow-bar .narrow-rail { display: inline-flex; }
+  /* Connector rows stack: status, domain and actions sit under the name, not in the glyph column. */
+  .conn-row { grid-template-columns: 28px minmax(0, 1fr); align-items: start; row-gap: 8px; }
+  .conn-row > :nth-child(n + 3) { grid-column: 2; }
+  .conn-row .conn-actions { justify-content: flex-start; flex-wrap: wrap; }
+  .conn-detail { padding-left: 14px; }
+  /* The client matrix keeps its columns and scrolls sideways inside its own frame. */
+  .matrix { display: block; overflow-x: auto; }
+  .matrix th, .matrix td { padding: 8px 10px; }
+  .matrix tbody td:first-child { min-width: 132px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
