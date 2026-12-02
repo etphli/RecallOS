@@ -69,6 +69,8 @@ try {
   assert.match(await page.$eval(prompt, el => el.innerText), /Field survey notes/);
   await mkdir("smoke-output", { recursive: true });
   await page.screenshot({ path: "smoke-output/live-clarification.png" });
+  await page.click('button[aria-label="Open Field survey notes in Tree"]');
+  await page.waitForFunction(() => document.querySelector(".doc h1")?.textContent === "Field survey notes");
   await page.select(prompt + " select", "school");
   await page.click(prompt + ' button[type=submit]');
   await page.waitForSelector(prompt, { hidden: true });

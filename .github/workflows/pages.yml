@@ -16,7 +16,14 @@ jobs:
           node-version: 24
       - run: npm ci && npm run build -- --base ./
         working-directory: apps/desktop
-      - run: mkdir -p public/demo && cp -R site/. public/ && cp -R apps/desktop/dist/. public/demo/
+      - name: Assemble the public site and interactive demo
+        run: |
+          test -s site/index.html
+          test -s site/assets/trailer-chat.mp4
+          test -s site/assets/trailer-explore.mp4
+          mkdir -p public/demo
+          rsync -a --exclude='.*' --exclude=node_modules --exclude=demo --exclude=scripts --exclude='package*.json' site/ public/
+          cp -R apps/desktop/dist/. public/demo/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public

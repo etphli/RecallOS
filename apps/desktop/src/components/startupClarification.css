@@ -20,13 +20,7 @@
   font-weight: 600;
 }
 
-.startup-clarification-title {
-  margin: 4px 0 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #bcbcbc;
-}
+
 
 .startup-clarification-choice,
 .startup-clarification-defer {
@@ -77,4 +71,22 @@
 .startup-clarification-error {
   margin: 5px 0 0;
   color: #f2bcaa;
+}
+
+.startup-clarification button.startup-clarification-title {
+  display: block;
+  max-width: 100%;
+  min-height: 24px;
+  margin: 2px 0 8px;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: #ccc;
+  text-decoration: underline;
+  text-decoration-color: #666;
+  text-underline-offset: 3px;
 }

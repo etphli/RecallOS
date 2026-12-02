@@ -98,20 +98,21 @@ class WorkspaceTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(json.dumps(body).encode())
 
-            def do_GET(self):
-                self.reply({"allowed_domains": ["school"], "write_policy": "auto_with_undo"})
-
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if body["action"] == "poll":
+                    return self.reply({"domain_id": "school", "run_id": "fixture-run"})
+                if body.get("run_id") != "fixture-run":
+                    return self.send_error(409)
+                if body["action"] == "finish":
+                    return self.reply({"acknowledged": True})
+                if body["action"] != "ingest":
+                    return self.send_error(400)
                 records.extend(body["records"])
                 self.reply({"results": [
                     {"source_id": record["external_id"], "node_id": "fixture", "status": "created"}
                     for record in body["records"]
                 ]})
-
-            def do_PUT(self):
-                self.rfile.read(int(self.headers["Content-Length"]))
-                self.reply({})
 
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hub) as hub:
             thread = Thread(target=hub.serve_forever)

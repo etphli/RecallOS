@@ -134,7 +134,13 @@ function QuestionCard({ question, domains, busy, error, onAnswer }: {
   return (
     <aside className="startup-clarification" aria-labelledby="startup-clarification-heading">
       <h2 id="startup-clarification-heading">Where should this import go?</h2>
-      <p className="startup-clarification-title" title={question.title}>{question.title}</p>
+      <button
+        type="button"
+        className="startup-clarification-title"
+        aria-label={`Open ${question.title} in Tree`}
+        title="View the import and its sources"
+        onClick={() => useStore.getState().select(question.node_id, { view: "tree" })}
+      >{question.title}</button>
       <form onSubmit={(event) => {
         event.preventDefault();
         void onAnswer({ kind: "resolve", domain: selection });
