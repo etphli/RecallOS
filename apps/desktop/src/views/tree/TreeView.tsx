@@ -57,6 +57,7 @@ function Document({ id }: { id: string }) {
   const node = useStore((s) => s.nodes.get(id))!;
   const domains = useStore((s) => s.domains);
   const manualEdit = useStore((s) => s.manualEdit);
+  const saveProperty = useStore((s) => s.saveProperty);
   const setView = useStore((s) => s.setView);
   const setDraftContext = useStore((s) => s.setDraftContext);
   const [editing, setEditing] = useState<Field | null>(null);
@@ -92,7 +93,7 @@ function Document({ id }: { id: string }) {
       }
       setEditing(null);
       if (propertyText(value) !== propertyText(current)) {
-        await manualEdit([{ op: "update_node", id, properties: { [field.key]: value } }], `${humanKey(field.key)} saved`);
+        await saveProperty(id, field.key, value, `${humanKey(field.key)} saved`);
       }
       return;
     }
@@ -146,7 +147,7 @@ function Document({ id }: { id: string }) {
             e.preventDefault();
             const key = newKey.trim().toLowerCase().replace(/\s+/g, "_");
             if (!key) return;
-            if (await manualEdit([{ op: "update_node", id, properties: { [key]: newVal } }], `${humanKey(key)} added`)) {
+            if (await saveProperty(id, key, newVal, `${humanKey(key)} added`)) {
               setNewKey("");
               setNewVal("");
             }

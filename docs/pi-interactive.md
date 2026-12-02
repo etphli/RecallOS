@@ -42,9 +42,11 @@ In Outlook for the web, open a message and choose **More actions → Download** 
 
 In OneNote for the web, select the page and use **File → Print** if available. In Chromium’s print preview, choose **Save to PDF** and save to the workspace’s Downloads folder. The connector reads PDF, PNG, JPEG, DOCX, Markdown, plain text and HTML exports. [OneNote export instructions](https://support.microsoft.com/en-us/onenote/onenote-for-web-help-and-learning/export-notes-as-a-pdf-in-onenote-for-the-web)
 
-A PDF with a text layer uses that layer and skips OCR. For a PDF with no extracted text or a selected PNG or JPEG, the worker recognizes English text on the Pi and sends the extracted text to the configured hub. The scan and intermediate images stay on the Pi.
+A text-only PDF uses its selectable text. When a PDF has both selectable text and images, the worker keeps the selectable text and runs OCR on pages with images, including screenshots next to selectable text on the same page. If OCR tools are unavailable or OCR exceeds its limits, the worker can still import the selectable text.
 
-OCR accepts up to eight pages per scanned PDF, rendered with a 2400-pixel longest side. PNG and JPEG inputs can have up to 16 megapixels and 8192 pixels on each side. OCR has a one-minute limit per file and accepts up to 128 KiB of recognized text. The terminal prints installation guidance when an OCR tool is missing. If a scan exceeds a limit, split or resize it. If OCR finds no text, try a clearer scan or a searchable export.
+For a PDF with no selectable text or a selected PNG or JPEG, the worker requires OCR to import it. The worker recognizes English text on the Pi and sends the extracted text to the configured hub. The scan and intermediate images stay on the Pi.
+
+For mixed PDFs, OCR checks the first eight pages and the worker extracts selectable text from the whole document. PDFs that require OCR must have at most eight pages. The worker renders PDF pages with a 2400-pixel longest side. PNG and JPEG inputs can have up to 16 megapixels and 8192 pixels on each side. OCR has a one-minute limit per file. The worker saves up to 128 KiB of text per import. When an import requires OCR and a tool is missing, the terminal prints installation guidance. If a scan exceeds a limit, split or resize it. If OCR finds no text, try a clearer scan or a searchable export.
 
 Use the workspace Downloads directory printed by SSH. Its full path ends in `pi-interactive/unlocked/browser/Downloads`. Wait for the download to finish. Keep the original SSH window open and open a second SSH shell as the same Pi user.
 
@@ -93,6 +95,6 @@ RECALLOS_TEST_WORKER="$PWD/target/debug/recallos-pi-browser-bridge" \
 cargo test -p recallos-connectors -p recallos-pi-browser-bridge
 ```
 
-With the optional OCR tools installed, the tests render synthetic printouts and check their imported text in a disposable hub.
+With the optional OCR tools installed, the tests check that a disposable hub can find text from scanned printouts, PDFs with both selectable text and images, and PNG and JPEG files. They also check that selectable text imports when OCR tools are missing.
 
 On a disposable Debian/Pi account, run the installer twice. Open the viewer through the SSH tunnel and connect with the temporary code. Confirm `ss -ltn` shows ports `15901` and `16081` on `127.0.0.1`. Leave a synthetic Markdown file in the workspace Downloads directory and import it into a test hub. Confirm its text appears in the selected domain. Press Ctrl+C, confirm the two listeners are gone and `findmnt --mountpoint "$HOME/.local/share/recallos/pi-interactive/unlocked"` returns no mount. Reopen and check that the fixture file is still there and that a fresh viewer code is required.

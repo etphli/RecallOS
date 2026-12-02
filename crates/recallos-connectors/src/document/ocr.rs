@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeSet, HashSet},
     io::{Cursor, ErrorKind, Write},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
@@ -10,6 +11,7 @@ use image::{ImageFormat, ImageReader};
 use crate::{Error, MAX_TEXT_BYTES, Result, document::read_bounded};
 
 const MAX_PAGES: u32 = 8;
+const MAX_PDF_INFO_BYTES: usize = 64 * 1024;
 const RENDER_EDGE: usize = 2400;
 const MAX_RENDER_BYTES: usize = RENDER_EDGE * RENDER_EDGE + 1024;
 const MAX_IMAGE_EDGE: u32 = 8192;
@@ -18,18 +20,80 @@ const OCR_TIME: Duration = Duration::from_secs(60);
 const INSTALL_POPPLER: &str = "install poppler-utils on the Pi to read scanned PDFs";
 const INSTALL_TESSERACT: &str = "install tesseract-ocr and tesseract-ocr-eng on the Pi";
 
-pub(super) fn pdf(data: &[u8]) -> Result<String> {
+pub(super) fn pdf(data: &[u8], mut text_layer: String) -> Result<String> {
     let deadline = Instant::now() + OCR_TIME;
+    if text_layer.trim().is_empty() {
+        let pages = pdf_page_count(data, deadline)?;
+        return require_text(recognize_pdf(
+            data,
+            1..=pages,
+            "",
+            MAX_TEXT_BYTES,
+            deadline,
+        )?);
+    }
+
+    // PDF imports with selectable text can succeed without the optional OCR tools.
+    if let Some(limit) = MAX_TEXT_BYTES.checked_sub(text_layer.len() + 2)
+        && limit > 0
+        && let Ok(additional) = recognize_pdf_images(data, limit, deadline)
+        && !additional.is_empty()
+    {
+        text_layer.push_str("\n\n");
+        text_layer.push_str(&additional);
+    }
+    Ok(text_layer)
+}
+
+fn recognize_pdf_images(data: &[u8], limit: usize, deadline: Instant) -> Result<String> {
+    let last_page = MAX_PAGES.to_string();
+    let images = run(
+        Command::new("pdfimages"),
+        &["-list", "-l", &last_page, "-"],
+        data,
+        MAX_PDF_INFO_BYTES,
+        deadline,
+        INSTALL_POPPLER,
+    )?;
+    let pages: BTreeSet<u32> = std::str::from_utf8(&images)
+        .map_err(|_| Error::Format)?
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let page = fields.next()?.parse().ok()?;
+            fields.next()?; // Image number
+            ((1..=MAX_PAGES).contains(&page) && matches!(fields.next()?, "image" | "stencil"))
+                .then_some(page)
+        })
+        .collect();
+    if pages.is_empty() {
+        return Ok(String::new());
+    }
+    // Poppler delimits the text of each page with a form feed. Use it only
+    // to identify OCR lines that are already present on the same page.
+    let native = run(
+        Command::new("pdftotext"),
+        &["-enc", "UTF-8", "-l", &last_page, "-", "-"],
+        data,
+        MAX_TEXT_BYTES,
+        deadline,
+        INSTALL_POPPLER,
+    )?;
+    let native = std::str::from_utf8(&native).map_err(|_| Error::Format)?;
+    recognize_pdf(data, pages, native, limit, deadline)
+}
+
+fn pdf_page_count(data: &[u8], deadline: Instant) -> Result<u32> {
     let info = run(
         Command::new("pdfinfo"),
         &["-enc", "UTF-8", "-"],
         data,
-        64 * 1024,
+        MAX_PDF_INFO_BYTES,
         deadline,
         INSTALL_POPPLER,
     )?;
-    let info = std::str::from_utf8(&info).map_err(|_| Error::Format)?;
-    let pages: u32 = info
+    let pages = std::str::from_utf8(&info)
+        .map_err(|_| Error::Format)?
         .lines()
         .filter_map(|line| line.strip_prefix("Pages:"))
         .next_back()
@@ -39,10 +103,21 @@ pub(super) fn pdf(data: &[u8]) -> Result<String> {
     if pages > MAX_PAGES {
         return Err(Error::Ocr("split scans into PDFs of at most 8 pages"));
     }
+    Ok(pages)
+}
 
+fn recognize_pdf(
+    data: &[u8],
+    pages: impl IntoIterator<Item = u32>,
+    native: &str,
+    limit: usize,
+    deadline: Instant,
+) -> Result<String> {
+    let native_pages: Vec<_> = native.split('\x0c').take(MAX_PAGES as usize).collect();
     let mut text = String::new();
     let edge = RENDER_EDGE.to_string();
-    for page in 1..=pages {
+    for page in pages {
+        let native = native_pages.get((page - 1) as usize).copied().unwrap_or("");
         let page = page.to_string();
         let raster = run(
             Command::new("pdftoppm"),
@@ -62,18 +137,36 @@ pub(super) fn pdf(data: &[u8]) -> Result<String> {
             deadline,
             INSTALL_POPPLER,
         )?;
-        let page_text = recognize(&raster, deadline)?;
+        let recognized = recognize(&raster, deadline)?;
+        let page_text = if native.trim().is_empty() {
+            recognized
+        } else {
+            let native_lines: HashSet<_> = native.lines().map(normalize_line).collect();
+            recognized
+                .lines()
+                .filter(|line| !native_lines.contains(&normalize_line(line)))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let page_text = page_text.trim();
         if !page_text.is_empty() {
             if !text.is_empty() {
                 text.push_str("\n\n");
             }
-            text.push_str(&page_text);
-            if text.len() > MAX_TEXT_BYTES {
+            if text.len() + page_text.len() > limit {
                 return Err(Error::Limit);
             }
+            text.push_str(page_text);
         }
     }
-    require_text(text)
+    Ok(text)
+}
+
+fn normalize_line(line: &str) -> String {
+    line.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 pub(super) fn image(extension: &str, data: &[u8]) -> Result<String> {

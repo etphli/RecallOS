@@ -1,9 +1,7 @@
 name: Preview site
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['site/**', 'apps/desktop/**', 'assets/**', '.github/workflows/pages.yml']
+  workflow_call:
 permissions:
   contents: read
 jobs:

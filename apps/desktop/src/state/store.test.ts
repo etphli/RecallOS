@@ -68,6 +68,53 @@ describe("chat workflow end to end against the demo hub", () => {
   });
 });
 
+describe("property save notices", () => {
+  beforeEach(async () => {
+    await useStore.getState().useDemo();
+    services.demo!.latencyMs = 0;
+  });
+
+  it("keeps separate notices by node and preserves the undo order of overlapping saves", async () => {
+    const { saveProperty, undoPropertySave } = useStore.getState();
+    const notices = () => useStore.getState().toasts.filter((toast) => toast.kind === "property-save");
+    await Promise.all([
+      saveProperty("g-mc", "platform", "Linux", "Platform saved"),
+      saveProperty("g-mc", "platform", "macOS", "Platform saved"),
+      saveProperty("a-chem", "room", "Lab 2", "Room added"),
+    ]);
+    expect(notices().map((toast) => toast.nodeId).sort()).toEqual(["a-chem", "g-mc"]);
+    const minecraftNotice = () => notices().find((toast) => toast.nodeId === "g-mc")!;
+    const platform = () => useStore.getState().nodes.get("g-mc")?.properties.platform;
+    const newest = minecraftNotice().id;
+    expect(platform()).toBe("macOS");
+    await Promise.all([undoPropertySave(newest), undoPropertySave(newest)]);
+    expect(platform()).toBe("Linux");
+    await undoPropertySave(minecraftNotice().id);
+    expect(platform()).toBe("Windows PC");
+    expect(notices().map((toast) => toast.nodeId)).toEqual(["a-chem"]);
+  });
+
+  it("keeps earlier edits reachable after an undo fails", async () => {
+    const { saveProperty, undoPropertySave } = useStore.getState();
+    const notice = () => useStore.getState().toasts.find((toast) => toast.kind === "property-save")!;
+    await saveProperty("g-mc", "platform", "Linux", "Platform saved");
+    await saveProperty("g-mc", "platform", "macOS", "Platform saved");
+    const revert = vi.spyOn(services.hub, "revert").mockRejectedValueOnce(new Error("Hub unavailable"));
+    try {
+      const id = notice().id;
+      await undoPropertySave(id);
+      expect(notice()).toMatchObject({ id, undoing: false });
+      expect(useStore.getState().toasts).toContainEqual(expect.objectContaining({ tone: "error", text: "Hub unavailable" }));
+      await undoPropertySave(id);
+      expect(useStore.getState().nodes.get("g-mc")?.properties.platform).toBe("Linux");
+      await undoPropertySave(notice().id);
+      expect(useStore.getState().nodes.get("g-mc")?.properties.platform).toBe("Windows PC");
+    } finally {
+      revert.mockRestore();
+    }
+  });
+});
+
 describe("graph refresh", () => {
   beforeEach(async () => {
     await useStore.getState().useDemo();

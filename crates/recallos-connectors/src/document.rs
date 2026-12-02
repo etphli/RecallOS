@@ -16,8 +16,8 @@ pub(crate) fn extract_with_ocr(name: &Path, data: &[u8]) -> Result<String> {
         return ocr::image(&extension, data);
     }
     let text = extract(name, "", data)?;
-    if extension == "pdf" && text.trim().is_empty() {
-        return ocr::pdf(data);
+    if extension == "pdf" {
+        return ocr::pdf(data, text);
     }
     Ok(text)
 }

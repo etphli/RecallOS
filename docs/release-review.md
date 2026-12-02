@@ -96,3 +96,34 @@ The panel reviewed `434a4b0` and the first live Pages deployment. The deployed d
 | **Functionality** | 8.6 | 8.3 | 9 |
 | **Visual quality** | 8.7 | 8.8 | 9.3 |
 | **Overall** | 8.6 | 8.4 | 9.1 |
+
+## Round 4
+
+Reviewers tested `147b5ac` and visited the public preview. One reviewer reproduced missing text from a raster image beside a selectable PDF header. The panel found repeated property-save notices, missing signing information at download, and public preview binaries that predated OCR and the Breezer bridge. The mean overall score was 8.68/10.
+
+| Feature | GPT-6.1 Sol | GPT-6.2 Sol | Gemini 4 Hydrogen | Claude Opus 5.5 |
+| --- | ---: | ---: | ---: | ---: |
+| First launch, pairing and sample workspace | 8.5 | 8.5 | 9.2 | 8 |
+| 3D Web, filtering and large graphs | 8.5 | 9 | 9.2 | 9 |
+| Tree, backlinks, sources and editing | 8.5 | 8.5 | 9.5 | 8 |
+| Search and keyboard navigation | 9 | 8.5 | 9.5 | 8.5 |
+| Chat streaming, reasoning summaries and cancellation | 8.5 | 8.5 | 9.5 | 8 |
+| Graph previews, conflicts and undo | 9 | 9 | 9.5 | 8.5 |
+| Selected-file edits and undo | 8.5 | 8.5 | 9 | 8 |
+| Startup questions | 8.5 | 8.5 | 9.2 | 8 |
+| Folder watching and background operation | 8.5 | 8.5 | 9 | 7.5 |
+| Offline cache, reconnect and revocation | 9 | 8.5 | 9.4 | 8 |
+| Organato and Canvas | 8 | 7.5 | 8.2 | 7.5 |
+| Microsoft sources and Pi session | 8 | 8 | 8 | 7.5 |
+| Google Drive, Gmail and Calendar | 7.5 | 7.5 | 8 | 7 |
+| GitHub, Claude and Breezer | 9 | 8.5 | 9.2 | 7.5 |
+| Sync controls and domain rules | 8.5 | 8.5 | 8.8 | 8 |
+| Client grants, audit, MCP and profile sharing | 9 | 8.5 | 9.3 | 8.5 |
+| Codex ingestion, profiles and hybrid search | 8.5 | 8 | 9 | 7.5 |
+| Accessibility and visual identity | 8.7 | 9 | 9.2 | 8.5 |
+| Installers, CI, Pi deployment and docs | 9 | 8 | 9.3 | 7.5 |
+| Website, demo and trailers | 9.2 | 9 | 9.2 | 8.5 |
+| **UX** | 8.6 | 8.6 | 9.1 | 8.2 |
+| **Functionality** | 8.7 | 8.4 | 9.2 | 8 |
+| **Visual quality** | 8.8 | 8.9 | 9.3 | 8.6 |
+| **Overall** | 8.7 | 8.6 | 9.2 | 8.2 |

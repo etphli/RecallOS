@@ -14,9 +14,10 @@ import { preview } from "vite";
 const directory = await mkdtemp(join(tmpdir(), "recallos-production-ui-"));
 const hub = resolve(process.env.RECALLOS_HUB_BIN ?? "../../target/debug/recallos-hub");
 const db = ["--database", join(directory, "fixture.sqlite")];
+const clientName = "Field Research Desktop";
 let browser, ui, daemon;
 try {
-  const { token } = JSON.parse(execFileSync(hub, [...db, "client", "create", "--name", "fixture", "--admin"]));
+  const { token } = JSON.parse(execFileSync(hub, [...db, "client", "create", "--name", clientName, "--admin"]));
   const socket = createServer().listen(0, "127.0.0.1");
   await once(socket, "listening");
   const { port } = socket.address();
@@ -90,6 +91,7 @@ try {
     window.__TAURI_INTERNALS__ = { invoke: (name, args) => window.fixtureIPC(name, args) };
   });
   await page.goto("http://127.0.0.1:" + ui.httpServer.address().port, { waitUntil: "networkidle0" });
+  assert.match(await page.$eval(".statusbar", el => el.innerText), new RegExp(`Signed in as ${clientName}`));
   const prompt = ".startup-clarification";
   await page.waitForSelector(prompt);
   assert.match(await page.$eval(prompt, el => el.innerText), /Field survey notes/);
@@ -155,17 +157,28 @@ try {
     assert.equal(await field.evaluate(el => el.value), next, `${label} draft`);
     await page.keyboard.press(key);
   }
-  await edit("Samples", '[2,"three"]');
-  await page.waitForFunction(() => document.querySelector(".doc .props").textContent.includes('[2,"three"]'));
-  await edit("Approved", "false");
-  await page.waitForFunction(() => document.querySelector(".doc .props").textContent.includes("Approvedfalse"));
-  await edit("Count", "8.5");
-  await page.waitForFunction(() => document.querySelector(".doc .props").textContent.includes("Count8.5"));
-  await edit("Settings", '{"nested":[true]}');
-  await page.waitForFunction(() => document.querySelector(".doc .props").textContent.includes('{"nested":[true]}'));
-  await edit("Code", "false");
-  await page.waitForFunction(() => document.querySelector(".doc .props").textContent.includes("Codefalse"));
-  assert.deepEqual((await read()).properties, { samples: [2, "three"], approved: false, count: 8.5, settings: { nested: [true] }, code: "false" });
+  const edits = [
+    ["Samples", '[2,"three"]', [2, "three"]],
+    ["Approved", "false", false],
+    ["Count", "8.5", 8.5],
+    ["Settings", '{"nested":[true]}', { nested: [true] }],
+    ["Code", "false", "false"],
+  ];
+  const properties = { ...typedProperties };
+  const waitForProperty = (label, value) => page.waitForFunction((label, value) => {
+    const field = Array.from(document.querySelectorAll(".doc dt")).find(el => el.textContent === label);
+    const editable = field?.nextElementSibling?.querySelector(".editable");
+    return editable?.textContent === (typeof value === "object" ? JSON.stringify(value) : String(value));
+  }, {}, label, value);
+  for (const [label, draft, value] of edits) {
+    await edit(label, draft);
+    await waitForProperty(label, value);
+    properties[label.toLowerCase()] = value;
+  }
+  assert.deepEqual((await read()).properties, properties);
+  const undo = ".toast button.toast-action";
+  assert.equal(await page.$$eval(undo, buttons => buttons.length), 1, "Five saves on one node should leave one visible Undo action");
+  await page.screenshot({ path: "smoke-output/live-property-saves.png" });
   for (const [label, input] of [["Count", "8oops"], ["Approved", "0"], ["Samples", "{}"], ["Settings", '{"nested":1e400}']]) {
     await edit(label, input, "Tab");
     await page.waitForSelector('.doc input[aria-invalid="true"]');
@@ -173,7 +186,22 @@ try {
     await page.focus('.doc input[aria-invalid="true"]');
     await page.keyboard.press("Escape");
   }
-  assert.deepEqual((await read()).properties, { samples: [2, "three"], approved: false, count: 8.5, settings: { nested: [true] }, code: "false" });
+  assert.deepEqual((await read()).properties, properties);
+  for (const [index, [label]] of edits.toReversed().entries()) {
+    assert.deepEqual(await page.$$eval(".toast:has(.toast-action) .toast-text", notices => notices.map(el => el.textContent)),
+      [`${label} saved. Locked against sync.`]);
+    if (index === 0) await page.click(undo);
+    else {
+      assert.ok(await page.$eval(undo, button => button === document.activeElement), "Focus should stay on Undo between saves");
+      await page.keyboard.press("Enter");
+    }
+    const key = label.toLowerCase();
+    properties[key] = typedProperties[key];
+    await waitForProperty(label, properties[key]);
+    assert.deepEqual((await read()).properties, properties, `Undo should restore only the previous ${label} edit`);
+  }
+  assert.equal(await page.$(undo), null, "Undo should disappear after the last edit is restored");
+  assert.equal((await read()).user_locked, false, "Undo should restore the original sync lock");
 
   const input = '.palette input[role="combobox"]';
   const empty = () => page.waitForFunction(() => document.querySelector(".palette [role=status]")?.textContent.includes("Nothing matches"));
@@ -216,7 +244,7 @@ try {
   await delay(200);
   assert.equal(searches.length, searchCount, "Empty scope must not fall back to a broad hub search");
   assert.deepEqual(errors, []);
-  console.log("Live UI passed: startup clarification, typed property persistence, and scoped source search.");
+  console.log("Live UI passed: startup clarification, typed property persistence and undo, and scoped source search.");
 } finally {
   await browser?.close();
   if (ui) await new Promise(resolve => ui.httpServer.close(resolve));

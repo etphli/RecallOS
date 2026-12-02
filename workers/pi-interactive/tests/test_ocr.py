@@ -28,45 +28,65 @@ def make_pdf(objects):
     return bytes(pdf)
 
 
-def printout(resources, content, images=(), pages=1):
+def printout(pages, image=None):
     def stream(attributes, data):
         return b"<< " + attributes + f" /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream"
 
-    first_page = 4 + len(images)
-    kids = " ".join(f"{first_page + i} 0 R" for i in range(pages))
-    page = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 200] "
-            b"/Resources " + resources + b" /Contents 3 0 R >>")
+    images = [] if image is None else [
+        stream(b"/Type /XObject /Subtype /Image /Width 600 /Height 200 "
+               b"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", image),
+    ]
+    first_content = 3 + len(images)
+    first_page = first_content + len(pages)
+    kids = " ".join(f"{first_page + i} 0 R" for i in range(len(pages)))
     return make_pdf([
         b"<< /Type /Catalog /Pages 2 0 R >>",
-        f"<< /Type /Pages /Kids [{kids}] /Count {pages} >>".encode(),
-        stream(b"", content),
-        *(stream(b"/Type /XObject /Subtype /Image /Width 600 /Height 200 "
-                 b"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", image) for image in images),
-        *([page] * pages),
+        f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>".encode(),
+        *images,
+        *(stream(b"", content) for _, content in pages),
+        *(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 200] "
+          b"/Resources " + resources + f" /Contents {first_content + i} 0 R >>".encode()
+          for i, (resources, _) in enumerate(pages)),
     ])
+
+
+POPPLER_TOOLS = ("pdfinfo", "pdfimages", "pdftoppm", "pdftotext")
 
 
 @unittest.skipUnless(os.environ.get("RECALLOS_TEST_WORKER") and os.environ.get("RECALLOS_TEST_HUB"),
                      "set RECALLOS_TEST_WORKER and RECALLOS_TEST_HUB to the built binaries")
-@unittest.skipUnless(all(shutil.which(tool) for tool in ("pdfinfo", "pdftoppm", "pdftotext", "tesseract")),
+@unittest.skipUnless(all(shutil.which(tool) for tool in (*POPPLER_TOOLS, "tesseract")),
                      "install Poppler and Tesseract with English data")
 class OcrTests(unittest.TestCase):
     def test_selected_scans_are_searchable_in_real_hub(self):
         text = b"ZIRCON WORKSHEET"
-        searchable = printout(
-            b"<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
-            b"BT /F1 40 Tf 45 95 Td (" + text + b") Tj ET",
-        )
+        font = b"/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
+        text_resources = b"<< " + font + b" >>"
+        text_page = (text_resources, b"BT /F1 40 Tf 45 95 Td (" + text + b") Tj ET")
+        searchable = printout([text_page])
         rasters = {
             kind: subprocess.run(["pdftoppm", "-r", "72", "-singlefile", "-" + kind, "-"],
                                  input=searchable, stdout=subprocess.PIPE, check=True, timeout=15).stdout
             for kind in ("jpeg", "png")
         }
-        scan_resources = b"<< /XObject << /Printout 4 0 R >> >>"
-        scan_content = b"q 600 0 0 200 0 0 cm /Printout Do Q"
-        scanned = printout(scan_resources, scan_content, (rasters["jpeg"],), pages=2)
+        image = b"/XObject << /Printout 3 0 R >>"
+        scan_page = (b"<< " + image + b" >>", b"q 600 0 0 200 0 0 cm /Printout Do Q")
+        scanned = printout([scan_page] * 2, rasters["jpeg"])
         self.assertFalse(subprocess.run(["pdftotext", "-", "-"], input=scanned, check=True,
                                         stdout=subprocess.PIPE, timeout=15).stdout.strip())
+        header = b"BOTANY CLASS NOTES"
+        header_content = b"BT /F1 28 Tf 45 155 Td (" + header + b") Tj ET"
+        mixed_page_resources = b"<< " + font + b" " + image + b" >>"
+        hybrid_page = (mixed_page_resources, b"q 540 0 0 120 30 0 cm /Printout Do Q " + header_content)
+        mixed_page = printout([hybrid_page], rasters["jpeg"])
+        mixed_pages = printout([(text_resources, header_content), scan_page], rasters["jpeg"])
+        appendix = b"APPENDIX ON PAGE NINE"
+        appendix_page = (hybrid_page[0], hybrid_page[1].replace(header, appendix))
+        long_mixed = printout([hybrid_page] + [(b"<< >>", b"")] * 7 + [appendix_page],
+                              rasters["jpeg"])
+        for pdf in (mixed_page, mixed_pages):
+            self.assertEqual(subprocess.run(["pdftotext", "-", "-"], input=pdf, check=True,
+                                            stdout=subprocess.PIPE, timeout=15).stdout.strip(), header)
 
         worker = os.environ["RECALLOS_TEST_WORKER"]
         with tempfile.TemporaryDirectory() as temp:
@@ -127,6 +147,8 @@ class OcrTests(unittest.TestCase):
                     empty_path.mkdir()
                     with patch.dict(os.environ, {"PATH": str(empty_path)}):
                         import_file("searchable.pdf", searchable)
+                        import_file("no-poppler.pdf", mixed_page)
+                        import_file("mixed-page.pdf", mixed_page)
                         with self.assertRaises(subprocess.CalledProcessError) as missing:
                             import_file("scan.pdf", scanned)
                         self.assertIn(b"install poppler-utils", missing.exception.stderr)
@@ -134,30 +156,57 @@ class OcrTests(unittest.TestCase):
                             import_file("scan.png", rasters["png"])
                         self.assertIn(b"install tesseract-ocr", missing.exception.stderr)
 
-                    long_scan = printout(scan_resources, scan_content, (rasters["jpeg"],), pages=9)
+                    poppler_path = root / "only-poppler"
+                    poppler_path.mkdir()
+                    for tool in POPPLER_TOOLS:
+                        (poppler_path / tool).symlink_to(Path(shutil.which(tool)).resolve())
+                    with patch.dict(os.environ, {"PATH": str(poppler_path)}):
+                        import_file("no-tesseract.pdf", mixed_page)
+                        with self.assertRaises(subprocess.CalledProcessError) as missing:
+                            import_file("scan.pdf", scanned)
+                        self.assertIn(b"install tesseract-ocr", missing.exception.stderr)
+
+                    long_scan = printout([scan_page] * 9, rasters["jpeg"])
                     with self.assertRaises(subprocess.CalledProcessError) as too_long:
                         import_file("too-long.pdf", long_scan)
                     self.assertIn(b"at most 8 pages", too_long.exception.stderr)
+                    import_file("long-mixed.pdf", long_mixed)
 
+                    import_file("text-only.pdf", searchable)
                     import_file("scan.pdf", scanned)
                     import_file("scan.png", rasters["png"])
                     import_file("scan.jpeg", rasters["jpeg"])
+                    import_file("mixed-page.pdf", mixed_page)
+                    import_file("mixed-pages.pdf", mixed_pages)
                     import_file("scan.pdf", scanned)
                     with patch.dict(os.environ, {"PATH": str(empty_path)}):
                         with self.assertRaises(subprocess.CalledProcessError):
                             import_file("scan.pdf", scanned)
 
                     results = call("/v1/search?q=zircon&domains=school")["results"]
-                    self.assertEqual(len(results), 4)
-                    self.assertEqual(len(call("/v1/graph?domains=school")["nodes"]), 4)
                     expected = {"export:" + filename: count for filename, count in (
-                        ("searchable.pdf", 1), ("scan.pdf", 2), ("scan.png", 1), ("scan.jpeg", 1),
+                        ("searchable.pdf", 1), ("text-only.pdf", 1),
+                        ("scan.pdf", 2), ("scan.png", 1), ("scan.jpeg", 1),
+                        ("mixed-page.pdf", 1), ("mixed-pages.pdf", 1), ("long-mixed.pdf", 1),
                     )}
                     for result in results:
                         self.assertEqual(result["node"]["domain_id"], "school")
                         source, = call("/v1/nodes/" + result["node"]["id"])["sources"]
                         self.assertEqual(source["connector"], "onenote")
                         self.assertEqual(source["raw_text"].count(text.decode()), expected.pop(source["external_id"]))
+                        if source["external_id"] == "export:long-mixed.pdf":
+                            self.assertIn(appendix.decode(), source["raw_text"])
+                    self.assertFalse(expected)
+                    self.assertEqual(len(call("/v1/graph?domains=school")["nodes"]), 10)
+                    results = call("/v1/search?q=botany&domains=school")["results"]
+                    expected = {"export:" + filename for filename in (
+                        "mixed-page.pdf", "mixed-pages.pdf", "no-poppler.pdf", "no-tesseract.pdf",
+                        "long-mixed.pdf",
+                    )}
+                    for result in results:
+                        source, = call("/v1/nodes/" + result["node"]["id"])["sources"]
+                        self.assertEqual(source["raw_text"].count(header.decode()), 1)
+                        expected.remove(source["external_id"])
                     self.assertFalse(expected)
                     self.assertEqual(list(session.clear.glob("import-*")), [])
                 finally:

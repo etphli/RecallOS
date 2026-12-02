@@ -55,7 +55,11 @@ export type AssistantTurn = {
 };
 export type Turn = UserTurn | AssistantTurn;
 
-export type Toast = { id: number; text: string; tone: "info" | "error" | "success"; action?: { label: string; run: () => void } };
+type ToastAction = { label: string; run: () => void };
+type ToastBase = { id: number; text: string; tone: "info" | "error" | "success" };
+type PropertySave = { batchId: string; label: string; previous?: PropertySave };
+type PropertySaveToast = ToastBase & { kind: "property-save"; nodeId: string; save: PropertySave; undoing: boolean };
+export type Toast = (ToastBase & { kind: "notice"; action?: ToastAction }) | PropertySaveToast;
 
 type Services = { hub: HubClient; streamer: ChatStreamer; demo: DemoHub | null };
 
@@ -113,9 +117,11 @@ type Actions = {
   useDemo(): Promise<void>;
   /** The sample workspace opens on a node with links and two sources, so the inspector has something real to show. */
   selectSampleDefault(): void;
-  toast(text: string, tone?: Toast["tone"], action?: Toast["action"]): void;
+  toast(text: string, tone?: Toast["tone"], action?: ToastAction): void;
   dismissToast(id: number): void;
+  undoPropertySave(id: number): Promise<void>;
   manualEdit(ops: Operation[], label: string): Promise<boolean>;
+  saveProperty(nodeId: string, key: string, value: unknown, label: string): Promise<boolean>;
   setPalette(open: boolean): void;
   setHubPanel(open: boolean): void;
   setDraftContext(ids: string[]): void;
@@ -195,6 +201,82 @@ export const useStore = create<State & Actions>((set, get) => {
   const turn = (id: string) => get().turns.find((t) => t.id === id && t.role === "assistant") as AssistantTurn | undefined;
   const patchGraph = (id: string, p: Partial<GraphCard>) => patchTurn(id, (t) => ({ graph: { ...t.graph!, ...p } }));
   const patchFile = (id: string, p: Partial<FileCard>) => patchTurn(id, (t) => ({ file: { ...t.file!, ...p } }));
+
+  const propertyWrites = new Map<string, Promise<unknown>>();
+  async function queuePropertyWrite<T>(nodeId: string, write: () => Promise<T>): Promise<T> {
+    const key = `${get().workspaceVersion}:${nodeId}`;
+    const task = (propertyWrites.get(key) ?? Promise.resolve()).then(write);
+    propertyWrites.set(key, task);
+    try {
+      return await task;
+    } finally {
+      if (propertyWrites.get(key) === task) propertyWrites.delete(key);
+    }
+  }
+
+  const addToast = (toast: Toast) => set((s) => {
+    const toasts = s.toasts.filter((t) => t.kind !== "property-save" || toast.kind !== "property-save" || t.nodeId !== toast.nodeId);
+    toasts.push(toast);
+    // Keep at most four. Plain notices make way first so an Undo stays reachable.
+    if (toasts.length > 4) {
+      const plain = toasts.findIndex((t) => t.kind === "notice" && !t.action);
+      toasts.splice(plain >= 0 ? plain : 0, 1);
+    }
+    return { toasts };
+  });
+
+  const showPropertySave = (nodeId: string, save: PropertySave) => addToast({
+    id: ++toastSeq,
+    kind: "property-save",
+    nodeId,
+    save,
+    undoing: false,
+    text: `${save.label}. Locked against sync.`,
+    tone: "success",
+  });
+
+  function manualEdit(ops: Operation[], label: string, propertyNodeId?: string) {
+    const hub = services.hub;
+    const workspace = get().workspaceVersion;
+    const current = () => get().workspaceVersion === workspace;
+    const apply = async () => {
+      if (!current()) return false;
+      try {
+        const batch = await hub.apply(ops);
+        if (!current()) return false;
+        if (batch.status === "proposed") {
+          get().toast("Sent to an administrator for review");
+          return true;
+        }
+        get().applyChanges(batch.changes);
+        if (propertyNodeId !== undefined) {
+          const notice = get().toasts.find((t) => t.kind === "property-save" && t.nodeId === propertyNodeId);
+          const previous = notice?.kind === "property-save" ? notice.save : undefined;
+          showPropertySave(propertyNodeId, { batchId: batch.batch_id, label, previous });
+          return true;
+        }
+        get().toast(`${label}. Locked against sync.`, "success", {
+          label: "Undo",
+          run: async () => {
+            if (!current()) return;
+            try {
+              const reverted = await hub.revert(batch.batch_id);
+              if (!current()) return;
+              get().applyChanges(reverted.changes);
+              get().toast("Undone");
+            } catch (e) {
+              if (current()) get().toast(errText(e), "error");
+            }
+          },
+        });
+        return true;
+      } catch (e) {
+        if (current()) get().toast(errText(e), "error");
+        return false;
+      }
+    };
+    return propertyNodeId === undefined ? apply() : queuePropertyWrite(propertyNodeId, apply);
+  }
 
   const clearWorkspace = (): Partial<State> => {
     const s = get();
@@ -504,53 +586,49 @@ export const useStore = create<State & Actions>((set, get) => {
     },
 
     toast(text, tone = "info", action) {
-      const id = ++toastSeq;
-      set((s) => {
-        // Keep at most four. Plain notices make way first so an Undo stays reachable.
-        const toasts = [...s.toasts, { id, text, tone, action }];
-        while (toasts.length > 4) {
-          const plain = toasts.findIndex((t) => !t.action);
-          toasts.splice(plain >= 0 ? plain : 0, 1);
-        }
-        return { toasts };
-      });
+      addToast({ id: ++toastSeq, kind: "notice", text, tone, action });
     },
 
     dismissToast(id) {
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
     },
 
-    async manualEdit(ops, label) {
+    async undoPropertySave(id) {
+      const notice = get().toasts.find((t) => t.id === id);
+      if (notice?.kind !== "property-save" || notice.undoing) return;
+      const { nodeId, save } = notice;
       const hub = services.hub;
       const workspace = get().workspaceVersion;
-      const current = () => get().workspaceVersion === workspace;
-      try {
-        const batch = await hub.apply(ops);
-        if (!current()) return false;
-        if (batch.status === "proposed") {
-          get().toast("Sent to an administrator for review");
-          return true;
+      const setUndoing = (undoing: boolean) => set((s) => ({
+        toasts: s.toasts.map((t) => t.id === id && t.kind === "property-save" ? { ...t, undoing } : t),
+      }));
+      setUndoing(true);
+      await queuePropertyWrite(nodeId, async () => {
+        if (!get().toasts.some((t) => t.id === id)) return;
+        try {
+          const reverted = await hub.revert(save.batchId);
+          if (get().workspaceVersion !== workspace) return;
+          get().applyChanges(reverted.changes);
+          if (!get().toasts.some((t) => t.id === id)) return;
+          if (save.previous) showPropertySave(nodeId, save.previous);
+          else {
+            get().dismissToast(id);
+            get().toast("Undone");
+          }
+        } catch (e) {
+          if (get().workspaceVersion !== workspace) return;
+          setUndoing(false);
+          get().toast(errText(e), "error");
         }
-        get().applyChanges(batch.changes);
-        get().toast(`${label}. Locked against sync.`, "success", {
-          label: "Undo",
-          run: async () => {
-            if (!current()) return;
-            try {
-              const r = await hub.revert(batch.batch_id);
-              if (!current()) return;
-              get().applyChanges(r.changes);
-              get().toast("Undone");
-            } catch (e) {
-              if (current()) get().toast(errText(e), "error");
-            }
-          },
-        });
-        return true;
-      } catch (e) {
-        if (current()) get().toast(errText(e), "error");
-        return false;
-      }
+      });
+    },
+
+    manualEdit(ops, label) {
+      return manualEdit(ops, label);
+    },
+
+    saveProperty(nodeId, key, value, label) {
+      return manualEdit([{ op: "update_node", id: nodeId, properties: { [key]: value } }], label, nodeId);
     },
 
     setPalette(paletteOpen) {

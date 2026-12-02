@@ -31,7 +31,19 @@ jobs:
           done
           cp artifacts/pi-aarch64-unknown-linux-gnu/*.tar.gz release/
           cp artifacts/pi-armv7-unknown-linux-gnueabihf/*.tar.gz release/
-          cp artifacts/mcp-*/RecallOS-MCP-*.zip release/
+          cp artifacts/mcp-macos-latest/RecallOS-MCP-macOS-arm64.zip release/
+          cp artifacts/mcp-windows-latest/RecallOS-MCP-Windows-x64.zip release/
           cd release
           sha256sum * > SHA256SUMS
           gh release create "$TAG" --verify-tag --repo "$GITHUB_REPOSITORY" --title "RecallOS $TAG" --generate-notes ./*
+          mkdir "$RUNNER_TEMP/recallos-download"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/recallos-download"
+          cmp SHA256SUMS "$RUNNER_TEMP/recallos-download/SHA256SUMS"
+          (cd "$RUNNER_TEMP/recallos-download" && sha256sum --strict --check SHA256SUMS)
+  preview-site:
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml

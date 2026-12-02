@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useStore, type Toast } from "../state/store";
 
 /** How long each toast stays. One with an action, such as Undo, stays longer. */
-const lifetime = (t: Toast) => (t.action ? 12000 : t.tone === "error" ? 6500 : 3800);
+const lifetime = (t: Toast) => (t.kind === "property-save" || t.action ? 12000 : t.tone === "error" ? 6500 : 3800);
 
 /**
  * Toasts sit at the bottom of the centre column, clear of the explorer, the inspector and the import question.
@@ -12,25 +12,30 @@ export function Toasts() {
   const toasts = useStore((s) => s.toasts);
   return (
     <div className="toasts" role="status" aria-live="polite">
-      {toasts.map((t) => <ToastItem key={t.id} toast={t} />)}
+      {toasts.map((t) => <ToastItem key={t.kind === "property-save" ? `property-${t.nodeId}` : t.id} toast={t} />)}
     </div>
   );
 }
 
 function ToastItem({ toast }: { toast: Toast }) {
   const dismiss = useStore((s) => s.dismissToast);
+  const undoPropertySave = useStore((s) => s.undoPropertySave);
   const [paused, setPaused] = useState(false);
-  const left = useRef(lifetime(toast));
+  const duration = lifetime(toast);
+  const left = useRef({ id: toast.id, ms: duration });
+  const undoing = toast.kind === "property-save" && toast.undoing;
+  const actionLabel = toast.kind === "property-save" ? "Undo" : toast.action?.label;
 
   useEffect(() => {
-    if (paused) return;
+    if (left.current.id !== toast.id) left.current = { id: toast.id, ms: duration };
+    if (paused || undoing) return;
     const started = Date.now();
-    const timer = setTimeout(() => dismiss(toast.id), left.current);
+    const timer = setTimeout(() => dismiss(toast.id), left.current.ms);
     return () => {
       clearTimeout(timer);
-      left.current = Math.max(1500, left.current - (Date.now() - started));
+      left.current.ms = Math.max(1500, left.current.ms - (Date.now() - started));
     };
-  }, [paused, dismiss, toast.id]);
+  }, [paused, undoing, dismiss, toast.id, duration]);
 
   return (
     <div
@@ -44,16 +49,21 @@ function ToastItem({ toast }: { toast: Toast }) {
       }}
     >
       <span className="toast-text">{toast.text}</span>
-      {toast.action && (
+      {actionLabel && (
         <>
           <button
             className="btn small toast-action"
+            aria-disabled={undoing || undefined}
             onClick={() => {
-              dismiss(toast.id);
-              toast.action!.run();
+              if (toast.kind === "property-save") {
+                if (!undoing) void undoPropertySave(toast.id);
+              } else if (toast.action) {
+                dismiss(toast.id);
+                toast.action.run();
+              }
             }}
           >
-            {toast.action.label}
+            {undoing ? "Undoing…" : actionLabel}
           </button>
           <button className="icon-btn toast-close" aria-label="Dismiss" title="Dismiss" onClick={() => dismiss(toast.id)}>
             <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
