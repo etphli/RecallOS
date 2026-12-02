@@ -16,8 +16,11 @@ jobs:
       - run: cargo test --locked --workspace
       - run: cargo build --locked --workspace
       - run: python3 tests/hub_smoke.py target/debug/recallos-hub
+      - name: Install local OCR engines for the scan fixture
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng
       - run: python3 -m unittest discover -s workers/pi-interactive/tests
         env:
+          RECALLOS_TEST_HUB: ${{ github.workspace }}/target/debug/recallos-hub
           RECALLOS_TEST_WORKER: ${{ github.workspace }}/target/debug/recallos-pi-browser-bridge
       - uses: actions/setup-node@v4
         with:
@@ -56,6 +59,12 @@ jobs:
       - name: Exercise desktop flows in Chromium
         if: runner.os == 'macOS'
         run: npm run smoke
+      - name: Verify preview links, trailers and browser demo
+        if: runner.os == 'macOS'
+        working-directory: site
+        env:
+          DEMO_DIR: ${{ github.workspace }}/apps/desktop/dist
+        run: npm ci --ignore-scripts && npm run verify
       - name: Save UI evidence
         if: always() && runner.os == 'macOS'
         uses: actions/upload-artifact@v4
@@ -106,6 +115,46 @@ jobs:
             if ($process -and !$process.HasExited) { Stop-Process -Id $process.Id }
             Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /norestart" -Wait
           }
+      - name: Install the Windows setup EXE
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe)[0].FullName
+          $dir = Join-Path $env:RUNNER_TEMP 'RecallOS-NSIS'
+          $setup = Start-Process $installer -ArgumentList "/S /D=$dir" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Setup exited $($setup.ExitCode)" }
+          $exe = Join-Path $dir 'recallos-desktop.exe'
+          $process = Start-Process $exe -PassThru
+          try {
+            Start-Sleep -Seconds 5
+            $process.Refresh()
+            if ($process.HasExited -or $process.MainWindowTitle -ne 'RecallOS') { throw 'The setup-installed window did not appear' }
+          } finally {
+            if (!$process.HasExited) { Stop-Process -Id $process.Id }
+            $uninstall = Join-Path $dir 'uninstall.exe'
+            Start-Process $uninstall -ArgumentList '/S' -Wait
+          }
+      - name: Package the native MCP adapter for desktop AI clients
+        shell: bash
+        working-directory: .
+        run: |
+          cargo build --locked --release -p recallos-mcp --target-dir apps/desktop/src-tauri/target
+          python - <<'PYTHON'
+          import os, platform, subprocess, zipfile
+          from pathlib import Path
+          windows = os.name == "nt"
+          binary = Path("apps/desktop/src-tauri/target/release") / ("recallos-mcp.exe" if windows else "recallos-mcp")
+          subprocess.run([str(binary.resolve()), "--help"], check=True)
+          platform_name = "Windows-x64" if windows else "macOS-arm64"
+          with zipfile.ZipFile(f"RecallOS-MCP-{platform_name}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+              archive.write(binary, binary.name)
+              archive.write("docs/ai.md", "SETUP.md")
+          PYTHON
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-${{ matrix.os }}
+          if-no-files-found: error
+          path: RecallOS-MCP-*.zip
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.os }}

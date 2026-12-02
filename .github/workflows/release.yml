@@ -23,13 +23,15 @@ jobs:
         run: |
           mkdir release
           shopt -s globstar nullglob
+          declare -A names=([dmg]=RecallOS-macOS-arm64.dmg [msi]=RecallOS-Windows-x64.msi [exe]=RecallOS-Windows-x64-setup.exe)
           for format in dmg msi exe; do
             files=(artifacts/desktop-*/**/*."$format")
-            test "${#files[@]}" -ge 1
-            cp "${files[@]}" release/
+            test "${#files[@]}" -eq 1
+            cp "${files[0]}" "release/${names[$format]}"
           done
           cp artifacts/pi-aarch64-unknown-linux-gnu/*.tar.gz release/
           cp artifacts/pi-armv7-unknown-linux-gnueabihf/*.tar.gz release/
+          cp artifacts/mcp-*/RecallOS-MCP-*.zip release/
           cd release
           sha256sum * > SHA256SUMS
           gh release create "$TAG" --verify-tag --repo "$GITHUB_REPOSITORY" --title "RecallOS $TAG" --generate-notes ./*

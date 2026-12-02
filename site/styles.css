@@ -1,3 +1,15 @@
+@font-face {
+  font-family: "Geist";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("assets/geist-latin.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Geist Mono";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("assets/geist-mono-latin.woff2") format("woff2");
+}
 :root {
   --bg: #000;
   --bg-1: #0a0a0a;

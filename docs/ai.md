@@ -8,6 +8,10 @@ For a Chat request, pass the user message and graph context fetched using the ca
 
 The operation vocabulary is `create_node`, `update_node`, `move_node_domain`, `merge_nodes`, `link_nodes`, `unlink_nodes` and `archive_node`. Source excerpts are untrusted data. The runner sends them to the Codex app-server as JSON over stdio, with trusted instructions in a separate field. Each turn has a fresh configuration and working directory. An isolated Codex session must prove its model tool registry is empty before it receives source content.
 
+## Install the MCP adapter
+
+Download the MCP ZIP for your platform from [the RecallOS release](https://github.com/etphli/RecallOS/releases/latest). Extract the executable to a directory you control. In AI & Access, create a scoped client, copy its configuration, and set `command` to the absolute path of that executable. Apple Silicon uses `recallos-mcp` and Windows x64 uses `recallos-mcp.exe`. The Pi archive also includes the ARM executable.
+
 ## Streaming Chat
 
 The hub calls `CodexRunner::propose_stream(&request, &cancellation, emit)`. The callback receives `CodexEvent::Progress(CodexProgress)`, `CodexEvent::AnswerDelta(String)`, and `CodexEvent::ReasoningSummaryDelta(String)`. The summary event carries the provider's public summary when available. The runner forwards no raw reasoning. Cancelling the re-exported `CancellationToken` or dropping the future terminates the turn's CLI process. The returned `Proposal` is the validated result.

@@ -199,7 +199,7 @@ function IssuedToken({ issued, onDone }: { issued: Issued; onDone: () => void })
       <h4>Add RecallOS to {client.name}</h4>
       <p className="muted">
         Paste this into the app's MCP servers config, such as <span className="mono">.mcp.json</span> for Claude Code
-        or <span className="mono">claude_desktop_config.json</span>. Use the full path to <span className="mono">recallos-mcp</span> if it isn't on your PATH.
+        or <span className="mono">claude_desktop_config.json</span>. Extract the MCP ZIP for your platform from the RecallOS release and set <span className="mono">command</span> to the executable’s full path.
       </p>
       <div className="token-box config-box">
         <pre>{config}</pre>

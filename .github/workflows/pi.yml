@@ -38,7 +38,7 @@ jobs:
           cp workers/pi-browser-bridge/systemd/*.service pi/
           cp -R workers/pi-interactive pi/pi-interactive
           mkdir pi/docs
-          cp docs/pi-interactive.md docs/connectors.md docs/pi.md pi/docs/
+          cp docs/pi-interactive.md docs/connectors.md docs/pi.md docs/ai.md docs/api.md docs/streaming.md docs/breezer.md pi/docs/
           tar -C pi -czf recallos-${{ matrix.target }}.tar.gz .
       - uses: actions/upload-artifact@v4
         with:
