@@ -307,6 +307,38 @@ fn column_key(header: &str) -> String {
         .to_lowercase()
 }
 
+// The csv reader accepts a quote in the middle of an unquoted field. During
+// delimiter detection that permissiveness can make the wrong dialect look valid.
+fn valid_quote_boundaries(text: &str, delimiter: u8) -> bool {
+    let mut bytes = text.bytes().peekable();
+    let mut quoted = false;
+    let mut field_start = true;
+    while let Some(byte) = bytes.next() {
+        if quoted {
+            if byte != b'"' {
+                continue;
+            }
+            if bytes.next_if_eq(&b'"').is_some() {
+                continue;
+            }
+            if bytes
+                .peek()
+                .is_some_and(|&next| next != delimiter && !matches!(next, b'\n' | b'\r'))
+            {
+                return false;
+            }
+            quoted = false;
+        } else if byte == b'"' {
+            if !field_start {
+                return false;
+            }
+            quoted = true;
+        }
+        field_start = byte == delimiter || matches!(byte, b'\n' | b'\r');
+    }
+    !quoted
+}
+
 fn table(
     preset: &ProviderPreset,
     namespace: &str,
@@ -337,8 +369,8 @@ fn table(
             b';'
         } else {
             match (
-                open(b',').records().all(|r| r.is_ok()),
-                open(b';').records().all(|r| r.is_ok()),
+                valid_quote_boundaries(text, b',') && open(b',').records().all(|r| r.is_ok()),
+                valid_quote_boundaries(text, b';') && open(b';').records().all(|r| r.is_ok()),
             ) {
                 (true, false) => b',',
                 (false, true) => b';',

@@ -152,3 +152,21 @@ fn ambiguous_excel_separators_require_an_explicit_choice() {
             .contains("Price, incl. GST: 3,50")
     );
 }
+
+#[test]
+fn excel_delimiters_inside_quoted_columns_are_data() {
+    for (csv, evidence) in [
+        (
+            "ID,Name,\"Notes; comments\"\n42,Ada,\"left;right\"\n",
+            "Notes; comments: left;right",
+        ),
+        (
+            "ID;Name;\"Price, incl. GST\"\n42;Ada;\"3,50\"\n",
+            "Price, incl. GST: 3,50",
+        ),
+    ] {
+        let parsed = import_bytes("excel", "records.csv", csv.as_bytes(), &scope()).unwrap();
+        assert_eq!(parsed.records[0].title, "Ada");
+        assert!(parsed.records[0].raw_text.contains(evidence));
+    }
+}
