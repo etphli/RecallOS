@@ -1,105 +1,166 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { domainColor, useStore, type View } from "../state/store";
+import type { SearchResult } from "../api/types";
 import { kindLabel } from "../lib/format";
+import { matchingExcerpt, searchWords } from "../lib/search";
+import { domainColor, services, useStore, type View } from "../state/store";
+import { connectorName } from "./NodeParts";
 
-type Item = { type: "node"; id: string; title: string; sub: string; color: string } | { type: "view"; view: View; title: string };
+type ViewItem = { type: "view"; view: View; title: string };
+type Item = ViewItem | { type: "node"; result: SearchResult };
 
-const VIEWS: { view: View; title: string }[] = [
-  { view: "web", title: "Go to Web" },
-  { view: "tree", title: "Go to Tree" },
-  { view: "chat", title: "Go to Chat" },
-  { view: "connectors", title: "Go to Connectors" },
-  { view: "access", title: "Go to AI & Access" },
+const VIEWS: ViewItem[] = [
+  { type: "view", view: "web", title: "Go to Web" },
+  { type: "view", view: "tree", title: "Go to Tree" },
+  { type: "view", view: "chat", title: "Go to Chat" },
+  { type: "view", view: "connectors", title: "Go to Connectors" },
+  { type: "view", view: "access", title: "Go to AI & Access" },
 ];
+
+const optionId = (item: Item) => item.type === "view" ? `palette-view-${item.view}` : `palette-node-${item.result.node.id}`;
 
 export function CommandPalette() {
   const open = useStore((s) => s.paletteOpen);
-  const setOpen = useStore((s) => s.setPalette);
-  const nodes = useStore((s) => s.nodes);
+  return open ? <Palette /> : null;
+}
+
+function Palette() {
   const domains = useStore((s) => s.domains);
-  const view = useStore((s) => s.view);
-  const select = useStore((s) => s.select);
-  const setView = useStore((s) => s.setView);
+  const hidden = useStore((s) => s.hiddenDomains);
+  const me = useStore((s) => s.me);
+  const loading = useStore((s) => s.loading);
+  const graphVersion = useStore((s) => s.graphVersion);
+  const hub = useStore(() => services.hub);
   const [q, setQ] = useState("");
-  const [active, setActive] = useState(0);
+  const [activeId, setActiveId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const query = q.trim();
+  const terms = useMemo(() => searchWords(query).slice(0, 32), [query]);
+  const scope = useMemo(() => me?.allowed_domains.filter((id) => !hidden.has(id)) ?? [], [me, hidden]);
+  const request = useMemo(() => query && scope.length && !loading ? { hub, query, scope, graphVersion } : null,
+    [hub, query, scope, loading, graphVersion]);
+  const [response, setResponse] = useState<{
+    request: NonNullable<typeof request>;
+    outcome: { kind: "success"; results: SearchResult[] } | { kind: "error" };
+  } | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setQ("");
-      setActive(0);
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
-  }, [open]);
+    const previous = document.activeElement;
+    inputRef.current?.focus();
+    return () => {
+      if (previous instanceof HTMLElement) previous.focus();
+    };
+  }, []);
 
-  const items = useMemo<Item[]>(() => {
-    const query = q.trim().toLowerCase();
-    const views = VIEWS.filter((v) => !query || v.title.toLowerCase().includes(query)).map((v) => ({ type: "view" as const, ...v }));
-    if (!query) return [...views];
-    const terms = query.split(/\s+/);
-    const scored: [number, Item][] = [];
-    for (const n of nodes.values()) {
-      const t = n.title.toLowerCase();
-      let score = 0;
-      for (const term of terms) {
-        const i = t.indexOf(term);
-        if (i < 0) {
-          if (n.kind.includes(term) || n.summary.toLowerCase().includes(term)) score += 0.5;
-          else {
-            score = -1;
-            break;
-          }
-        } else score += i === 0 ? 3 : 2 - Math.min(1, i / 40);
+  useEffect(() => {
+    if (!request) return;
+    let current = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const results = await request.hub.search(request.query, { domains: request.scope, limit: 40 });
+        if (current && request.hub === services.hub) setResponse({ request, outcome: { kind: "success", results } });
+      } catch {
+        if (current && request.hub === services.hub) setResponse({ request, outcome: { kind: "error" } });
       }
-      if (score > 0) scored.push([score - t.length / 400, { type: "node", id: n.id, title: n.title, sub: `${kindLabel(n.kind)} in ${domains.find((d) => d.id === n.domain_id)?.display_name ?? n.domain_id}`, color: domainColor(domains, n.domain_id) }]);
-    }
-    scored.sort((a, b) => b[0] - a[0]);
-    return [...scored.slice(0, 40).map((s) => s[1]), ...views];
-  }, [q, nodes, domains]);
+    }, 150);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [request]);
 
-  if (!open) return null;
+  const outcome = response?.request === request ? response.outcome : null;
+  const pending = !!query && (loading || (!!request && !outcome));
+  const items: Item[] = [
+    ...(outcome?.kind === "success" ? outcome.results.map((result): Item => ({ type: "node", result })) : []),
+    ...VIEWS.filter((item) => item.title.toLowerCase().includes(query.toLowerCase())),
+  ];
+  const active = Math.max(0, items.findIndex((item) => optionId(item) === activeId));
+  const selected = items[active];
+  const selectedId = selected && optionId(selected);
+  useEffect(() => {
+    if (selectedId) document.getElementById(selectedId)?.scrollIntoView({ block: "nearest" });
+  }, [selectedId]);
 
+  const close = () => useStore.getState().setPalette(false);
   const choose = (item: Item | undefined) => {
     if (!item) return;
-    setOpen(false);
-    if (item.type === "view") setView(item.view);
-    else select(item.id, { focus: true, view: view === "web" || view === "tree" ? view : "web" });
+    const state = useStore.getState();
+    if (item.type === "view") {
+      close();
+      state.setView(item.view);
+      return;
+    }
+    const { node } = item.result;
+    if (hub !== services.hub || state.graphVersion !== graphVersion || state.loading ||
+        state.hiddenDomains.has(node.domain_id) || !state.me?.allowed_domains.includes(node.domain_id)) return;
+    // Search spans the hub, including nodes outside the loaded graph's limit.
+    if (!state.nodes.has(node.id)) {
+      useStore.setState({ nodes: new Map(state.nodes).set(node.id, node), graphVersion: state.graphVersion + 1 });
+    }
+    close();
+    state.select(node.id, { focus: true, view: state.view === "tree" ? "tree" : "web" });
   };
 
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
-      <div className="palette" role="dialog" aria-label="Search">
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="palette" role="dialog" aria-modal="true" aria-label="Search">
         <input
           ref={inputRef}
           value={q}
-          placeholder="Search nodes, or jump to a view"
+          placeholder="Search nodes and sources, or jump to a view"
           aria-label="Search"
           role="combobox"
+          aria-autocomplete="list"
           aria-expanded="true"
           aria-controls="palette-list"
+          aria-activedescendant={selectedId}
           onChange={(e) => {
             setQ(e.target.value);
-            setActive(0);
+            setActiveId(null);
+            if (listRef.current) listRef.current.scrollTop = 0;
           }}
           onKeyDown={(e) => {
-            if (e.key === "ArrowDown") (e.preventDefault(), setActive((a) => Math.min(items.length - 1, a + 1)));
-            else if (e.key === "ArrowUp") (e.preventDefault(), setActive((a) => Math.max(0, a - 1)));
-            else if (e.key === "Enter") choose(items[active]);
-            else if (e.key === "Escape") setOpen(false);
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              if (!items.length) return;
+              const next = Math.max(0, Math.min(items.length - 1, active + (e.key === "ArrowDown" ? 1 : -1)));
+              setActiveId(optionId(items[next]));
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              choose(selected);
+            } else if (e.key === "Escape") close();
+            else if (e.key === "Tab") e.preventDefault();
           }}
         />
-        <ul id="palette-list" role="listbox">
-          {items.length === 0 && <li className="empty">Nothing matches “{q}”.</li>}
-          {items.map((it, i) => (
-            <li key={it.type === "node" ? it.id : it.view}>
-              <button role="option" aria-selected={i === active} onMouseEnter={() => setActive(i)} onClick={() => choose(it)}>
-                {it.type === "node" ? <span className="dot" style={{ "--c": it.color } as React.CSSProperties} /> : <span className="dot" />}
-                <span className="title">{it.title}</span>
-                {it.type === "node" && <span className="kind">{it.sub}</span>}
-              </button>
-            </li>
-          ))}
+        <ul id="palette-list" ref={listRef} role="listbox" aria-label="Search results" aria-busy={pending}>
+          {items.map((item, i) => {
+            const node = item.type === "node" ? item.result.node : null;
+            const domain = node && domains.find((d) => d.id === node.domain_id);
+            const excerpt = item.type === "node" ? sourceExcerpt(item.result, terms) : null;
+            return (
+              <li key={optionId(item)} role="presentation">
+                <button id={optionId(item)} role="option" aria-selected={i === active} tabIndex={-1}
+                  onMouseEnter={() => setActiveId(optionId(item))} onMouseDown={(e) => e.preventDefault()} onClick={() => choose(item)}>
+                  <span className="dot" style={node ? { backgroundColor: domainColor(domains, node.domain_id) } : undefined} />
+                  <span className="palette-match">
+                    <span className="palette-match-title">
+                      <span className="title">{item.type === "view" ? item.title : item.result.node.title}</span>
+                      {node && <span className="kind">{kindLabel(node.kind)} in {domain?.display_name ?? node.domain_id}</span>}
+                    </span>
+                    {excerpt && <span className="palette-excerpt"><span>{excerpt.label}</span> {excerpt.text}</span>}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
         </ul>
+        {pending && <div className="empty" role="status">Searching…</div>}
+        {outcome?.kind === "error" && <div className="empty" role="status">Couldn’t search this workspace.</div>}
+        {!pending && outcome?.kind !== "error" && !items.length && (
+          <div className="empty" role="status">{scope.length ? `Nothing matches “${query}”.` : "No visible domains to search."}</div>
+        )}
         <footer>
           <span><span className="kbd">↑↓</span> move</span>
           <span><span className="kbd">Enter</span> open</span>
@@ -108,4 +169,12 @@ export function CommandPalette() {
       </div>
     </div>
   );
+}
+
+function sourceExcerpt(result: SearchResult, terms: string[]) {
+  for (const source of result.sources) {
+    const text = matchingExcerpt(source.raw_text, terms);
+    if (text) return { label: connectorName(source.connector), text };
+  }
+  return null;
 }

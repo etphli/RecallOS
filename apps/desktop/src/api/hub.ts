@@ -61,6 +61,8 @@ export class HubClient {
     );
   }
   async search(q: string, opts: { domains?: string[]; kinds?: string[]; limit?: number } = {}) {
+    // An omitted `domains` parameter uses every grant. An empty scope must stay empty.
+    if (opts.domains?.length === 0) return [];
     const res = await this.call<{ results: SearchResult[] }>(
       "GET",
       `/v1/search${qs({ q, domains: opts.domains?.join(","), kinds: opts.kinds?.join(","), limit: opts.limit })}`,
@@ -136,6 +138,9 @@ export class HubClient {
   }
   updateClient(id: string, input: ClientInput) {
     return this.call<Client>("PUT", `/v1/access/clients/${seg(id)}`, input);
+  }
+  rotateClient(id: string) {
+    return this.call<{ client: Client; token: string }>("POST", `/v1/access/clients/${seg(id)}/rotate`);
   }
   deleteClient(id: string) {
     return this.call<void>("DELETE", `/v1/access/clients/${seg(id)}`);

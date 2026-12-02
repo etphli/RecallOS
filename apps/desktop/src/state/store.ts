@@ -1,9 +1,9 @@
 import { create } from "zustand";
 import { HubClient } from "../api/hub";
 import { HubError, isTauri, native, NativeTransport } from "../api/transport";
-import { NativeChatStreamer, type ChatEvent, type ChatStreamer } from "../api/chat";
+import { NativeChatStreamer, type ChatEvent, type ChatInput, type ChatStreamer } from "../api/chat";
 import { files as nativeFiles } from "../api/native";
-import type { Batch, Change, Client, Domain, Edge, GraphNode, Operation } from "../api/types";
+import type { Batch, Change, Client, ConnectorOverview, Domain, Edge, GraphNode, Operation } from "../api/types";
 import { DemoHub } from "../demo/demoHub";
 import { DemoChatStreamer } from "../demo/demoModel";
 import { lineDiff, parseUnified, type DiffLine } from "../lib/diff";
@@ -41,6 +41,7 @@ export type AssistantTurn = {
   role: "assistant";
   streamId: string;
   status: "streaming" | "done" | "cancelled" | "interrupted" | "error";
+  contextId?: string;
   progress: string[];
   summary: string;
   text: string;
@@ -81,6 +82,10 @@ type State = {
   nodes: Map<string, GraphNode>;
   edges: Map<string, Edge>;
   graphVersion: number;
+  neighborhoodVersion: number;
+  workspaceVersion: number;
+  connectors: ConnectorOverview | null;
+  connectorsError: string | null;
   loading: boolean;
   loadError: string | null;
   selectedId: string | null;
@@ -99,12 +104,12 @@ type Actions = {
   setView(v: View): void;
   select(id: string | null, opts?: { focus?: boolean; view?: View }): void;
   toggleDomain(id: string): void;
-  reloadGraph(): Promise<void>;
+  reloadGraph(afterCurrent?: boolean): Promise<void>;
+  refreshConnectors(afterCurrent?: boolean): Promise<void>;
   applyChanges(changes: Change[]): void;
   connect(url: string, token: string): Promise<void>;
   disconnect(): Promise<void>;
   useDemo(): Promise<void>;
-  refreshConnection(): Promise<void>;
   /** The sample workspace opens on a node with links and two sources, so the inspector has something real to show. */
   selectSampleDefault(): void;
   toast(text: string, tone?: Toast["tone"], action?: Toast["action"]): void;
@@ -131,6 +136,57 @@ let turnSeq = 0;
 
 export const errText = (e: unknown) => (e instanceof HubError ? e.message : e instanceof Error ? e.message : String(e));
 
+function sameData(a: unknown, b: unknown) {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+function reconcile<T extends { id: string }>(previous: Map<string, T>, incoming: T[]) {
+  const next = new Map<string, T>();
+  let changed = previous.size !== incoming.length;
+  for (const item of incoming) {
+    const existing = previous.get(item.id);
+    if (existing && sameData(existing, item)) next.set(item.id, existing);
+    else {
+      changed = true;
+      next.set(item.id, item);
+    }
+  }
+  return changed ? next : previous;
+}
+
+function authorizationChanged(previous: Client | null, next: Client) {
+  return previous && (previous.id !== next.id || previous.is_admin !== next.is_admin
+    || previous.write_policy !== next.write_policy
+    || previous.allowed_domains.some((domain) => !next.allowed_domains.includes(domain)));
+}
+
+const REPAIR_NOTE = "The saved hub token was rejected. Pair this device again with a new token.";
+
+// A sync or mutation can finish during a read. Queue one fresh read behind it.
+function serializeRefresh(refresh: (hub: HubClient) => Promise<void>) {
+  let active: { hub: HubClient; again: boolean; done: Promise<void> } | undefined;
+  return (afterCurrent = false) => {
+    const hub = services.hub;
+    if (active?.hub === hub) {
+      active.again ||= afterCurrent;
+      return active.done;
+    }
+    const task = { hub, again: false, done: Promise.resolve() };
+    active = task;
+    task.done = (async () => {
+      try {
+        do {
+          task.again = false;
+          await refresh(hub);
+        } while (task.again && services.hub === hub);
+      } finally {
+        if (active === task) active = undefined;
+      }
+    })();
+    return task.done;
+  };
+}
+
 export const useStore = create<State & Actions>((set, get) => {
   const patchTurn = (id: string, fn: (t: AssistantTurn) => Partial<AssistantTurn>) =>
     set((s) => ({ turns: s.turns.map((t) => (t.id === id && t.role === "assistant" ? { ...t, ...fn(t) } : t)) }));
@@ -138,9 +194,165 @@ export const useStore = create<State & Actions>((set, get) => {
   const patchGraph = (id: string, p: Partial<GraphCard>) => patchTurn(id, (t) => ({ graph: { ...t.graph!, ...p } }));
   const patchFile = (id: string, p: Partial<FileCard>) => patchTurn(id, (t) => ({ file: { ...t.file!, ...p } }));
 
-  const wireOffline = () => {
-    services.hub.onOfflineChange = (offline) => set({ offline });
+  const clearWorkspace = (): Partial<State> => {
+    const s = get();
+    for (const t of s.turns) {
+      if (t.role === "assistant" && t.status === "streaming") void services.streamer.cancel(t.streamId).catch(() => {});
+    }
+    return {
+      me: null,
+      domains: [],
+      nodes: new Map(),
+      edges: new Map(),
+      graphVersion: s.graphVersion + 1,
+      workspaceVersion: s.workspaceVersion + 1,
+      selectedId: null,
+      hiddenDomains: new Set(),
+      focusTick: 0,
+      paletteOpen: false,
+      turns: [],
+      draftContext: [],
+      attached: null,
+      toasts: [],
+      connectors: null,
+      connectorsError: null,
+      loadError: null,
+      loading: true,
+    };
   };
+
+  const showDemo = (url: string | null = null, note?: string) => {
+    const cleared = clearWorkspace();
+    Object.assign(services, makeDemo());
+    set({
+      ...cleared, mode: "demo", offline: false, hubPanelOpen: !!note,
+      conn: { url, status: note ? "disconnected" : "demo", note },
+    });
+    void get().reloadGraph().then(() => get().selectSampleDefault());
+  };
+
+  const showLive = (url: string, offline: boolean) => {
+    const cleared = clearWorkspace();
+    const hub = new HubClient(new NativeTransport((error) => {
+      if (services.hub === hub && (error.status === 401 || error.code === "not_connected")) {
+        showDemo(url, REPAIR_NOTE);
+      }
+    }));
+    hub.onOfflineChange = (cached) => {
+      if (services.hub === hub && cached !== get().offline) void get().reloadGraph();
+    };
+    Object.assign(services, { hub, streamer: new NativeChatStreamer(), demo: null });
+    set({ ...cleared, mode: "live", offline, conn: { url, status: offline ? "offline" : "online" }, hubPanelOpen: false });
+  };
+
+  const reloadGraph = serializeRefresh(async (hub) => {
+    // Track cache use for this refresh independently of concurrent UI requests.
+    const reader = new HubClient(hub.transport);
+    let usedCache = false;
+    reader.onOfflineChange = (cached) => { usedCache ||= cached; };
+    try {
+      let me = await reader.me();
+      if (services.hub !== hub) return;
+      const live = get().mode === "live";
+      if (live && authorizationChanged(get().me, me)) {
+        set({ ...clearWorkspace(), me });
+      }
+      let version = get().graphVersion;
+      const [domains, graph] = await Promise.all([reader.domains(), reader.graph({ limit: 10000 })]);
+      if (services.hub !== hub) return;
+      if (live) {
+        // Each native read checks grants. A revocation between reads can narrow
+        // the domain list after /me has already returned.
+        const grants = new Set(domains.map((domain) => domain.id));
+        me = { ...me, allowed_domains: me.allowed_domains.filter((domain) => grants.has(domain)) };
+        if (authorizationChanged(get().me, me)) {
+          set({ ...clearWorkspace(), me });
+          version = get().graphVersion;
+        }
+      }
+      if (version !== get().graphVersion) {
+        void reloadGraph(true);
+        return;
+      }
+      const selectedId = get().selectedId;
+      if (live && !usedCache && selectedId && !graph.nodes.some((node) => node.id === selectedId)) {
+        // Hub search can select a node outside the graph query's limit.
+        try {
+          const { node } = await reader.node(selectedId, 0);
+          if (!node.archived) graph.nodes.push(node);
+        } catch (e) {
+          if (!(e instanceof HubError && e.status === 404)) throw e;
+        }
+        if (services.hub !== hub) return;
+        if (version !== get().graphVersion || selectedId !== get().selectedId) {
+          void reloadGraph(true);
+          return;
+        }
+      }
+      set((s) => {
+        const keepGraph = usedCache && !s.loading && !s.loadError;
+        const grants = new Set(me.allowed_domains);
+        const incoming = live ? graph.nodes.filter((node) => grants.has(node.domain_id)) : graph.nodes;
+        const nodes = keepGraph ? s.nodes : reconcile(s.nodes, incoming);
+        const edges = keepGraph ? s.edges : reconcile(s.edges, graph.edges.filter((edge) =>
+          nodes.has(edge.from_node_id) && nodes.has(edge.to_node_id)));
+        const changed = nodes !== s.nodes || edges !== s.edges;
+        const scopedDomains = live ? domains.filter((domain) => grants.has(domain.id)) : domains;
+        const status = s.mode === "demo" ? s.conn.status : usedCache ? "offline" : "online";
+        const next = {
+          me: s.me && sameData(s.me, { ...me, last_seen_at: s.me.last_seen_at }) ? s.me : me,
+          domains: keepGraph || sameData(s.domains, scopedDomains) ? s.domains : scopedDomains,
+          nodes,
+          edges,
+          graphVersion: changed ? s.graphVersion + 1 : s.graphVersion,
+          // A locked node can keep identical graph fields while its source changes.
+          neighborhoodVersion: s.neighborhoodVersion + (live && !usedCache && s.selectedId ? 1 : 0),
+          selectedId: s.selectedId && nodes.has(s.selectedId) ? s.selectedId : null,
+          offline: usedCache,
+          conn: s.conn.status === status ? s.conn : { ...s.conn, status },
+          loading: false,
+          loadError: null,
+        };
+        return Object.entries(next).every(([key, value]) => Reflect.get(s, key) === value) ? s : next;
+      });
+    } catch (e) {
+      if (services.hub !== hub) return;
+      const s = get();
+      if (s.mode === "live" && e instanceof HubError && e.status === 403) {
+        // The workspace reads only require a valid pairing, even without grants.
+        showDemo(s.conn.url, REPAIR_NOTE);
+        return;
+      }
+      const offline = usedCache || (e instanceof HubError && e.code === "offline");
+      set({
+        loading: false,
+        loadError: s.loading || s.loadError ? errText(e) : null,
+        ...(offline && !s.offline ? { offline, conn: { ...s.conn, status: "offline" } } : {}),
+      });
+    }
+  });
+
+  const refreshConnectors = serializeRefresh(async (hub) => {
+    const workspace = get().workspaceVersion;
+    const current = () => services.hub === hub && get().workspaceVersion === workspace;
+    try {
+      const next = await hub.connectorOverview();
+      if (!current()) return;
+      const previous = get().connectors;
+      if (previous && hub.offline) return;
+      if (!sameData(previous, next) || get().connectorsError) set({ connectors: next, connectorsError: null });
+      if (!previous || hub.offline || get().mode !== "live") return;
+      const finished = next.workers.some((worker) => {
+        const before = previous.workers.find((candidate) => candidate.connector === worker.connector && candidate.device === worker.device);
+        return worker.last_run && worker.last_run.finished_at !== before?.last_run?.finished_at;
+      });
+      if (finished) void reloadGraph(true);
+    } catch (e) {
+      if (current() && get().connectorsError !== errText(e)) set({ connectorsError: errText(e) });
+    }
+  });
+
+  let bootTask: Promise<void> | undefined;
 
   const previewGraph = async (id: string, operations: Operation[]) => {
     patchTurn(id, () => ({ graph: { operations, state: "previewing" } }));
@@ -183,6 +395,10 @@ export const useStore = create<State & Actions>((set, get) => {
     nodes: new Map(),
     edges: new Map(),
     graphVersion: 0,
+    neighborhoodVersion: 0,
+    workspaceVersion: 0,
+    connectors: null,
+    connectorsError: null,
     loading: true,
     loadError: null,
     selectedId: null,
@@ -195,27 +411,22 @@ export const useStore = create<State & Actions>((set, get) => {
     attached: null,
     toasts: [],
 
-    async boot() {
-      wireOffline();
-      if (isTauri() && params.get("demo") !== "1") {
-        try {
-          const info = await native.info();
-          if (info.url && info.status !== "disconnected") {
-            services.hub = new HubClient(new NativeTransport());
-            services.streamer = new NativeChatStreamer();
-            services.demo = null;
-            wireOffline();
-            set({ mode: "live", conn: { url: info.url, status: info.status as ConnStatus } });
-          } else if (info.url) {
-            set({ conn: { url: info.url, status: "demo", note: "The saved hub token was rejected. Pair again to reconnect." } });
+    boot() {
+      bootTask ??= (async () => {
+        if (isTauri() && params.get("demo") !== "1") {
+          try {
+            const info = await native.info();
+            if (info.url && info.status === "disconnected") showDemo(info.url, REPAIR_NOTE);
+            else if (info.url) showLive(info.url, info.status === "offline");
+          } catch (e) {
+            showDemo(null, errText(e));
           }
-        } catch (e) {
-          set({ conn: { url: null, status: "demo", note: errText(e) } });
         }
-      }
-      await get().reloadGraph();
-      set({ booted: true });
-      get().selectSampleDefault();
+        await reloadGraph();
+        set({ booted: true });
+        get().selectSampleDefault();
+      })();
+      return bootTask;
     },
 
     setView(view) {
@@ -235,33 +446,21 @@ export const useStore = create<State & Actions>((set, get) => {
       });
     },
 
-    async reloadGraph() {
-      set({ loading: true, loadError: null });
-      try {
-        const [me, domains, graph] = await Promise.all([services.hub.me(), services.hub.domains(), services.hub.graph({ limit: 10000 })]);
-        set((s) => ({
-          me,
-          domains,
-          nodes: new Map(graph.nodes.map((n) => [n.id, n])),
-          edges: new Map(graph.edges.map((e) => [e.id, e])),
-          graphVersion: s.graphVersion + 1,
-          loading: false,
-          selectedId: s.selectedId && graph.nodes.some((n) => n.id === s.selectedId) ? s.selectedId : null,
-        }));
-      } catch (e) {
-        set({ loading: false, loadError: errText(e) });
-      }
-    },
+    reloadGraph,
+    refreshConnectors,
 
     applyChanges(changes) {
+      let restored = false;
       set((s) => {
         const nodes = new Map(s.nodes);
         const edges = new Map(s.edges);
         for (const ch of changes) {
           if (ch.entity === "node") {
             const after = ch.after as GraphNode | null;
-            if (after && !after.archived) nodes.set(ch.id, after);
-            else nodes.delete(ch.id);
+            if (after && !after.archived) {
+              if ((ch.before as GraphNode | null)?.archived) restored = true;
+              nodes.set(ch.id, after);
+            } else nodes.delete(ch.id);
           } else if (ch.entity === "edge") {
             const after = ch.after as Edge | null;
             if (after) edges.set(ch.id, after);
@@ -271,17 +470,15 @@ export const useStore = create<State & Actions>((set, get) => {
         for (const [id, e] of edges) if (!nodes.has(e.from_node_id) || !nodes.has(e.to_node_id)) edges.delete(id);
         return { nodes, edges, graphVersion: s.graphVersion + 1, selectedId: s.selectedId && nodes.has(s.selectedId) ? s.selectedId : null };
       });
+      // Archive hides incident links without editing them, so its undo only returns the node.
+      if (restored) void reloadGraph(true);
     },
 
     async connect(url, token) {
       const info = await native.connect(url.trim(), token.trim());
-      services.hub = new HubClient(new NativeTransport());
-      services.streamer = new NativeChatStreamer();
-      services.demo = null;
-      wireOffline();
-      set({ mode: "live", conn: { url: info.url ?? url, status: (info.status as ConnStatus) || "online" }, turns: [], selectedId: null, attached: null, hubPanelOpen: false });
-      await get().reloadGraph();
-      get().toast("Connected to your hub", "success");
+      showLive(info.url ?? url.trim(), info.status === "offline");
+      await reloadGraph();
+      if (get().mode === "live") get().toast("Connected to your hub", "success");
     },
 
     async disconnect() {
@@ -291,25 +488,12 @@ export const useStore = create<State & Actions>((set, get) => {
     },
 
     async useDemo() {
-      Object.assign(services, makeDemo());
-      wireOffline();
-      set({ mode: "demo", conn: { url: null, status: "demo" }, offline: false, turns: [], selectedId: null, attached: null });
-      await get().reloadGraph();
-      get().selectSampleDefault();
+      showDemo();
+      await reloadGraph();
     },
 
     selectSampleDefault() {
       if (get().mode === "demo" && !get().selectedId && get().nodes.has(SAMPLE_DEFAULT)) set({ selectedId: SAMPLE_DEFAULT });
-    },
-
-    async refreshConnection() {
-      if (get().mode !== "live") return;
-      try {
-        const info = await native.info();
-        set({ conn: { url: info.url, status: info.status as ConnStatus } });
-      } catch {
-        /* keep last known */
-      }
     },
 
     toast(text, tone = "info", action) {
@@ -319,8 +503,12 @@ export const useStore = create<State & Actions>((set, get) => {
     },
 
     async manualEdit(ops, label) {
+      const hub = services.hub;
+      const workspace = get().workspaceVersion;
+      const current = () => get().workspaceVersion === workspace;
       try {
-        const batch = await services.hub.apply(ops);
+        const batch = await hub.apply(ops);
+        if (!current()) return false;
         if (batch.status === "proposed") {
           get().toast("Sent to an administrator for review");
           return true;
@@ -329,18 +517,20 @@ export const useStore = create<State & Actions>((set, get) => {
         get().toast(`${label}. Locked against sync.`, "success", {
           label: "Undo",
           run: async () => {
+            if (!current()) return;
             try {
-              const r = await services.hub.revert(batch.batch_id);
+              const r = await hub.revert(batch.batch_id);
+              if (!current()) return;
               get().applyChanges(r.changes);
               get().toast("Undone");
             } catch (e) {
-              get().toast(errText(e), "error");
+              if (current()) get().toast(errText(e), "error");
             }
           },
         });
         return true;
       } catch (e) {
-        get().toast(errText(e), "error");
+        if (current()) get().toast(errText(e), "error");
         return false;
       }
     },
@@ -364,11 +554,23 @@ export const useStore = create<State & Actions>((set, get) => {
     async sendChat(message) {
       const text = message.trim();
       if (!text) return;
-      const { draftContext, attached, domains, hiddenDomains } = get();
+      const { draftContext, attached, domains, hiddenDomains, turns, workspaceVersion } = get();
+      const streamer = services.streamer;
       const userId = `t${++turnSeq}`;
       const id = `t${++turnSeq}`;
-      const streamId = `s-${Date.now().toString(36)}-${turnSeq}`;
+      const streamId = crypto.randomUUID();
       const visible = domains.map((d) => d.id).filter((d) => !hiddenDomains.has(d));
+      const previous = [];
+      for (let i = turns.length - 1; i >= 0 && previous.length < 4; i--) {
+        const earlier = turns[i];
+        if (earlier.role !== "assistant" || earlier.status !== "done" || !earlier.contextId) continue;
+        if (earlier.fileRef && (!attached || earlier.fileRef.path !== attached.path || earlier.fileRef.text !== attached.text)) continue;
+        previous.push({
+          id: earlier.contextId,
+          pending_graph: earlier.graph?.state === "previewing" || earlier.graph?.state === "ready",
+          pending_file: earlier.file?.state === "previewing" || earlier.file?.state === "ready",
+        });
+      }
       set((s) => ({
         turns: [
           ...s.turns,
@@ -377,15 +579,17 @@ export const useStore = create<State & Actions>((set, get) => {
         ],
         attached: null,
       }));
-      const request = {
+      const request: ChatInput = {
         message: text,
         ...(draftContext.length ? { node_ids: draftContext } : {}),
-        ...(visible.length !== domains.length ? { domains: visible } : {}),
+        ...(domains.length ? { domains: visible } : {}),
         ...(attached ? { file: { fileId: attached.fileId, name: attached.name, content: demoFiles.get(attached.fileId) ?? attached.text } } : {}),
+        ...(previous.length ? { previous_turns: previous.reverse() } : {}),
       };
       let terminal = false;
+      let contextId: string | undefined;
       const onEvent = (e: ChatEvent) => {
-        if (turn(id)?.status !== "streaming") return;
+        if (workspaceVersion !== get().workspaceVersion || turn(id)?.status !== "streaming") return;
         switch (e.type) {
           case "progress":
             patchTurn(id, (t) => ({ progress: [...t.progress, e.text] }));
@@ -402,6 +606,9 @@ export const useStore = create<State & Actions>((set, get) => {
           case "file_proposal":
             patchTurn(id, () => ({ pendingFile: { name: e.name, content: e.content, preview: e.preview } }));
             break;
+          case "context":
+            contextId = e.id;
+            break;
           case "error":
             terminal = true;
             patchTurn(id, () => ({ status: "error", error: e.message }));
@@ -409,7 +616,8 @@ export const useStore = create<State & Actions>((set, get) => {
           case "done": {
             terminal = true;
             const t = turn(id)!;
-            patchTurn(id, () => ({ status: "done" }));
+            const includeContext = get().turns.some((candidate) => candidate.id === userId);
+            patchTurn(id, () => ({ status: "done", contextId: includeContext ? contextId : undefined }));
             if (t.pendingOps?.length) void previewGraph(id, t.pendingOps);
             if (t.pendingFile && t.fileRef) void previewFile(id, t.fileRef, t.pendingFile);
             break;
@@ -417,7 +625,7 @@ export const useStore = create<State & Actions>((set, get) => {
         }
       };
       try {
-        await services.streamer.start(streamId, request, onEvent);
+        await streamer.start(streamId, request, onEvent);
         if (!terminal && turn(id)?.status === "streaming") patchTurn(id, () => ({ status: "interrupted", error: "The stream ended early, so its proposed edits can't be applied." }));
       } catch (e) {
         if (e instanceof HubError && e.code === "cancelled") {
@@ -439,6 +647,7 @@ export const useStore = create<State & Actions>((set, get) => {
       patchGraph(turnId, { state: "applying" });
       try {
         const batch = await services.hub.apply(g.operations, g.preview?.preview_token);
+        if (!turn(turnId)) return;
         if (batch.status === "proposed") {
           patchGraph(turnId, { state: "proposed", applied: batch });
           get().toast("Saved as a proposal for review");
@@ -467,9 +676,11 @@ export const useStore = create<State & Actions>((set, get) => {
       patchGraph(turnId, { state: "reverting" });
       try {
         const res = await services.hub.revert(g.applied.batch_id);
+        if (!turn(turnId)) return;
         get().applyChanges(res.changes);
         patchGraph(turnId, { state: "reverted" });
       } catch (e) {
+        if (!turn(turnId)) return;
         patchGraph(turnId, { state: "applied", error: errText(e) });
         get().toast(errText(e), "error");
       }

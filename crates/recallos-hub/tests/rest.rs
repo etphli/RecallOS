@@ -319,6 +319,138 @@ async fn request(
 }
 
 #[tokio::test]
+async fn rotates_client_token_in_place_and_preserves_worker_ownership() {
+    let mut db = Store::in_memory().unwrap();
+    let admin = db
+        .issue_local_client("owner".into(), None, WritePolicy::AutoWithUndo, true)
+        .unwrap();
+    let scoped_admin = db
+        .issue_local_client(
+            "scoped owner".into(),
+            Some(vec!["school".into()]),
+            WritePolicy::AutoWithUndo,
+            true,
+        )
+        .unwrap();
+    let worker = db
+        .issue_local_client(
+            "worker".into(),
+            Some(vec!["projects".into()]),
+            WritePolicy::AutoWithUndo,
+            false,
+        )
+        .unwrap();
+    let app = Hub::new(db, None).router(Vec::new());
+    let path = format!("/v1/access/clients/{}/rotate", worker.client.id);
+    for (token, status) in [
+        (&scoped_admin.token, StatusCode::NOT_FOUND),
+        (&worker.token, StatusCode::FORBIDDEN),
+    ] {
+        request(&app, Method::POST, &path, Some(token), None, status).await;
+    }
+    request(
+        &app,
+        Method::POST,
+        &format!("/v1/access/clients/{}/rotate", admin.client.id),
+        Some(&admin.token),
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    let worker_path = "/v1/connectors/fixture/worker";
+    let poll = request(
+        &app,
+        Method::POST,
+        worker_path,
+        Some(&worker.token),
+        Some(json!({
+            "action":"poll", "device":"test-device", "session":"test-session",
+            "domain_id":"projects", "folder_domains":[], "continuous":true, "due":true
+        })),
+        StatusCode::OK,
+    )
+    .await;
+    let audit = || {
+        request(
+            &app,
+            Method::GET,
+            "/v1/access/audit",
+            Some(&admin.token),
+            None,
+            StatusCode::OK,
+        )
+    };
+    let prior = audit().await["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["client_id"] == worker.client.id && event["status"] == 200)
+        .unwrap()
+        .clone();
+    let before = request(
+        &app,
+        Method::GET,
+        "/v1/access/clients",
+        Some(&admin.token),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let rotated = request(
+        &app,
+        Method::POST,
+        &path,
+        Some(&admin.token),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let token = rotated["token"].as_str().unwrap();
+    assert_ne!(token, worker.token);
+    assert_eq!(
+        Some(&rotated["client"]),
+        before["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|client| client["id"] == worker.client.id),
+    );
+
+    let complete = json!({
+        "action":"finish", "device":"test-device", "run_id":poll["run_id"], "status":"connected"
+    });
+    request(
+        &app,
+        Method::POST,
+        worker_path,
+        Some(&worker.token),
+        Some(complete.clone()),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let result = request(
+        &app,
+        Method::POST,
+        worker_path,
+        Some(token),
+        Some(complete),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(result["acknowledged"], true);
+    let events = audit().await;
+    assert!(events["events"].as_array().unwrap().contains(&prior));
+    assert!(events["events"].as_array().unwrap().iter().any(|event| {
+        event["tool_or_endpoint"] == "POST /v1/access/clients/{id}/rotate"
+            && event["client_id"] == admin.client.id
+            && event["domains_accessed"] == json!(["projects"])
+            && event["status"] == 200
+    }));
+    assert!(!events.to_string().contains(token));
+}
+
+#[tokio::test]
 async fn restricts_reads_writes_and_access_audit() {
     let (app, admin) = setup(None);
     let created = request(
@@ -643,6 +775,7 @@ async fn streams_scoped_chat_and_file_proposals_without_applying_them() {
         .collect();
     assert!(!stream.contains("Private reasoning"));
     assert!(!stream.contains("Personal"));
+    assert!(events.iter().all(|event| event["type"] != "context"));
     assert_eq!(events.last().unwrap()["type"], "done", "{stream}");
     assert!(events
         .iter()
@@ -673,4 +806,188 @@ async fn streams_scoped_chat_and_file_proposals_without_applying_them() {
     .await;
     assert_eq!(after["node"]["title"], "School note");
     assert!(!workspace.path().join("notes.md").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn chat_history_requires_current_grants_original_client_and_same_file_snapshot() {
+    use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+
+    let workspace = tempfile::tempdir().unwrap();
+    let binary = workspace.path().join("codex");
+    let auth = workspace.path().join("auth.json");
+    fs::write(&binary, include_str!("fixtures/codex.py")).unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(&auth, "{}").unwrap();
+    let (app, admin) = setup(Some(
+        CodexRunner::new(binary, auth).with_timeout(Duration::from_secs(10)),
+    ));
+    let ingest = request(&app, Method::POST, "/v1/ingest", Some(&admin), Some(json!({
+        "records":[
+            {"connector":"fixture","external_id":"school","domain_id":"school","kind":"note",
+             "title":"School note","content_hash":"one","raw_text":"School evidence"},
+            {"connector":"fixture","external_id":"peer","domain_id":"school","kind":"note",
+             "title":"Another note","content_hash":"two"},
+            {"connector":"fixture","external_id":"personal","domain_id":"personal","kind":"note",
+             "title":"Personal note","content_hash":"three"}
+        ]
+    })), StatusCode::OK).await;
+    let node = |index: usize| ingest["results"][index]["node_id"].as_str().unwrap();
+    let client = request(
+        &app,
+        Method::POST,
+        "/v1/access/clients",
+        Some(&admin),
+        Some(json!({
+            "name":"desktop","allowed_domains":["school","personal"],"write_policy":"auto_with_undo"
+        })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let token = client["token"].as_str().unwrap();
+    let chat = |token: &str, body: Value| {
+        let app = app.clone();
+        let req = Request::post("/v1/chat/stream")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        async move {
+            let response = app.oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+            let body = std::str::from_utf8(&bytes).unwrap();
+            let events: Vec<Value> = body
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .map(|data| serde_json::from_str(data).unwrap())
+                .collect();
+            assert_eq!(events.last().unwrap()["type"], "done", "{body}");
+            events
+        }
+    };
+    fn previous(events: &[Value]) -> Value {
+        let context = events
+            .iter()
+            .find(|event| event["type"] == "context")
+            .unwrap();
+        json!({"id":context["id"]})
+    }
+
+    let first = chat(
+        token,
+        json!({
+        "message":"Draft a title","domains":["school"],"node_ids":[node(0)],"previous_turns":[]
+        }),
+    )
+    .await;
+    let follow_up = chat(
+        token,
+        json!({
+            "message":"Refer to earlier context","domains":["school"],
+            "node_ids":[node(1)],"previous_turns":[previous(&first)]
+        }),
+    )
+    .await;
+    let isolation = |domain, id| {
+        json!({
+            "message":"Check scope isolation","domains":[domain],"node_ids":[id],
+            "previous_turns":[previous(&first),previous(&follow_up)]
+        })
+    };
+    chat(&admin, isolation("school", node(0))).await;
+    chat(token, isolation("personal", node(2))).await;
+
+    // The follow-up used a different current node, but still depends on the
+    // first answer's provenance after that node leaves the chat's scope.
+    request(
+        &app,
+        Method::POST,
+        "/v1/batches",
+        Some(&admin),
+        Some(json!({"operations":[{
+            "op":"move_node_domain","id":node(0),"domain_id":"personal"
+        }]})),
+        StatusCode::OK,
+    )
+    .await;
+    chat(token, isolation("school", node(1))).await;
+
+    let mut file_draft = chat(
+        &admin,
+        json!({
+        "message":"Draft for this file","domains":["personal"],"node_ids":[node(0)],"previous_turns":[],
+            "file_selection":"a".repeat(64),
+            "file":{"name":"notes.md","content":"Selected contents"}
+        }),
+    )
+    .await;
+    let mut file_history = previous(&file_draft);
+    file_history["pending_file"] = json!(true);
+    let revised = chat(
+        &admin,
+        json!({
+            "message":"Shorten the file draft","domains":["personal"],"node_ids":[node(0)],
+            "file_selection":"a".repeat(64),
+            "file":{"name":"notes.md","content":"Selected contents"},
+            "previous_turns":[file_history]
+        }),
+    )
+    .await;
+    assert!(revised
+        .iter()
+        .any(|event| event["type"] == "file_proposal" && event["content"] == "Short file draft"));
+    file_draft.extend(revised);
+    for (selection, content) in [("b", "Selected contents"), ("a", "Changed contents")] {
+        chat(
+            &admin,
+            json!({
+                "message":"Check scope isolation","domains":["personal"],"node_ids":[node(0)],
+                "file_selection":selection.repeat(64),"file":{"name":"notes.md","content":content},
+                "previous_turns":[previous(&file_draft)]
+            }),
+        )
+        .await;
+    }
+    chat(
+        &admin,
+        json!({
+            "message":"Check scope isolation","domains":["personal"],"node_ids":[node(0)],
+            "previous_turns":[previous(&file_draft)]
+        }),
+    )
+    .await;
+
+    let before_revocation = chat(
+        token,
+        json!({
+        "message":"Draft again","domains":["school","personal"],"node_ids":[node(2)],"previous_turns":[]
+        }),
+    )
+    .await;
+    request(
+        &app, Method::PUT, &format!("/v1/access/clients/{}", client["client"]["id"].as_str().unwrap()), Some(&admin),
+        Some(json!({"name":"desktop","allowed_domains":["personal"],"write_policy":"auto_with_undo"})),
+        StatusCode::OK,
+    ).await;
+    chat(
+        token,
+        json!({
+            "message":"Check scope isolation","domains":["personal"],"node_ids":[node(2)],
+            "previous_turns":[previous(&before_revocation)]
+        }),
+    )
+    .await;
+    request(
+        &app,
+        Method::POST,
+        "/v1/chat/stream",
+        Some(token),
+        Some(json!({
+            "message":"Too much history",
+            "previous_turns":vec![previous(&first); 5]
+        })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
 }

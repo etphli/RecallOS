@@ -59,11 +59,13 @@ function ClarificationPrompt({ hub }: { hub: HubClient }) {
 
   async function answer(choice: Answer) {
     if (saving.current || services.hub !== hub) return;
+    const workspace = useStore.getState().workspaceVersion;
+    const paired = () => services.hub === hub && useStore.getState().workspaceVersion === workspace;
     const request = ++generation.current;
     saving.current = true;
     setBusy(true);
     setError(null);
-    const current = () => generation.current === request && services.hub === hub;
+    const current = () => generation.current === request && paired();
     const finish = () => {
       saving.current = false;
       setBusy(false);
@@ -77,14 +79,14 @@ function ClarificationPrompt({ hub }: { hub: HubClient }) {
         toast("Domain confirmed", "success", {
           label: "Undo",
           run: async () => {
-            if (services.hub !== hub) return;
+            if (!paired()) return;
             try {
               const result = await hub.revert(batch.batch_id);
-              if (services.hub !== hub) return;
+              if (!paired()) return;
               useStore.getState().applyChanges(result.changes);
               void refresh();
             } catch {
-              if (services.hub === hub) toast("Couldn't undo the domain choice", "error");
+              if (paired()) toast("Couldn't undo the domain choice", "error");
             }
           },
         });

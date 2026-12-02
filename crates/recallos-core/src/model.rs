@@ -209,6 +209,8 @@ pub struct IngestedRecord {
     pub embedding: Option<Vec<f64>>,
     #[serde(default)]
     pub links: Vec<IngestLink>,
+    #[serde(default)]
+    pub links_complete: bool,
 }
 
 #[derive(Debug, Deserialize)]

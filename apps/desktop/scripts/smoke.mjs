@@ -170,6 +170,7 @@ try {
   await page.keyboard.up("Meta");
   await page.waitForSelector(".palette input");
   await page.type(".palette input", "depth study");
+  await page.waitForFunction(() => document.querySelector('.palette [aria-selected="true"] .title')?.textContent.includes("Depth study"));
   await page.screenshot({ path: `${OUT}palette.png` });
   await page.keyboard.press("Enter");
   await page.waitForSelector(".inspector .node-title", { timeout: 3000 }).catch(() => {});

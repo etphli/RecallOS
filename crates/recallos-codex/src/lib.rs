@@ -38,9 +38,25 @@ pub enum CodexEvent {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "task", rename_all = "snake_case")]
 pub enum ProposalTask {
-    Chat { message: String },
+    Chat {
+        message: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        history: Vec<ChatTurn>,
+    },
     Ingestion,
-    Profile { domain: String },
+    Profile {
+        domain: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatTurn {
+    pub message: String,
+    pub answer: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending_operations: Vec<Operation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_replacement: Option<String>,
 }
 
 /// The hub constructs this request from context already filtered to the caller's scope.

@@ -12,6 +12,7 @@ export function HubPanel() {
   const offline = useStore((s) => s.offline);
   const connect = useStore((s) => s.connect);
   const disconnect = useStore((s) => s.disconnect);
+  const reloadGraph = useStore((s) => s.reloadGraph);
   const [url, setUrl] = useState(conn.url ?? "");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
@@ -19,6 +20,11 @@ export function HubPanel() {
   const [startAtLogin, setStartAtLogin] = useState<boolean | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const native = isTauri();
+
+  useEffect(() => {
+    setUrl(conn.url ?? "");
+    setToken("");
+  }, [conn.url]);
 
   useEffect(() => {
     if (!open) return;
@@ -38,13 +44,11 @@ export function HubPanel() {
 
   if (!open) return null;
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const run = async (action: () => Promise<void>) => {
     setBusy(true);
     setError(null);
     try {
-      await connect(url, token);
-      setToken("");
+      await action();
     } catch (err) {
       setError(errText(err));
     } finally {
@@ -71,13 +75,19 @@ export function HubPanel() {
         </>
       ) : (
         <>
-          <h2>Connect your hub</h2>
+          <h2>{conn.status === "disconnected" ? "Pair your hub again" : "Connect your hub"}</h2>
           <p>
             You're looking at a demo workspace with sample data. Pair this device with your RecallOS hub to see your own graph.
           </p>
           {conn.note && <p className="form-error">{conn.note}</p>}
           {native ? (
-            <form onSubmit={submit}>
+            <form onSubmit={(e) => {
+              e.preventDefault();
+              void run(async () => {
+                await connect(url, token);
+                setToken("");
+              });
+            }}>
               <div className="form-row">
                 <label htmlFor="hub-url">Hub address</label>
                 <input id="hub-url" className="field mono" placeholder="https://recallos.your-tailnet.ts.net" value={url} onChange={(e) => setUrl(e.target.value)} required autoFocus />
@@ -88,7 +98,7 @@ export function HubPanel() {
               </div>
               {error && <p className="form-error">{error}</p>}
               <button className="btn primary" disabled={busy || !url || !token} style={{ width: "100%" }}>
-                {busy ? "Connecting…" : "Connect hub"}
+                {busy ? "Connecting…" : conn.status === "disconnected" ? "Pair hub" : "Connect hub"}
               </button>
             </form>
           ) : (
@@ -108,7 +118,10 @@ export function HubPanel() {
       )}
       {mode === "live" && (
         <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
-          <button className="btn danger" onClick={() => disconnect().catch((e) => setError(errText(e)))}>
+          <button className="btn" disabled={busy} onClick={() => void run(() => reloadGraph(true))}>
+            Refresh graph
+          </button>
+          <button className="btn danger" disabled={busy} onClick={() => void run(disconnect)}>
             Disconnect this device
           </button>
         </div>

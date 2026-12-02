@@ -90,6 +90,9 @@ export const native = {
 /** Talks to the hub through the desktop shell: invoke('hub_request') returns {data, offline}. */
 export class NativeTransport implements Transport {
   readonly kind = "native" as const;
+
+  constructor(private onError?: (error: HubError) => void) {}
+
   async request<T>(method: HttpMethod, path: string, body?: unknown): Promise<TransportResult<T>> {
     try {
       const res = await invoke<{ data: T; offline?: boolean }>("hub_request", {
@@ -99,7 +102,9 @@ export class NativeTransport implements Transport {
       });
       return { data: res?.data as T, offline: !!res?.offline };
     } catch (e) {
-      throw toHubError(e);
+      const error = toHubError(e);
+      this.onError?.(error);
+      throw error;
     }
   }
 }

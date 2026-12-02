@@ -49,10 +49,35 @@ export function lineDiff(before: string, after: string, context = 3): DiffLine[]
 
 /** Parses a unified diff string (as returned by the native preview) into lines. */
 export function parseUnified(diff: string): DiffLine[] {
-  return diff
-    .split("\n")
-    .filter((l) => !l.startsWith("---") && !l.startsWith("+++") && !l.startsWith("diff ") && !l.startsWith("index "))
-    .map((l) =>
-      l.startsWith("@@") ? { kind: "hunk", text: l } : l.startsWith("+") ? { kind: "add", text: l.slice(1) } : l.startsWith("-") ? { kind: "del", text: l.slice(1) } : { kind: "ctx", text: l.startsWith(" ") ? l.slice(1) : l },
-    );
+  const lines: DiffLine[] = [];
+  let oldRemaining = 0;
+  let newRemaining = 0;
+  for (const line of diff.split("\n")) {
+    const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+    if (header) {
+      oldRemaining = Number(header[1] ?? 1);
+      newRemaining = Number(header[2] ?? 1);
+      lines.push({ kind: "hunk", text: line });
+    } else if (line === "\\ No newline at end of file" && lines.length) {
+      lines.push({ kind: "ctx", text: line });
+    } else if (oldRemaining > 0 || newRemaining > 0) {
+      const text = line.slice(1);
+      switch (line[0]) {
+        case "+":
+          newRemaining--;
+          lines.push({ kind: "add", text });
+          break;
+        case "-":
+          oldRemaining--;
+          lines.push({ kind: "del", text });
+          break;
+        case " ":
+          oldRemaining--;
+          newRemaining--;
+          lines.push({ kind: "ctx", text });
+          break;
+      }
+    }
+  }
+  return lines;
 }

@@ -257,6 +257,8 @@ impl Google {
             let mut record = self.record(&file, "file", string(&file, "name"), "webViewLink")?;
             if let Some(domain) = self.drive_scope(&file, &mut folder_cache).await? {
                 record.domain_id = domain;
+            } else if !self.folder_domains.is_empty() {
+                record.confidence = Some(0.5);
             }
             record.properties = fields(&file, &["mimeType", "modifiedTime", "parents"]);
             let document_format = match mime {

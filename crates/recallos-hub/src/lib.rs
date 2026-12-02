@@ -28,6 +28,7 @@ pub struct Hub {
     store: Arc<Mutex<Store>>,
     codex: Option<Arc<CodexRunner>>,
     codex_slots: Arc<tokio::sync::Semaphore>,
+    chat_history: Arc<Mutex<chat::History>>,
 }
 
 impl Hub {
@@ -36,6 +37,7 @@ impl Hub {
             store: Arc::new(Mutex::new(store)),
             codex: codex.map(Arc::new),
             codex_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            chat_history: Arc::default(),
         }
     }
 
@@ -70,6 +72,7 @@ impl Hub {
             .route("/v1/access/me", any(request))
             .route("/v1/access/clients", any(request))
             .route("/v1/access/clients/{id}", any(request))
+            .route("/v1/access/clients/{id}/rotate", any(request))
             .route("/v1/access/audit", any(request))
             .route("/v1/chat/stream", any(request))
             .fallback(request)

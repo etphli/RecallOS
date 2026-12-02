@@ -1,4 +1,4 @@
-import type { Change, Domain, Edge, GraphNode } from "../../api/types";
+import type { Change, Domain } from "../../api/types";
 import { useStore, type FileCard, type GraphCard } from "../../state/store";
 import { humanKey, propValue } from "../../lib/format";
 
@@ -15,101 +15,144 @@ const STATE_LABEL: Record<string, string> = {
   failed: "Couldn't apply",
 };
 
-const show = (v: unknown) => (v === undefined || v === null || v === "" ? "—" : propValue(v));
+type FieldChange = [label: string, before: unknown, after: unknown];
+type NodeTitle = (id: unknown) => string;
 
-function NodeChange({ ch, domains, title }: { ch: Change; domains: Domain[]; title: (id: string) => string }) {
-  const before = ch.before as GraphNode | null;
-  const after = ch.after as GraphNode | null;
-  const dn = (id: string) => domains.find((d) => d.id === id)?.display_name ?? id;
-  if (!before && after) {
-    return (
-      <li className="change">
-        <div className="what"><span className="verb add">New</span><strong>{after.title}</strong><span className="muted">{humanKey(after.kind)} in {dn(after.domain_id)}</span></div>
-      </li>
-    );
+const show = (value: unknown) => {
+  if (typeof value === "string") return value || '""';
+  if (value === undefined) return "—";
+  if (value === null) return "null";
+  return propValue(value);
+};
+const lock = (value: unknown) => typeof value === "boolean" ? (value ? "Locked" : "Unlocked") : undefined;
+const properties = (value: unknown): [string, unknown][] =>
+  value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : [];
+
+function namedField(label: string, before: unknown, after: unknown, name: (id: unknown) => unknown): FieldChange {
+  const oldName = name(before);
+  const newName = name(after);
+  if (before !== after && oldName === newName) {
+    return [label, `${show(oldName)} (${show(before)})`, `${show(newName)} (${show(after)})`];
   }
-  if (before && !after) {
-    return (
-      <li className="change">
-        <div className="what"><span className="verb del">Removed</span><strong>{before.title}</strong></div>
-      </li>
-    );
-  }
-  if (!before || !after) return null;
-  if (after.archived && !before.archived) {
-    return (
-      <li className="change">
-        <div className="what"><span className="verb del">Archive</span><strong>{before.title}</strong></div>
-      </li>
-    );
-  }
-  if (!after.archived && before.archived) {
-    return (
-      <li className="change">
-        <div className="what"><span className="verb add">Restore</span><strong>{after.title}</strong></div>
-      </li>
-    );
-  }
-  const rows: [string, unknown, unknown][] = [];
-  if (before.title !== after.title) rows.push(["Title", before.title, after.title]);
-  if (before.summary !== after.summary) rows.push(["Summary", before.summary, after.summary]);
-  if (before.domain_id !== after.domain_id) rows.push(["Domain", dn(before.domain_id), dn(after.domain_id)]);
-  if (before.kind !== after.kind) rows.push(["Kind", before.kind, after.kind]);
-  const keys = new Set([...Object.keys(before.properties ?? {}), ...Object.keys(after.properties ?? {})]);
-  for (const k of keys) if (JSON.stringify(before.properties?.[k]) !== JSON.stringify(after.properties?.[k])) rows.push([humanKey(k), before.properties?.[k], after.properties?.[k]]);
-  const lockOnly = !rows.length && !before.user_locked && after.user_locked;
+  return [label, oldName, newName];
+}
+
+function FieldDiff({ fields }: { fields: FieldChange[] }) {
+  const changed = fields.filter(([, before, after]) => JSON.stringify(before) !== JSON.stringify(after));
+  if (!changed.length) return null;
   return (
-    <li className="change">
-      <div className="what">
-        <span className="verb mod">{before.domain_id !== after.domain_id && rows.length === 1 ? "Move" : "Edit"}</span>
-        <strong>{title(after.id) || after.title}</strong>
-        {after.user_locked && !before.user_locked && <span className="muted">locks against sync</span>}
-        {lockOnly && <span className="muted">receives merged links</span>}
-      </div>
-      {rows.length > 0 && (
-        <div className="field-diff">
-          {rows.map(([k, a, b]) => (
-            <Row key={k} k={k} a={show(a)} b={show(b)} />
-          ))}
-        </div>
-      )}
-    </li>
+    <div className="field-diff">
+      {changed.map(([label, before, after], i) => (
+        <Row key={i} label={label} before={before} after={after} />
+      ))}
+    </div>
   );
 }
-function Row({ k, a, b }: { k: string; a: string; b: string }) {
+
+function Row({ label, before, after }: { label: string; before: unknown; after: unknown }) {
   return (
     <>
-      <span className="k">{k}</span>
-      <span>
-        {a !== "—" && <del>{a}</del>} {a !== "—" && "→ "}
-        <ins>{b}</ins>
+      <span className="k" style={{ overflowWrap: "anywhere" }}>{label}</span>
+      <span style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+        {before !== undefined && <><del>{show(before)}</del> → </>}
+        {after === undefined ? "—" : <ins>{show(after)}</ins>}
       </span>
     </>
   );
 }
 
-function EdgeChange({ ch, title }: { ch: Change; title: (id: string) => string }) {
-  const before = ch.before as Edge | null;
-  const after = ch.after as Edge | null;
-  const rel = (e: Edge) => e.relation.toLowerCase().replace(/_/g, " ");
-  if (!before && after)
-    return (
-      <li className="change">
-        <div className="what"><span className="verb add">Link</span>{title(after.from_node_id)} <span className="muted">{rel(after)}</span> {title(after.to_node_id)}</div>
-      </li>
+function NodeChange({ ch, domains }: { ch: Change; domains: Domain[] }) {
+  const { before, after } = ch;
+  const node = after ?? before;
+  if (!node) return null;
+  const domain = (id: unknown) => domains.find((d) => d.id === id)?.display_name ?? id;
+  const fields: FieldChange[] = [];
+  let verb = "Edit";
+  let tone = "mod";
+
+  if (!before) {
+    verb = "New";
+    tone = "add";
+  } else if (!after) {
+    verb = "Removed";
+    tone = "del";
+  } else if (before.archived !== after.archived) {
+    verb = after.archived ? "Archive" : "Restore";
+    tone = after.archived ? "del" : "add";
+  } else if (before.domain_id !== after.domain_id) {
+    verb = "Move";
+  }
+
+  if (before && after) {
+    fields.push(
+      ["Title", before.title, after.title],
+      namedField("Domain", before.domain_id, after.domain_id, domain),
+      ["Kind", before.kind, after.kind],
     );
-  if (before && !after)
-    return (
-      <li className="change">
-        <div className="what"><span className="verb del">Unlink</span>{title(before.from_node_id)} <span className="muted">{rel(before)}</span> {title(before.to_node_id)}</div>
-      </li>
-    );
-  if (!before || !after) return null;
+  }
+  fields.push(
+    ["Summary", before?.summary || undefined, after?.summary || undefined],
+    ["Confidence", before?.confidence, after?.confidence],
+    ["Sync lock", lock(before?.user_locked), lock(after?.user_locked)],
+  );
+  const previous = new Map(properties(before?.properties));
+  const next = new Map(properties(after?.properties));
+  for (const key of new Set([...previous.keys(), ...next.keys()])) {
+    fields.push([humanKey(key), previous.get(key), next.get(key)]);
+  }
+
   return (
     <li className="change">
       <div className="what">
-        <span className="verb mod">Re-link</span>
-        {title(after.from_node_id)} <span className="muted">{rel(after)}</span> {title(after.to_node_id)}
+        <span className={`verb ${tone}`}>{verb}</span>
+        <strong>{show(before?.title ?? node.title)}</strong>
+        {(!before || !after) && (
+          <span className="muted">{humanKey(show(node.kind))} in {show(domain(node.domain_id))}</span>
+        )}
+      </div>
+      <FieldDiff fields={fields} />
+    </li>
+  );
+}
+
+function EdgeChange({ ch, title }: { ch: Change; title: NodeTitle }) {
+  const { before, after } = ch;
+  const edge = after ?? before;
+  if (!edge) return null;
+  const relation = (value: unknown) => typeof value === "string" ? value.toLowerCase().replace(/_/g, " ") : undefined;
+  const fields: FieldChange[] = [
+    ["Weight", before?.weight, after?.weight],
+    ["Sync lock", lock(before?.user_locked), lock(after?.user_locked)],
+    ["Evidence", before?.source_id ?? undefined, after?.source_id ?? undefined],
+  ];
+  if (before && after) {
+    fields.unshift(
+      namedField("From", before.from_node_id, after.from_node_id, title),
+      ["Relation", before.relation, after.relation],
+      namedField("To", before.to_node_id, after.to_node_id, title),
+    );
+  }
+  return (
+    <li className="change">
+      <div className="what">
+        {!before ? <span className="verb add">Link</span> : !after ? <span className="verb del">Unlink</span> : <span className="verb mod">Re-link</span>}
+        {title(edge.from_node_id)} <span className="muted">{relation(edge.relation)}</span> {title(edge.to_node_id)}
+      </div>
+      <FieldDiff fields={fields} />
+    </li>
+  );
+}
+
+function EvidenceChange({ ch, title }: { ch: Change; title: NodeTitle }) {
+  const { before, after } = ch;
+  const attachment = after ?? before;
+  if (!attachment) return null;
+  return (
+    <li className="change">
+      <div className="what">
+        {after ? <span className="verb add">Attach evidence</span> : <span className="verb del">Detach evidence</span>}
+        <strong>{title(attachment.node_id)}</strong>
+        <span className="muted">{show(attachment.source_id)}</span>
       </div>
     </li>
   );
@@ -119,20 +162,28 @@ export function ChangeList({ changes }: { changes: Change[] }) {
   const nodes = useStore((s) => s.nodes);
   const domains = useStore((s) => s.domains);
   const titles = new Map<string, string>();
-  for (const ch of changes) if (ch.entity === "node") titles.set(ch.id, ((ch.after ?? ch.before) as GraphNode).title);
-  const title = (id: string) => titles.get(id) ?? nodes.get(id)?.title ?? id;
-  const nodeChanges = changes.filter((c) => c.entity === "node");
-  const edgeChanges = changes.filter((c) => c.entity === "edge");
-  const sourceMoves = changes.filter((c) => c.entity === "node_source" && c.after).length;
-  const MAX_EDGES = 8;
+  const nodeChanges = changes.filter((ch) => ch.entity === "node");
+  for (const ch of nodeChanges) {
+    const name = (ch.after ?? ch.before)?.title;
+    if (typeof name === "string") titles.set(ch.id, name);
+  }
+  const title = (id: unknown) => typeof id === "string" ? titles.get(id) ?? nodes.get(id)?.title ?? id : "—";
+  const links = changes.filter((ch) => ch.entity === "edge" || ch.entity === "node_source").map((ch, i) =>
+    ch.entity === "edge"
+      ? <EdgeChange key={i} ch={ch} title={title} />
+      : <EvidenceChange key={i} ch={ch} title={title} />
+  );
+  const visibleLinks = 8;
   return (
     <ul className="changes">
-      {nodeChanges.map((ch) => <NodeChange key={`n${ch.id}`} ch={ch} domains={domains} title={title} />)}
-      {edgeChanges.slice(0, MAX_EDGES).map((ch) => <EdgeChange key={`e${ch.id}`} ch={ch} title={title} />)}
-      {edgeChanges.length > MAX_EDGES && <li className="change muted">and {edgeChanges.length - MAX_EDGES} more link changes</li>}
-      {sourceMoves > 0 && (
+      {nodeChanges.map((ch, i) => <NodeChange key={i} ch={ch} domains={domains} />)}
+      {links.slice(0, visibleLinks)}
+      {links.length > visibleLinks && (
         <li className="change">
-          <div className="what"><span className="verb mod">Evidence</span>{sourceMoves} source{sourceMoves > 1 ? "s" : ""} move with the merge</div>
+          <details>
+            <summary>{links.length - visibleLinks} more link changes</summary>
+            <ul className="changes">{links.slice(visibleLinks)}</ul>
+          </details>
         </li>
       )}
       {!changes.length && <li className="change muted">No changes. The graph already matches.</li>}
@@ -215,7 +266,7 @@ export function FileDiffCard({ turnId, card }: { turnId: string; card: FileCard 
           ))}
         </pre>
       )}
-      {card.error && <p className="err">{card.error}</p>}
+      {card.error && (card.state === "applied" || card.state === "failed") && <p className="err">{card.error}</p>}
       <footer>
         {card.state === "ready" && (
           <>

@@ -291,7 +291,9 @@ impl Store {
         }
 
         for ((record, result), domain_id) in records.iter().zip(&results).zip(source_domains) {
-            if result.status == IngestStatus::Unchanged || record.links.is_empty() {
+            if result.status == IngestStatus::Unchanged
+                || (record.links.is_empty() && !record.links_complete)
+            {
                 continue;
             }
             if preserve_domains
@@ -299,6 +301,7 @@ impl Store {
             {
                 continue;
             }
+            let mut retained = HashSet::new();
             for link in &record.links {
                 let device = link.target.device_id.as_ref().unwrap_or(&record.device_id);
                 let connector = link
@@ -348,6 +351,7 @@ impl Store {
                         .unwrap_or_else(|| time.clone()),
                 };
                 note_edge_domains(tx, &scope, &edge, &mut journal)?;
+                retained.insert(edge.id.clone());
                 save_edge(tx, &edge)?;
                 journal.record(
                     "ingest",
@@ -356,6 +360,25 @@ impl Store {
                     before.as_ref(),
                     Some(&edge),
                 )?;
+            }
+            if record.links_complete {
+                let mut query = tx.prepare_cached(&format!(
+                    "SELECT {EDGE_COLUMNS} FROM edges e {ENDPOINTS}
+                     WHERE e.source_id=?1 AND e.from_node_id=?2 AND e.user_locked=0
+                     AND a.domain_id IN (SELECT value FROM json_each(?3))
+                     AND b.domain_id IN (SELECT value FROM json_each(?3))"
+                ))?;
+                let owned = query
+                    .query_map(
+                        params![result.source_id, result.node_id, scope.json],
+                        edge_row,
+                    )?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for stale in owned.iter().filter(|edge| !retained.contains(&edge.id)) {
+                    note_edge_domains(tx, &scope, stale, &mut journal)?;
+                    tx.execute("DELETE FROM edges WHERE id=?1", [&stale.id])?;
+                    journal.record("ingest", Entity::Edge, &stale.id, Some(stale), None)?;
+                }
             }
         }
 

@@ -15,6 +15,7 @@ import type {
   SearchResult,
   Source,
 } from "../api/types";
+import { searchWords } from "../lib/search";
 import { HubError, type HttpMethod, type Transport, type TransportResult } from "../api/transport";
 import { buildSeed, addSynthetic, type Seed } from "./seed";
 
@@ -33,6 +34,11 @@ const fail = (code: string, message: string, status: number): never => {
 
 let idSeq = 0;
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(++idSeq).toString(36)}`;
+
+function demoToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return `rcl_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
 
 /**
  * An in-memory hub that answers the documented /v1 routes with the same semantics
@@ -99,7 +105,7 @@ export class DemoHub implements Transport {
   private route(method: string, p: string[], q: URLSearchParams, body: Row | undefined, setStatus: (s: number) => void): unknown {
     if (p[0] === "health") return { status: "ok" };
     if (p[0] !== "v1") fail("not_found", "Unknown route", 404);
-    const [, a, b, c] = p;
+    const [, a, b, c, action] = p;
     const key = `${method} ${a}${b ? "/:" : ""}${c ? "/" + c : ""}`;
     switch (true) {
       case method === "GET" && a === "domains" && !b:
@@ -166,13 +172,20 @@ export class DemoHub implements Transport {
         return this.me;
       case method === "GET" && a === "access" && b === "clients":
         return { clients: this.clients };
-      case method === "POST" && a === "access" && b === "clients": {
+      case method === "POST" && a === "access" && b === "clients" && p.length === 3: {
         const input = this.clientInput(body);
         const client: Client = { id: newId("cl"), ...input, is_admin: false, last_seen_at: null };
         this.clients.push(client);
         setStatus(201);
-        const token = `rcl_${Array.from({ length: 40 }, () => "abcdefghijkmnopqrstuvwxyz23456789"[Math.floor(Math.random() * 33)]).join("")}`;
-        return { client, token };
+        return { client, token: demoToken() };
+      }
+      case a === "access" && b === "clients" && !!c && action === "rotate" && p.length === 5: {
+        if (method !== "POST") return fail("method_not_allowed", "Method not allowed", 405);
+        if (!this.me.is_admin) return fail("forbidden", "Administrator access required", 403);
+        const client = this.clients.find((x) => x.id === c && !x.is_admin
+          && x.allowed_domains.every((domain) => this.me.allowed_domains.includes(domain)));
+        if (!client) return fail("not_found", "Client not found", 404);
+        return { client, token: demoToken() };
       }
       case method === "PUT" && a === "access" && b === "clients" && !!c: {
         const cl = this.clients.find((x) => x.id === c) ?? fail("not_found", "Client not found", 404);
@@ -220,27 +233,42 @@ export class DemoHub implements Transport {
 
   search(query: string, domains?: string[], kinds?: string[], limit = 20): SearchResult[] {
     this.checkDomains(domains);
-    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-    const pool = this.visibleNodes().filter((n) => (!domains || domains.includes(n.domain_id)) && (!kinds || kinds.includes(n.kind)));
+    if (new TextEncoder().encode(query).length > 4096) fail("invalid_request", "Query exceeds 4096 bytes", 400);
+    const terms = searchWords(query).slice(0, 32);
+    const scope = new Set(domains ?? this.me.allowed_domains);
+    const pool = this.visibleNodes().filter((n) => scope.has(n.domain_id) && (!kinds?.length || kinds.includes(n.kind)));
+    const sourcesByNode = new Map<string, Source[]>();
+    for (const { node_id, source_id } of this.nodeSources.values()) {
+      const source = this.sources.get(source_id);
+      if (!source || !scope.has(source.domain_hint)) continue;
+      const sources = sourcesByNode.get(node_id);
+      if (sources) sources.push(source);
+      else sourcesByNode.set(node_id, [source]);
+    }
+    const scoreText = (text: string) => searchWords(text).filter((word) => terms.some((term) => word.startsWith(term))).length;
     const scored = pool
-      .map((n) => {
-        if (!terms.length) return { n, score: Date.parse(n.updated_at) / 1e13 };
-        const title = n.title.toLowerCase();
-        const hay = `${title} ${n.summary.toLowerCase()} ${n.kind}`;
-        let score = 0;
-        for (const t of terms) {
-          if (title === query.toLowerCase()) score += 10;
-          if (title.startsWith(t)) score += 3;
-          if (title.includes(t)) score += 2;
-          else if (hay.includes(t)) score += 0.7;
-          else score -= 1.5;
+      .map((node) => {
+        const sources = sourcesByNode.get(node.id) ?? [];
+        const titleScore = scoreText(node.title);
+        let contentScore = scoreText(node.summary);
+        for (const source of sources) {
+          if (source.domain_hint === node.domain_id) contentScore = Math.max(contentScore, scoreText(source.raw_text));
         }
-        return { n, score };
+        return { node, score: titleScore + contentScore, sources };
       })
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
+      .filter(({ score }) => !terms.length || score > 0)
+      .sort((a, b) => terms.length
+        ? b.score - a.score || a.node.id.localeCompare(b.node.id)
+        : b.node.updated_at.localeCompare(a.node.updated_at) || b.node.id.localeCompare(a.node.id))
       .slice(0, limit);
-    return scored.map(({ n, score }) => ({ node: n, score: Math.round(score * 100) / 100, sources: this.sourcesOf(n.id).slice(0, 2) }));
+    return scored.map(({ node, score, sources }) => ({
+      node,
+      score,
+      sources: [...sources]
+        .sort((a, b) => b.synced_at.localeCompare(a.synced_at) || a.id.localeCompare(b.id))
+        .slice(0, 3)
+        .map((source) => ({ ...source, raw_text: Array.from(source.raw_text).slice(0, 1024).join("") })),
+    }));
   }
 
   sourcesOf(nodeId: string) {

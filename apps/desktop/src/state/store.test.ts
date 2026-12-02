@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { services, useStore, type AssistantTurn } from "./store";
 import { DemoChatStreamer } from "../demo/demoModel";
 
@@ -65,5 +65,55 @@ describe("chat workflow end to end against the demo hub", () => {
     await useStore.getState().sendChat("archive Steam");
     expect(lastAi().status).toBe("interrupted");
     expect(lastAi().graph).toBeUndefined();
+  });
+});
+
+describe("graph refresh", () => {
+  beforeEach(async () => {
+    await useStore.getState().useDemo();
+  });
+
+  it("preserves selection and graph references when a snapshot is unchanged", async () => {
+    useStore.getState().select("g-mc", { focus: true });
+    const before = useStore.getState();
+    await before.reloadGraph();
+    const after = useStore.getState();
+    expect(after.selectedId).toBe("g-mc");
+    expect(after.focusTick).toBe(before.focusTick);
+    expect(after.nodes).toBe(before.nodes);
+    expect(after.edges).toBe(before.edges);
+    expect(after.domains).toBe(before.domains);
+    expect(after.graphVersion).toBe(before.graphVersion);
+  });
+
+  it("coalesces reads and discards a snapshot taken before an edit completed", async () => {
+    const store = useStore.getState();
+    const transport = services.hub.transport;
+    const request = transport.request.bind(transport);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let graphRequests = 0;
+    const spy = vi.spyOn(transport, "request").mockImplementation(async (method, path, body) => {
+      const result = await request(method, path, body);
+      if (path.startsWith("/v1/graph?") && ++graphRequests === 1) {
+        await held;
+      }
+      return result;
+    });
+    try {
+      const refreshing = store.reloadGraph();
+      await vi.waitFor(() => expect(graphRequests).toBe(1));
+      expect(store.reloadGraph()).toBe(refreshing);
+      expect(await store.manualEdit([{ op: "update_node", id: "g-mc", title: "Updated locally" }], "Saved")).toBe(true);
+      const midEditVersion = useStore.getState().graphVersion;
+      release();
+      await refreshing;
+      expect(useStore.getState().nodes.get("g-mc")?.title).toBe("Updated locally");
+      expect(useStore.getState().graphVersion).toBe(midEditVersion);
+      expect(graphRequests).toBe(2);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
   });
 });

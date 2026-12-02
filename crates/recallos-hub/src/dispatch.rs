@@ -243,8 +243,10 @@ pub(crate) async fn dispatch(
                 } else {
                     db.domains(&client.allowed_domains)?
                 };
-                Ok(Outcome::json(json!({"clarifications":clarifications, "domains":choices}))?
-                    .domains(Some(client.allowed_domains.clone())))
+                Ok(
+                    Outcome::json(json!({"clarifications":clarifications, "domains":choices}))?
+                        .domains(Some(client.allowed_domains.clone())),
+                )
             })
             .await
         }
@@ -294,8 +296,10 @@ pub(crate) async fn dispatch(
             let id = request.id()?;
             let input: ConnectorControl = request.json(SMALL_BODY).await?;
             with_client(hub, auth, move |db, client| {
-                Ok(Outcome::json(db.control_connector(client, &id, &input.device, None)?)?
-                    .status(StatusCode::ACCEPTED))
+                Ok(
+                    Outcome::json(db.control_connector(client, &id, &input.device, None)?)?
+                        .status(StatusCode::ACCEPTED),
+                )
             })
             .await
         }
@@ -353,6 +357,15 @@ pub(crate) async fn dispatch(
             with_client(hub, auth, move |db, client| {
                 db.delete_client(client, &id)?;
                 Ok(Outcome::empty().domains(Some(client.allowed_domains.clone())))
+            })
+            .await
+        }
+        (&Method::POST, Some("/v1/access/clients/{id}/rotate")) => {
+            let id = request.id()?;
+            with_client(hub, auth, move |db, client| {
+                let issued = db.rotate_client(client, &id)?;
+                let domains = issued.client.allowed_domains.clone();
+                Ok(Outcome::json(issued)?.domains(Some(domains)))
             })
             .await
         }

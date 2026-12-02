@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import puppeteer from "puppeteer-core";
 import { preview } from "vite";
@@ -43,7 +43,20 @@ try {
     connector: "fixture", external_id: "review", domain_id: "personal", content_hash: "fixture-v1",
     kind: "note", title: "Field survey notes", raw_text: "Synthetic field survey", confidence: 0.42,
   };
-  const { results } = await request("POST", "/v1/ingest", { records: [record] });
+  // An unnamed conversation has no source filing information. Go through the
+  // shipping connector so this check also exercises its confidence decision.
+  const exportPath = join(directory, "conversations.json");
+  const secretPath = join(directory, "token");
+  const configPath = join(directory, "worker.json");
+  await writeFile(secretPath, token, { mode: 0o600 });
+  await writeFile(exportPath, JSON.stringify([{ uuid: "review", name: "",
+    chat_messages: [{ sender: "human", text: "Field survey notes" }] }]));
+  await writeFile(configPath, JSON.stringify({ hub: origin, hub_token_file: secretPath,
+    domain: "personal", device: "ui-fixture", state_dir: join(directory, "worker-state"),
+    source: { type: "claude", path: exportPath } }));
+  execFileSync(join(dirname(hub), "recallos-pi-browser-bridge"), ["run", configPath, "--once"]);
+  const questions = (await request("GET", "/v1/clarifications")).clarifications;
+  assert.equal(questions.length, 1, "An unfiled conversation should prompt on first launch");
   ui = await preview({ build: { outDir: process.env.RECALLOS_UI_DIST ?? "dist" }, preview: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
   browser = await puppeteer.launch({
     executablePath: process.env.CHROME_PATH ?? (process.platform === "darwin"
@@ -52,11 +65,24 @@ try {
     defaultViewport: { width: 1400, height: 900 },
   });
   const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
   const errors = [];
+  const searches = [];
+  let delayedSearch;
   page.on("pageerror", error => errors.push(error.message));
   await page.exposeFunction("fixtureIPC", async (name, args) => {
     if (name === "connection_info") return { url: origin, status: "online" };
-    if (name === "hub_request") return { data: await request(args.method, args.path, args.body), offline: false };
+    if (name === "hub_request") {
+      const query = new URL(args.path, origin).searchParams;
+      if (args.path.startsWith("/v1/search?")) searches.push(query);
+      const held = delayedSearch?.query === query.get("q") ? delayedSearch : null;
+      const data = await request(args.method, args.path, args.body);
+      if (held) {
+        held.ready.resolve();
+        await held.release.promise;
+      }
+      return { data, offline: false };
+    }
     if (name === "autostart_status") return false;
     throw new Error("Unexpected native command: " + name);
   });
@@ -74,14 +100,115 @@ try {
   await page.select(prompt + " select", "school");
   await page.click(prompt + ' button[type=submit]');
   await page.waitForSelector(prompt, { hidden: true });
-  const persisted = await request("GET", "/v1/nodes/" + results[0].node_id);
+  const persisted = await request("GET", "/v1/nodes/" + questions[0].node_id);
   assert.equal(persisted.node.domain_id, "school");
   assert.equal(persisted.node.user_locked, true);
   await page.reload({ waitUntil: "networkidle0" });
   assert.equal(await page.$(prompt), null);
   assert.equal((await request("GET", "/v1/clarifications")).clarifications.length, 0);
+
+  // Import after the graph has loaded to exercise opening a search hit outside the snapshot.
+  await page.waitForSelector(".web-canvas");
+  const typedProperties = { samples: [1, "two"], approved: true, count: 4, settings: { nested: false }, code: "04" };
+  const fixtures = await request("POST", "/v1/ingest", { records: [
+    { ...record, external_id: "editable", content_hash: "editable-v1", title: "Editable fixture", confidence: 1, properties: typedProperties, raw_text: "Unique cedarmarker inside a source" },
+    { ...record, external_id: "other", content_hash: "other-v1", domain_id: "school", title: "Other fixture", confidence: 1, raw_text: "Another cedarmarker inside a source" },
+  ] });
+  const editable = fixtures.results[0].node_id;
+  await page.click(".search-trigger");
+  await page.type('.palette input[role="combobox"]', "Editable fixture");
+  await page.waitForFunction(() => document.querySelector('.palette [aria-selected=true]')?.textContent.includes("Editable fixture"));
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".palette", { hidden: true });
+  await page.click('.tabs button[title^="Tree"]');
+  await page.waitForFunction(() => document.querySelector(".doc h1")?.textContent === "Editable fixture");
+  async function property(label) {
+    const handle = await page.evaluateHandle(label => Array.from(document.querySelectorAll(".doc dt"))
+      .find(el => el.textContent === label)?.nextElementSibling?.querySelector(".editable"), label);
+    const field = handle.asElement();
+    assert.ok(field, "Missing property " + label);
+    await field.click();
+    await field.dispose();
+  }
+  const read = async () => (await request("GET", "/v1/nodes/" + editable)).node;
+
+  for (const label of ["Samples", "Approved", "Count", "Settings", "Code"]) {
+    await property(label);
+    await page.click(".doc .section-title");
+  }
+  assert.deepEqual((await read()).properties, typedProperties, "Blur must preserve unchanged properties");
+  assert.equal((await read()).user_locked, false, "Blur must not lock an untouched import");
+
+  async function edit(label, next, key = "Enter") {
+    await property(label);
+    const field = await page.waitForSelector(`.doc input[aria-label="${label}"]`);
+    await field.evaluate(el => el.select());
+    await page.keyboard.type(next);
+    assert.equal(await field.evaluate(el => el.value), next, `${label} draft`);
+    await page.keyboard.press(key);
+  }
+  await edit("Samples", '[2,"three"]');
+  await page.waitForFunction(() => document.querySelector(".doc .props").textContent.includes('[2,"three"]'));
+  await edit("Approved", "false");
+  await page.waitForFunction(() => document.querySelector(".doc .props").textContent.includes("Approvedfalse"));
+  await edit("Count", "8.5");
+  await page.waitForFunction(() => document.querySelector(".doc .props").textContent.includes("Count8.5"));
+  await edit("Settings", '{"nested":[true]}');
+  await page.waitForFunction(() => document.querySelector(".doc .props").textContent.includes('{"nested":[true]}'));
+  await edit("Code", "false");
+  await page.waitForFunction(() => document.querySelector(".doc .props").textContent.includes("Codefalse"));
+  assert.deepEqual((await read()).properties, { samples: [2, "three"], approved: false, count: 8.5, settings: { nested: [true] }, code: "false" });
+  for (const [label, input] of [["Count", "8oops"], ["Approved", "0"], ["Samples", "{}"], ["Settings", '{"nested":1e400}']]) {
+    await edit(label, input, "Tab");
+    await page.waitForSelector('.doc input[aria-invalid="true"]');
+    assert.equal(await page.$eval('.doc input[aria-invalid="true"]', el => el.value), input);
+    await page.focus('.doc input[aria-invalid="true"]');
+    await page.keyboard.press("Escape");
+  }
+  assert.deepEqual((await read()).properties, { samples: [2, "three"], approved: false, count: 8.5, settings: { nested: [true] }, code: "false" });
+
+  const input = '.palette input[role="combobox"]';
+  const empty = () => page.waitForFunction(() => document.querySelector(".palette [role=status]")?.textContent.includes("Nothing matches"));
+  await page.click('button[aria-label="Hide School in the web"]');
+  await page.click(".search-trigger");
+  await page.type(input, "cedarmarker");
+  await page.waitForSelector(".palette [role=option]");
+  assert.deepEqual(await page.$$eval(".palette [role=option] .title", options => options.map(option => option.textContent)), ["Editable fixture"]);
+  assert.ok(!searches.at(-1).get("domains").split(",").includes("school"));
+  assert.match(await page.$eval(".palette [role=option]", option => option.textContent), /Fixture.*cedarmarker inside a source/);
+  await page.screenshot({ path: "smoke-output/live-source-search.png" });
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".palette", { hidden: true });
+  await page.waitForFunction(() => document.querySelector(".doc h1")?.textContent === "Editable fixture");
+
+  const first = { query: "cedarmarker", ready: Promise.withResolvers(), release: Promise.withResolvers() };
+  delayedSearch = first;
+  await page.click(".search-trigger");
+  await page.type(input, first.query);
+  await Promise.race([first.ready.promise, delay(5000, null, { ref: false }).then(() => assert.fail("Search did not reach hub"))]);
+  await page.$eval(input, el => el.select());
+  await page.keyboard.type("notapresentterm");
+  await empty();
+  first.release.resolve();
+  delayedSearch = null;
+  await delay(100);
+  assert.equal(await page.$(".palette [role=option]"), null, "Late response must not replace the current results");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  assert.ok(await page.$(input), "Enter on an empty result list must keep the palette open");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.$eval(".search-trigger", el => document.activeElement === el), true);
+
+  for (const button of await page.$$('button[aria-label^="Hide "]')) await button.click();
+  const searchCount = searches.length;
+  await page.click(".search-trigger");
+  await page.type(input, "cedarmarker");
+  await page.waitForFunction(() => document.querySelector(".palette [role=status]")?.textContent === "No visible domains to search.");
+  await delay(200);
+  assert.equal(searches.length, searchCount, "Empty scope must not fall back to a broad hub search");
   assert.deepEqual(errors, []);
-  console.log("Live UI passed: a genuine uncertain import prompted on launch, persisted its answer and stayed resolved after reopen.");
+  console.log("Live UI passed: startup clarification, typed property persistence, and scoped source search.");
 } finally {
   await browser?.close();
   if (ui) await new Promise(resolve => ui.httpServer.close(resolve));

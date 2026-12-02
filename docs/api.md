@@ -75,16 +75,17 @@ type IngestedRecord = {
   domain_id: string; content_hash: string; raw_uri?: string | null; raw_text?: string
   metadata?: Record<string, unknown>; kind: string; title: string; summary?: string
   properties?: Record<string, unknown>; confidence?: number; embedding?: number[]
+  links_complete?: boolean
   links?: { target: SourceRef; relation: string; weight?: number }[]
 }
 type IngestResult = { source_id: string; node_id: string; status: "created" | "updated" | "unchanged" }
 ```
 
-A successful response is `{"results":IngestResult[],"batch_id":string|null}`. Revert a non-null batch ID through the batch undo endpoint. Null means the entire request was unchanged. Link targets resolve by source identity, including records in the same batch. The omitted connector and device ID inherit from the current record. An unresolved reference returns 404. Resolve and submit dependent records together when linking newly synced items.
+A successful response is `{"results":IngestResult[],"batch_id":string|null}`. Revert a non-null batch ID through the batch undo endpoint. Null means the entire request was unchanged. Link targets resolve by source identity, including records in the same batch. The omitted connector and device ID inherit from the current record. Set `links_complete` for an authoritative snapshot of a source’s outgoing relations. Missing unlocked relations owned by that source are removed within the caller’s grants and recorded for undo. Organato sends a snapshot whenever its projection changes. An unresolved reference returns 404. Resolve and submit dependent records together when linking newly synced items.
 
 ## Startup clarification
 
-An unlocked, active imported node with confidence strictly below 0.70 can prompt the user to confirm its domain. The caller needs `auto_with_undo`, access to the node's current domain, and access to at least one of its sources. A missing confidence on ingest defaults to 1.
+An unlocked, active imported node with confidence strictly below 0.70 can prompt the user to confirm its domain. The caller needs `auto_with_undo`, access to the node's current domain, and access to at least one of its sources. A missing confidence on ingest defaults to 1. Untitled Claude conversation exports and Drive files outside all configured folder rules arrive at 0.50 in the default domain. Their source remains available to inspect before deciding.
 
 | Method and path | Input | Response |
 | --- | --- | --- |
@@ -131,8 +132,11 @@ type AccessEvent = {
 | POST /v1/access/clients | `ClientInput` | `{"client":Client,"token":"..."}` (201) |
 | PUT /v1/access/clients/{id} | `ClientInput` | `Client` |
 | DELETE /v1/access/clients/{id} | | 204 |
+| POST /v1/access/clients/{id}/rotate | | `{"client":Client,"token":"..."}` (200) |
 | GET /v1/access/audit | optional `?limit=100` (max 500) | `{"events":AccessEvent[]}` |
 | POST /v1/domains | `Domain` | `Domain` (201) |
+
+An administrator can rotate a non-admin client whose domains are all within the administrator's grants. Rotation immediately invalidates the old token and returns the replacement once. The client ID, grants, write policy, audit history, and connector worker ownership are preserved.
 
 Audit returns recent authenticated requests visible to the administrator. Poll this endpoint for the access log view. The audit stores route metadata and IDs while keeping tokens, request bodies, and query text out of the log. Custom domains created over HTTP are added to the creating administrator's grants.
 
@@ -149,6 +153,6 @@ recallos-hub --database /var/lib/recallos/hub.sqlite serve --bind 127.0.0.1:8765
 
 The first command prints the new client and its bearer token as JSON. The database stores only the token hash. New Unix database files use mode 0600. Terminate TLS at the host proxy, such as Tailscale Serve. The hub listens on loopback by default.
 
-Issue narrowly scoped clients with `client create --name NAME --domains school,projects --write-policy none`. Available policy values match the JSON contract. Revoke a client locally with `client revoke --id ID`.
+Issue narrowly scoped clients with `client create --name NAME --domains school,projects --write-policy none`. Available policy values match the JSON contract. Rotate a client locally with `client rotate --id ID`. The local command also supports administrators and prints the replacement token once as JSON. Revoke a client locally with `client revoke --id ID`.
 
 To enable automatic Codex extraction and profile digests, pass `--codex-worker-client-id ID` to `serve` or set `RECALLOS_CODEX_WORKER_CLIENT_ID`. The client must be an auto writer. The worker processes one domain at a time within the client's current grants. For a graph-only server, use `serve --without-codex`.

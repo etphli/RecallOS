@@ -6,6 +6,7 @@ use crate::{
 use reqwest::{header, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -18,8 +19,19 @@ use uuid::Uuid;
 const MAX_EVENT_BYTES: usize = 1024 * 1024;
 const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Default)]
-pub(crate) struct Streams(Mutex<HashMap<Uuid, CancellationToken>>);
+pub(crate) struct Streams {
+    active: Mutex<HashMap<Uuid, CancellationToken>>,
+    file_scope: Uuid,
+}
+
+impl Default for Streams {
+    fn default() -> Self {
+        Self {
+            active: Mutex::default(),
+            file_scope: Uuid::new_v4(),
+        }
+    }
+}
 
 struct StreamRegistration<'a> {
     streams: &'a Streams,
@@ -31,7 +43,7 @@ impl Drop for StreamRegistration<'_> {
     fn drop(&mut self) {
         self.stop.cancel();
         self.streams
-            .0
+            .active
             .lock()
             .expect("stream registry lock poisoned")
             .remove(&self.id);
@@ -45,6 +57,16 @@ pub(crate) struct ChatRequest {
     node_ids: Option<Vec<String>>,
     domains: Option<Vec<String>>,
     file_id: Option<Uuid>,
+    previous_turns: Option<Vec<PreviousTurn>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PreviousTurn {
+    id: String,
+    #[serde(default)]
+    pending_graph: bool,
+    #[serde(default)]
+    pending_file: bool,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +86,9 @@ enum WireEvent {
     },
     FileProposal {
         content: String,
+    },
+    Context {
+        id: String,
     },
     Done,
     Error {
@@ -93,6 +118,9 @@ pub(crate) enum Event {
         content: String,
         preview: Preview,
     },
+    Context {
+        id: String,
+    },
     Done,
     Error {
         message: String,
@@ -108,23 +136,41 @@ pub(crate) async fn stream_chat(
     request: ChatRequest,
     on_event: Channel<Event>,
 ) -> Result<()> {
+    let registration = streams.register(id)?;
     let hub = desktop.hub().await?;
-    if request.message.len() > 64 * 1024 {
+    if request.message.len() > 8192
+        || request
+            .node_ids
+            .as_ref()
+            .is_some_and(|nodes| nodes.len() > 20)
+        || request
+            .previous_turns
+            .as_ref()
+            .is_some_and(|turns| turns.len() > 4 || turns.iter().any(|turn| turn.id.len() > 64))
+    {
         return Err(Error::new(
             "body_too_large",
-            "The chat message is too large.",
+            "The chat message or context is too large.",
         ));
     }
     let file = request.file_id.map(|id| edits.file(id)).transpose()?;
     let mut body = json!({"message": request.message});
-    if let Some(node_ids) = request.node_ids {
+    if let Some(node_ids) = &request.node_ids {
         body["node_ids"] = json!(node_ids);
     }
     if let Some(domains) = &request.domains {
         body["domains"] = json!(domains);
     }
+    if let Some(previous_turns) = request.previous_turns {
+        body["previous_turns"] = json!(previous_turns);
+    }
     if let Some(file) = &file {
         body["file"] = json!({"name": file.name, "content": file.text});
+        let mut digest = Sha256::new();
+        digest.update(streams.file_scope.as_bytes());
+        digest.update(hub.authorization.as_bytes());
+        digest.update(file.path.as_os_str().as_encoded_bytes());
+        body["file_selection"] = json!(format!("{:x}", digest.finalize()));
     }
     let body = serde_json::to_vec(&body).map_err(|_| invalid_stream())?;
     if body.len() > MAX_EVENT_BYTES {
@@ -134,19 +180,40 @@ pub(crate) async fn stream_chat(
         ));
     }
 
-    let registration = streams.register(id, &hub)?;
     let stream = async {
         if file.is_some() {
             let scope = hub.probe(&desktop.client).await?;
-            if request.domains.as_ref().is_some_and(|domains| {
-                domains
+            let domains = request.domains.as_ref().unwrap_or(&scope.allowed_domains);
+            if domains.is_empty()
+                || domains
                     .iter()
                     .any(|domain| !scope.allowed_domains.contains(domain))
-            }) {
+            {
                 return Err(Error::new(
                     "forbidden",
                     "The hub credential cannot access a requested chat domain.",
                 ));
+            }
+            for id in request.node_ids.iter().flatten() {
+                let path = format!("/v1/nodes/{id}");
+                let route = transport::Route::parse("GET", &path)?;
+                let detail = transport::hub_request(
+                    &desktop.client,
+                    &hub.origin,
+                    &hub.authorization,
+                    &route,
+                    None,
+                )
+                .await?;
+                if !detail["node"]["domain_id"]
+                    .as_str()
+                    .is_some_and(|domain| domains.iter().any(|allowed| allowed == domain))
+                {
+                    return Err(Error::new(
+                        "forbidden",
+                        "The selected chat node is outside the requested domains.",
+                    ));
+                }
             }
         }
         read_stream(&desktop.client, &hub, body, file, &edits, |event| {
@@ -160,6 +227,7 @@ pub(crate) async fn stream_chat(
     let result = tokio::select! {
         biased;
         _ = registration.stop.cancelled() => Err(cancelled()),
+        _ = hub.stopped.cancelled() => Err(cancelled()),
         result = stream => result,
     };
     if let Err(error) = &result {
@@ -171,7 +239,7 @@ pub(crate) async fn stream_chat(
 #[tauri::command]
 pub(crate) fn cancel_chat(streams: State<'_, Streams>, id: Uuid) {
     if let Some(stop) = streams
-        .0
+        .active
         .lock()
         .expect("stream registry lock poisoned")
         .get(&id)
@@ -181,15 +249,15 @@ pub(crate) fn cancel_chat(streams: State<'_, Streams>, id: Uuid) {
 }
 
 impl Streams {
-    fn register(&self, id: Uuid, hub: &Hub) -> Result<StreamRegistration<'_>> {
-        let mut streams = self.0.lock().expect("stream registry lock poisoned");
+    fn register(&self, id: Uuid) -> Result<StreamRegistration<'_>> {
+        let mut streams = self.active.lock().expect("stream registry lock poisoned");
         if streams.contains_key(&id) || streams.len() >= 8 {
             return Err(Error::new(
                 "chat_in_progress",
                 "This chat is already running or there are too many active chats.",
             ));
         }
-        let stop = hub.stopped.child_token();
+        let stop = CancellationToken::new();
         streams.insert(id, stop.clone());
         Ok(StreamRegistration {
             streams: self,
@@ -233,6 +301,7 @@ async fn read_stream(
     let mut decoder = Decoder::default();
     let mut operations = None;
     let mut file_proposal = None;
+    let mut context = None;
     while let Some(chunk) = response.chunk().await.map_err(Error::from_network)? {
         for event in decoder.feed(&chunk)? {
             match event {
@@ -243,6 +312,7 @@ async fn read_stream(
                     operations: proposed,
                 } => operations = Some(proposed),
                 WireEvent::FileProposal { content } => file_proposal = Some(content),
+                WireEvent::Context { id } => context = Some(id),
                 WireEvent::Done => {
                     if let Some(content) = file_proposal {
                         let file = file.ok_or_else(invalid_stream)?;
@@ -256,6 +326,9 @@ async fn read_stream(
                     }
                     if let Some(operations) = operations {
                         send(Event::Proposal { operations })?;
+                    }
+                    if let Some(id) = context {
+                        send(Event::Context { id })?;
                     }
                     send(Event::Done)?;
                     return Ok(());
@@ -348,6 +421,7 @@ mod tests {
             "data: {\"type\":\"private_reasoning\",\"text\":\"hidden\"}\n\n",
             "data: {\"type\":\"summary_delta\",\"text\":\"Working\",\"private\":\"hidden\"}\n\n",
             "data: {\"type\":\"proposal\",\"operations\":[{\"op\":\"archive_node\",\"id\":\"test\"}]}\n\n",
+            "data: {\"type\":\"context\",\"id\":\"opaque-id\"}\n\n",
         );
         for complete in [false, true] {
             let body = if complete {
@@ -385,7 +459,8 @@ mod tests {
             if complete {
                 result.unwrap();
                 assert_eq!(events[1]["type"], "proposal");
-                assert_eq!(events[2]["type"], "done");
+                assert_eq!(events[2], json!({"type": "context", "id": "opaque-id"}));
+                assert_eq!(events[3]["type"], "done");
             } else {
                 assert_eq!(result.unwrap_err().code, "chat_interrupted");
                 assert_eq!(events.len(), 1);

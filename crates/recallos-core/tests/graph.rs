@@ -413,3 +413,65 @@ fn background_checkpoint_is_atomic_and_refuses_locked_edits() {
         Err(Error::Conflict(_))
     ));
 }
+
+#[test]
+fn source_link_snapshot_replaces_reassigned_subject_and_undo_restores_it() {
+    let mut db = Store::in_memory().unwrap();
+    let owner = client(&mut db, &["school"], WritePolicy::AutoWithUndo, true);
+    let item = |id: &str| {
+        json!({"connector":"organato","external_id":id,"domain_id":"school",
+        "kind":"subject","title":id,"content_hash":id})
+    };
+    let assignment = |hash: &str, subject: Option<&str>| {
+        let mut value = item("assignment");
+        value["content_hash"] = json!(hash);
+        value["links_complete"] = json!(true);
+        value["links"] = json!(subject
+            .into_iter()
+            .map(|id| json!({"target":{"external_id":id},"relation":"subject"}))
+            .collect::<Vec<_>>());
+        value
+    };
+    let initial = db
+        .ingest(
+            &owner,
+            &records(json!([item("A"), item("B"), assignment("1", Some("A"))])),
+        )
+        .unwrap();
+    let id = &initial.results[2].node_id;
+    let before = db
+        .neighborhood(&owner.allowed_domains, id, 1)
+        .unwrap()
+        .edges;
+    let changed = db
+        .ingest(&owner, &records(json!([assignment("2", Some("B"))])))
+        .unwrap();
+    let after = db
+        .neighborhood(&owner.allowed_domains, id, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].to_node_id, initial.results[1].node_id);
+    let cleared = db
+        .ingest(&owner, &records(json!([assignment("3", None)])))
+        .unwrap();
+    assert!(db
+        .neighborhood(&owner.allowed_domains, id, 1)
+        .unwrap()
+        .edges
+        .is_empty());
+    db.revert(&owner, &cleared.batch_id.unwrap()).unwrap();
+    assert_eq!(
+        db.neighborhood(&owner.allowed_domains, id, 1)
+            .unwrap()
+            .edges,
+        after
+    );
+    db.revert(&owner, &changed.batch_id.unwrap()).unwrap();
+    assert_eq!(
+        db.neighborhood(&owner.allowed_domains, id, 1)
+            .unwrap()
+            .edges,
+        before
+    );
+}

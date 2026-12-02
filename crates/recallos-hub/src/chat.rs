@@ -1,3 +1,5 @@
+mod history;
+
 use crate::{with_client, Authenticated, Hub, HubResult, Incoming, Problem};
 use axum::{
     http::{HeaderValue, StatusCode},
@@ -7,12 +9,15 @@ use axum::{
     },
 };
 use futures_util::Stream;
+pub(crate) use history::History;
+use history::{CompletedTurn, ContextIds, PreviousTurn, MAX_PREVIOUS_TURNS};
 use recallos_codex::{
-    CancellationToken, CodexEvent, ContextEdge, ContextNode, ProposalRequest, ProposalTask,
-    SelectedDocument, SourceExcerpt,
+    CancellationToken, ChatTurn, CodexEvent, ContextEdge, ContextNode, ProposalRequest,
+    ProposalTask, SelectedDocument, SourceExcerpt,
 };
 use recallos_core::{Error, Graph, Operation, Search, Source, WritePolicy};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     convert::Infallible,
@@ -29,6 +34,8 @@ struct ChatInput {
     node_ids: Vec<String>,
     domains: Option<Vec<String>>,
     file: Option<SelectedFile>,
+    file_selection: Option<String>,
+    previous_turns: Option<Vec<PreviousTurn>>,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +52,7 @@ enum ChatEvent {
     TextDelta { text: String },
     Proposal { operations: Vec<Operation> },
     FileProposal { name: String, content: String },
+    Context { id: String },
     Done,
     Error { message: String },
 }
@@ -88,6 +96,18 @@ pub(crate) async fn start(
         )
         .into());
     }
+    if input.previous_turns.as_ref().is_some_and(|turns| {
+        turns.len() > MAX_PREVIOUS_TURNS || turns.iter().any(|turn| turn.id.len() > 64)
+    }) {
+        return Err(Error::Invalid("Chat accepts at most four previous turn IDs").into());
+    }
+    if input.file_selection.as_ref().is_some_and(|selection| {
+        input.file.is_none()
+            || selection.len() != 64
+            || !selection.bytes().all(|b| b.is_ascii_hexdigit())
+    }) {
+        return Err(Error::Invalid("Invalid Chat file selection").into());
+    }
     if let Some(file) = &input.file {
         if file.content.len() > 64 * 1024
             || file.content.contains('\0')
@@ -116,7 +136,25 @@ pub(crate) async fn start(
         )
     })?;
 
-    let (context, node_ids) = with_client(hub, auth, move |db, client| {
+    let file = input
+        .file
+        .as_ref()
+        .zip(input.file_selection)
+        .map(|(file, selection)| {
+            let mut digest = Sha256::new();
+            digest.update(selection);
+            digest.update(file.name.as_bytes());
+            digest.update(b"\0");
+            digest.update(file.content.as_bytes());
+            digest.finalize().into()
+        });
+    let remember = input.previous_turns.is_some() && (input.file.is_none() || file.is_some());
+    let previous = hub
+        .chat_history
+        .lock()
+        .map_err(|_| Problem::internal())?
+        .load(&auth.id, file, input.previous_turns.unwrap_or_default());
+    let (context, provenance, node_ids) = with_client(hub, auth, move |db, client| {
         let domains = input
             .domains
             .unwrap_or_else(|| client.allowed_domains.clone());
@@ -129,6 +167,9 @@ pub(crate) async fn start(
         {
             return Err(Error::Forbidden("Requested domain is outside the caller's grants").into());
         }
+        let mut scoped_client = client.clone();
+        scoped_client.allowed_domains = domains.clone();
+        let mut previous = history::scoped(previous, db, &scoped_client);
         let node_ids: BTreeSet<_> = input.node_ids.into_iter().collect();
         let mut node_ids: Vec<_> = node_ids.into_iter().collect();
         if node_ids.is_empty() {
@@ -137,11 +178,23 @@ pub(crate) async fn start(
                 limit: Some(16),
                 ..Search::default()
             };
-            node_ids = db
+            let search_ids = db
                 .search(&domains, &search)?
                 .into_iter()
-                .map(|result| result.node.id)
-                .collect();
+                .map(|result| result.node.id);
+            for id in search_ids.chain(
+                previous
+                    .iter()
+                    .rev()
+                    .flat_map(|turn| turn.node_ids.iter().cloned()),
+            ) {
+                if !node_ids.contains(&id) {
+                    node_ids.push(id);
+                }
+                if node_ids.len() == 20 {
+                    break;
+                }
+            }
             if node_ids.is_empty() {
                 node_ids = db
                     .graph(&domains, None, &[], 12)?
@@ -156,6 +209,7 @@ pub(crate) async fn start(
         let mut request = proposal_context(
             ProposalTask::Chat {
                 message: input.message,
+                history: previous.iter().map(|entry| entry.turn.clone()).collect(),
             },
             domains,
             graph,
@@ -171,11 +225,29 @@ pub(crate) async fn start(
                 node.properties.clear();
                 node.summary.clear();
             }
+            while !previous.is_empty() && serde_json::to_vec(&request)?.len() > 120 * 1024 {
+                previous.remove(0);
+                let ProposalTask::Chat { history, .. } = &mut request.task else {
+                    unreachable!()
+                };
+                history.remove(0);
+            }
             if serde_json::to_vec(&request)?.len() > 120 * 1024 {
                 return Err(Error::Invalid("Encoded Chat context is too large").into());
             }
         }
-        Ok((request, node_ids))
+        let mut provenance = ContextIds {
+            nodes: node_ids.iter().cloned().collect(),
+            sources: request
+                .sources
+                .iter()
+                .map(|source| source.id.clone())
+                .collect(),
+        };
+        for entry in previous {
+            provenance.include(&entry.context);
+        }
+        Ok((request, provenance, node_ids))
     })
     .await?;
     let (sender, receiver) = mpsc::unbounded_channel();
@@ -218,6 +290,7 @@ pub(crate) async fn start(
                 Ok(proposal) => {
                     let domains = context.allowed_domains.clone();
                     let operations = proposal.operations;
+                    let owner = client_id.clone();
                     let validation = hub
                         .run(move |db| {
                             let mut client = db.client_by_id(&client_id)?;
@@ -239,7 +312,35 @@ pub(crate) async fn start(
                         })
                         .await;
                     match validation {
-                        Ok(operations) => {
+                        Ok(operations) if !upstream.is_cancelled() => {
+                            if remember {
+                                let ProposalTask::Chat { message, .. } = &context.task else {
+                                    unreachable!()
+                                };
+                                let entry = CompletedTurn {
+                                    owner,
+                                    domains: context.allowed_domains.clone(),
+                                    context: provenance.clone(),
+                                    node_ids: node_ids.clone(),
+                                    file,
+                                    turn: ChatTurn {
+                                        message: message.clone(),
+                                        answer: proposal.message.clone(),
+                                        pending_operations: operations.clone(),
+                                        pending_replacement: proposal.file_rewrite.clone(),
+                                    },
+                                };
+                                if hub.chat_history.lock().is_ok_and(|mut history| {
+                                    history.record(event_id.clone(), entry)
+                                }) {
+                                    send(
+                                        &sender,
+                                        ChatEvent::Context {
+                                            id: event_id.clone(),
+                                        },
+                                    );
+                                }
+                            }
                             if !has_text && !proposal.message.is_empty() {
                                 send(
                                     &sender,
@@ -268,6 +369,7 @@ pub(crate) async fn start(
                                 499
                             }
                         }
+                        Ok(_) => 499,
                         Err(error) => {
                             send(
                                 &sender,
@@ -292,7 +394,12 @@ pub(crate) async fn start(
             }
         };
         if let Err(error) = hub
-            .finish(event_id, context.allowed_domains, node_ids, status)
+            .finish(
+                event_id,
+                context.allowed_domains,
+                provenance.nodes.into_iter().collect(),
+                status,
+            )
             .await
         {
             eprintln!(

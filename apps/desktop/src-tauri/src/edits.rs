@@ -6,7 +6,7 @@ use cap_std::fs::{Dir, OpenOptions};
 use serde::Serialize;
 use similar::TextDiff;
 use std::{
-    collections::HashMap,
+    collections::{hash_map::Entry, HashMap},
     ffi::OsString,
     io::Write,
     path::{Path, PathBuf},
@@ -29,7 +29,7 @@ pub(crate) struct Edits {
 
 pub(crate) struct SelectedFile {
     selected: Instant,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     dir: Dir,
     dir_identity: same_file::Handle,
     basename: OsString,
@@ -204,16 +204,33 @@ impl Edits {
         if !local_files::confirm(app, title, message).await {
             return Ok(None);
         }
-        let change = self
-            .changes
-            .lock()
-            .expect("edit changes lock poisoned")
-            .remove(&id)
-            .ok_or_else(expired)?;
-        change
+        self.replace_confirmed(id, undo).map(Some)
+    }
+
+    fn replace_confirmed(&self, id: Uuid, undo: bool) -> Result<Change> {
+        let mut changes = self.changes.lock().expect("edit changes lock poisoned");
+        let Entry::Occupied(entry) = changes.entry(id) else {
+            return Err(expired());
+        };
+        let change = entry.get();
+        if change.undo != undo || change.created.elapsed() >= HANDLE_LIFETIME {
+            return Err(expired());
+        }
+        if let Err(error) = change
             .file
-            .replace(change.before.as_bytes(), change.after.as_bytes())?;
-        Ok(Some(change))
+            .replace(change.before.as_bytes(), change.after.as_bytes())
+        {
+            if !undo {
+                entry.remove();
+            } else if error.code == "file_conflict" {
+                return Err(Error::new(
+                    "file_conflict",
+                    "Undo needs the file at its original location with the contents RecallOS wrote. Restore that version and try Undo again.",
+                ));
+            }
+            return Err(error);
+        }
+        Ok(entry.remove())
     }
 }
 
@@ -389,6 +406,60 @@ fn too_many() -> Error {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn native_preview_preserves_leading_diff_markers_in_file_content() {
+        assert_eq!(
+            diff("--- pending\n", "+++ surveyed\n").unwrap(),
+            "@@ -1 +1 @@\n---- pending\n++++ surveyed\n"
+        );
+    }
+
+    #[test]
+    fn failed_undo_keeps_the_same_handle_until_a_successful_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("notes.md");
+        fs::write(&path, "original").unwrap();
+        let edits = Edits::default();
+        let preview = edits
+            .preview(
+                Arc::new(SelectedFile::open(path.clone()).unwrap()),
+                "edited".into(),
+            )
+            .unwrap();
+        let applied = edits.replace_confirmed(preview.id, false).unwrap();
+        let undo_id = Uuid::new_v4();
+        edits.changes.lock().unwrap().insert(
+            undo_id,
+            Change {
+                file: applied.file,
+                before: applied.after,
+                after: applied.before,
+                created: Instant::now(),
+                undo: true,
+            },
+        );
+
+        fs::write(&path, "edited externally").unwrap();
+        assert_eq!(
+            edits.replace_confirmed(undo_id, true).err().unwrap().code,
+            "file_conflict"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "edited externally");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        assert_eq!(
+            edits.replace_confirmed(undo_id, true).err().unwrap().code,
+            "file_conflict"
+        );
+
+        fs::write(&path, "edited").unwrap();
+        edits.replace_confirmed(undo_id, true).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        assert_eq!(
+            edits.replace_confirmed(undo_id, true).err().unwrap().code,
+            "expired_file_handle"
+        );
+    }
 
     #[test]
     fn replaces_and_undoes_only_when_expected_bytes_match() {

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { ConnectorOverview, ConnectorStatus, ConnectorWorker } from "../../api/types";
+import { useEffect, useState } from "react";
+import type { ConnectorStatus, ConnectorWorker } from "../../api/types";
 import { isTauri, openPiViewer, watches, type Watcher } from "../../api/native";
 import { errText, services, useStore } from "../../state/store";
 import { ago } from "../../lib/format";
@@ -32,39 +32,10 @@ type Instance =
 export function ConnectorsView() {
   const mode = useStore((s) => s.mode);
   const offline = useStore((s) => s.offline);
-  const hubUrl = useStore((s) => s.conn.url);
-  const clientId = useStore((s) => s.me?.id);
-  const [overview, setOverview] = useState<ConnectorOverview | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const overview = useStore((s) => s.connectors);
+  const error = useStore((s) => s.connectorsError);
   const [open, setOpen] = useState<string | null>(null);
   const [signIn, setSignIn] = useState<Entry | null>(null);
-  const requestVersion = useRef(0);
-
-  const load = useCallback(async () => {
-    const version = ++requestVersion.current;
-    try {
-      const next = await services.hub.connectorOverview();
-      if (version !== requestVersion.current) return;
-      setOverview(next);
-      setError(null);
-    } catch (e) {
-      if (version === requestVersion.current) setError(errText(e));
-    }
-  }, []);
-
-  useEffect(() => {
-    setOverview(null);
-    setError(null);
-    setOpen(null);
-    setSignIn(null);
-    void load();
-    const timer = setInterval(load, 5000);
-    return () => {
-      requestVersion.current += 1;
-      clearInterval(timer);
-    };
-  }, [load, mode, hubUrl, clientId]);
-
   const groups: { where: Where; title: string }[] = [
     { where: "pi", title: "Network sources and exports" },
     { where: "device", title: "Files" },
@@ -103,7 +74,7 @@ export function ConnectorsView() {
                     setupState={overview ? "No worker reported" : stale ? "Status unavailable" : "Checking…"}
                     readOnly={stale || mode !== "live"} open={open === key}
                     onToggle={() => setOpen(open === key ? null : key)}
-                    onSignIn={() => setSignIn(entry)} refresh={load}
+                    onSignIn={() => setSignIn(entry)}
                   />
                 );
               }))}
@@ -116,7 +87,7 @@ export function ConnectorsView() {
   );
 }
 
-function ConnectorRow({ entry, instance, setupState, readOnly, open, onToggle, onSignIn, refresh }: {
+function ConnectorRow({ entry, instance, setupState, readOnly, open, onToggle, onSignIn }: {
   entry: Entry;
   instance: Instance;
   setupState: string;
@@ -124,7 +95,6 @@ function ConnectorRow({ entry, instance, setupState, readOnly, open, onToggle, o
   open: boolean;
   onToggle: () => void;
   onSignIn: () => void;
-  refresh: () => Promise<void>;
 }) {
   const domains = useStore((s) => s.domains);
   const toast = useStore((s) => s.toast);
@@ -146,19 +116,22 @@ function ConnectorRow({ entry, instance, setupState, readOnly, open, onToggle, o
 
   const update = async (domain?: string) => {
     if (!worker || busy) return;
+    const hub = services.hub;
+    const workspace = useStore.getState().workspaceVersion;
+    const current = () => useStore.getState().workspaceVersion === workspace;
     setBusy(true);
     try {
       if (domain !== undefined) {
-        await services.hub.setConnectorDomain(worker, domain);
-        toast(`Default for new items saved to ${domainName(domain)}`, "success");
+        await hub.setConnectorDomain(worker, domain);
+        if (current()) toast(`Default for new items saved to ${domainName(domain)}`, "success");
       } else {
-        await services.hub.requestConnectorSync(worker);
-        toast(`Sync queued for ${worker.device}`);
+        await hub.requestConnectorSync(worker);
+        if (current()) toast(`Sync queued for ${worker.device}`);
       }
     } catch (e) {
-      toast(errText(e), "error");
+      if (current()) toast(errText(e), "error");
     } finally {
-      await refresh();
+      if (current()) await useStore.getState().refreshConnectors(true);
       setBusy(false);
     }
   };
@@ -209,11 +182,10 @@ function ConnectorDetail({ entry, instance }: { entry: Entry; instance: Instance
       <div className="grid">
         <div>
           <h4>How it connects</h4>
-          <p style={{ margin: 0 }}>{entry.auth}. {entry.reauth === "microsoft"
-            ? "The Pi browser keeps its session in an encrypted vault when locked. Graph and hub tokens may be stored in private files."
-            : entry.where === "pi"
-              ? "Worker credentials may be stored in private token files. Use encrypted storage for protection at rest."
-              : "Files are read by the device that runs the watcher and uploaded to your hub."}</p>
+          <p style={{ margin: 0 }}>{entry.auth}. {entry.where === "pi"
+            ? "For encrypted hub and provider credentials, set credential_key_file in the worker config and import or migrate the credential files."
+            : "Files are read by the device that runs the watcher and uploaded to your hub."}</p>
+          {entry.reauth === "microsoft" && <p className="muted">The Pi browser keeps its session in an encrypted vault when locked.</p>}
           {instance.kind === "legacy" && <p className="muted">This report has no worker ID. Upgrade the worker to manage it here.</p>}
           {worker && !worker.available_domains.length && <p className="muted">Changing settings and requesting a sync require a hub administrator with write access and matching domain grants.</p>}
           {worker && !worker.worker_authorized && <p className="muted">Check the worker token’s write permission and domain grants.</p>}

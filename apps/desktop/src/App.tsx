@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { services, useStore, type View } from "./state/store";
+import { Fragment, useEffect, useMemo } from "react";
+import { useStore, type View } from "./state/store";
 import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
 import { Explorer } from "./components/Explorer";
@@ -16,6 +16,7 @@ import { AccessDock, AccessView } from "./views/access/AccessView";
 
 const ORDER: View[] = ["web", "tree", "chat", "connectors", "access"];
 const WITH_EXPLORER = new Set<View>(["web", "tree", "chat"]);
+const GRAPH_REFRESH_MS = 15000;
 
 export function App() {
   const booted = useStore((s) => s.booted);
@@ -26,43 +27,54 @@ export function App() {
   const loadError = useStore((s) => s.loadError);
   const loading = useStore((s) => s.loading);
   const reloadGraph = useStore((s) => s.reloadGraph);
+  const workspaceVersion = useStore((s) => s.workspaceVersion);
+  const connectors = useStore((s) => s.connectors);
+  const refreshConnectors = useStore((s) => s.refreshConnectors);
   const stats = useWebStats();
-  const [needs, setNeeds] = useState(0);
+  const { needs, syncing } = useMemo(() => {
+    const workers = connectors?.workers ?? [];
+    const managed = new Set(workers.map((worker) => worker.connector));
+    const legacy = (connectors?.connectors ?? []).filter((source) => !managed.has(source.connector) && source.status !== "connected");
+    const attention = workers.filter((worker) =>
+      !worker.worker_authorized || worker.activity === "expired" ||
+      (worker.continuous && !worker.online) ||
+      (worker.last_run && worker.last_run.status !== "connected"),
+    );
+    return {
+      needs: legacy.length + attention.length,
+      syncing: workers.some((worker) => worker.activity === "queued" || worker.activity === "running"),
+    };
+  }, [connectors]);
 
   useEffect(() => {
     void boot();
   }, [boot]);
 
-  // Connectors needing attention, for the tab count.
   useEffect(() => {
     if (!booted) return;
-    let active = true;
-    const load = async () => {
-      try {
-        const { workers, connectors } = await services.hub.connectorOverview();
-        if (!active) return;
-        const managed = new Set(workers.map(worker => worker.connector));
-        const legacy = connectors.filter(source => !managed.has(source.connector) && source.status !== "connected");
-        const attention = workers.filter(worker =>
-          !worker.worker_authorized || worker.activity === "expired" ||
-          (worker.continuous && !worker.online) ||
-          (worker.last_run && worker.last_run.status !== "connected"),
-        );
-        setNeeds(legacy.length + attention.length);
-      } catch {
-        if (active) setNeeds(0);
-      }
-    };
-    void load();
-    const timer = setInterval(load, 60000);
-    return () => { active = false; clearInterval(timer); };
-  }, [booted, mode, view]);
+    void refreshConnectors();
+    if (mode !== "live") return;
+    const timer = setInterval(() => void refreshConnectors(), syncing || view === "connectors" ? 5000 : 30000);
+    return () => clearInterval(timer);
+  }, [booted, mode, view, syncing, workspaceVersion, refreshConnectors]);
 
   useEffect(() => {
-    if (mode !== "live") return;
-    const t = setInterval(() => void useStore.getState().refreshConnection(), 30000);
-    return () => clearInterval(t);
-  }, [mode]);
+    if (!booted || mode !== "live") return;
+    const refresh = () => { void reloadGraph(); };
+    const foreground = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    const timer = setInterval(refresh, GRAPH_REFRESH_MS);
+    window.addEventListener("focus", foreground);
+    window.addEventListener("online", refresh);
+    document.addEventListener("visibilitychange", foreground);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", foreground);
+      window.removeEventListener("online", refresh);
+      document.removeEventListener("visibilitychange", foreground);
+    };
+  }, [booted, mode, reloadGraph]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -86,20 +98,22 @@ export function App() {
       <TopBar attention={{ connectors: needs }} />
       {mode === "live" && offline && (
         <div className="notice" role="status">
-          <span>The hub isn't reachable. You're seeing the last synced graph from this device's encrypted cache; edits need the hub.</span>
-          <button className="btn small" onClick={() => reloadGraph()}>Retry</button>
+          <span>{loadError || loading
+            ? "The hub isn't reachable and a cached graph isn't available yet."
+            : "The hub isn't reachable. You're seeing the last synced graph. Edits need the hub."}</span>
+          <button className="btn small" onClick={() => reloadGraph(true)}>Retry</button>
         </div>
       )}
       <div className="workspace" data-view={view} data-rail={WITH_EXPLORER.has(view) || undefined} data-dock={!!dock || undefined}>
-        {!booted ? (
+        {!booted || loading ? (
           <div className="loading">Opening your graph</div>
-        ) : loadError && !loading ? (
+        ) : loadError ? (
           <div className="loading">
             <p>Couldn't load the graph: {loadError}</p>
             <button className="btn" onClick={() => reloadGraph()}>Try again</button>
           </div>
         ) : (
-          <>
+          <Fragment key={workspaceVersion}>
             {WITH_EXPLORER.has(view) && <Explorer />}
             <main className="main">
               {/* The web stays mounted so its layout and camera survive tab switches. */}
@@ -112,14 +126,14 @@ export function App() {
               {view === "access" && <div className="pane scroll"><AccessView /></div>}
             </main>
             {dock}
-          </>
+          </Fragment>
         )}
         <HubPanel />
       </div>
       <StatusBar fps={stats.fps} settling={stats.settling} />
-      <CommandPalette />
+      <CommandPalette key={`palette-${workspaceVersion}`} />
       <Toasts />
-      <StartupClarification />
+      <StartupClarification key={`clarification-${workspaceVersion}`} />
     </div>
   );
 }

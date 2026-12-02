@@ -24,7 +24,12 @@ jobs:
           node-version: 24
       - name: Open a real hub workspace and resolve an uncertain import
         working-directory: apps/desktop
-        run: npm ci && npm run build && node scripts/live-hub.mjs
+        run: |
+          npm ci
+          npm run build
+          node scripts/live-hub.mjs
+          node scripts/live-refresh.mjs
+          node scripts/chat-followup.mjs
   app:
     strategy:
       fail-fast: false
@@ -86,22 +91,18 @@ jobs:
           try {
             $app = Get-ChildItem "$env:ProgramFiles/RecallOS" -Filter recallos-desktop.exe -Recurse | Select-Object -First 1
             if (!$app) { throw 'The installer did not produce an application executable' }
-            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-address=127.0.0.1 --remote-debugging-port=19422'
+            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility=complete'
             $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'recallos-webview-fixture'
             Write-Host "Launching $($app.FullName)"
-            $override = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
-            New-Item -Path $override -Force | Out-Null
-            New-ItemProperty $override -Name $app.Name -Value $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -Force | Out-Null
             $process = Start-Process $app.FullName -PassThru
             Start-Sleep -Seconds 6
             if ($process.HasExited) { throw "Application exited $($process.ExitCode)" }
-            node scripts/windows-installed.mjs
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/windows-installed.ps1 -AppProcessId $process.Id
             if ($LASTEXITCODE -ne 0) { throw 'The installed app failed its WebView2 test' }
           } catch {
             Get-Process recallos-desktop,msedgewebview2 -ErrorAction SilentlyContinue | Select-Object Name,Id,SessionId,MainWindowTitle | Out-Host
             throw
           } finally {
-            if ($override -and $app) { Remove-ItemProperty $override -Name $app.Name -ErrorAction SilentlyContinue }
             if ($process -and !$process.HasExited) { Stop-Process -Id $process.Id }
             Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /norestart" -Wait
           }

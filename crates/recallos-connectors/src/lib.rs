@@ -55,6 +55,8 @@ pub struct IngestedRecord {
     pub device_id: String,
     pub domain_id: String,
     pub content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
     pub kind: String,
     pub title: String,
     pub raw_text: String,
@@ -63,6 +65,8 @@ pub struct IngestedRecord {
     pub properties: Map<String, Value>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub links: Vec<SourceLink>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub links_complete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -91,6 +95,7 @@ impl IngestedRecord {
             device_id: scope.device.clone(),
             domain_id: scope.domain.clone(),
             content_hash: String::new(),
+            confidence: None,
             kind: kind.into(),
             title: if title.is_empty() {
                 "Untitled".into()
@@ -102,6 +107,7 @@ impl IngestedRecord {
             metadata: Map::new(),
             properties: Map::new(),
             links: Vec::new(),
+            links_complete: connector == "organato",
         }
     }
 

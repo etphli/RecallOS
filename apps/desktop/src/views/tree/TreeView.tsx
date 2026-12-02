@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useStore } from "../../state/store";
 import { useNeighborhood } from "../../components/useNeighborhood";
 import { LinkList, linkRows, NodeMeta, SourceCard } from "../../components/NodeParts";
@@ -15,7 +15,7 @@ export function TreeView() {
         <p className="muted">Titles, summaries and properties are editable here. Your edits lock those fields so a later sync won't overwrite them.</p>
       </div>
     );
-  return <Document id={selectedId} />;
+  return <Document key={selectedId} id={selectedId} />;
 }
 
 /** Right dock in the Tree view: backlinks, outgoing links and provenance. */
@@ -26,37 +26,85 @@ export function TreeDock() {
   return <SidePane id={selectedId} />;
 }
 
+type Field = { kind: "title" | "summary" } | { kind: "property"; key: string; initial: string; type: ReturnType<typeof propertyType> };
+
+function propertyText(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+function propertyType(value: unknown) {
+  if (value === null) return "null";
+  return Array.isArray(value) ? "array" : typeof value;
+}
+
+function readProperty(draft: string, current: unknown): unknown {
+  if (typeof current === "string") return draft;
+  const type = propertyType(current);
+  try {
+    const value: unknown = JSON.parse(draft, (_key, entry: unknown) => {
+      if (typeof entry === "number" && !Number.isFinite(entry)) throw new Error("Number out of range");
+      return entry;
+    });
+    if (propertyType(value) === type) return value;
+  } catch {
+    // The draft stays open so the user can correct it.
+  }
+  const expected = { array: "a JSON array", object: "a JSON object", number: "a finite number", boolean: "true or false" };
+  throw new Error(`Enter ${type === "array" || type === "object" || type === "number" || type === "boolean" ? expected[type] : "a valid value"}.`);
+}
+
 function Document({ id }: { id: string }) {
   const node = useStore((s) => s.nodes.get(id))!;
   const domains = useStore((s) => s.domains);
   const manualEdit = useStore((s) => s.manualEdit);
   const setView = useStore((s) => s.setView);
   const setDraftContext = useStore((s) => s.setDraftContext);
-  const [editing, setEditing] = useState<null | "title" | "summary" | string>(null);
+  const [editing, setEditing] = useState<Field | null>(null);
   const [draft, setDraft] = useState("");
+  const [propertyError, setPropertyError] = useState("");
   const [newKey, setNewKey] = useState("");
   const [newVal, setNewVal] = useState("");
 
-  useEffect(() => setEditing(null), [id]);
-
-  const begin = (field: string, value: string) => {
+  const begin = (field: Field, value: string) => {
     setEditing(field);
     setDraft(value);
+    setPropertyError("");
   };
   const commit = async () => {
     const field = editing;
-    setEditing(null);
     if (!field) return;
-    if (field === "title") {
+    if (field.kind === "property") {
+      if (draft === field.initial) {
+        setEditing(null);
+        return;
+      }
+      const current = node.properties[field.key];
+      if (propertyType(current) !== field.type) {
+        setPropertyError("This property changed type while you were editing. Press Esc and reopen it.");
+        return;
+      }
+      let value: unknown;
+      try {
+        value = readProperty(draft, current);
+      } catch (error) {
+        setPropertyError(error instanceof Error ? error.message : "Enter a valid value.");
+        return;
+      }
+      setEditing(null);
+      if (propertyText(value) !== propertyText(current)) {
+        await manualEdit([{ op: "update_node", id, properties: { [field.key]: value } }], `${humanKey(field.key)} saved`);
+      }
+      return;
+    }
+    setEditing(null);
+    if (field.kind === "title") {
       if (draft.trim() && draft.trim() !== node.title) await manualEdit([{ op: "update_node", id, title: draft.trim() }], "Title saved");
-    } else if (field === "summary") {
-      if (draft !== node.summary) await manualEdit([{ op: "update_node", id, summary: draft }], "Summary saved");
     } else {
-      const key = field.slice(5);
-      if (String(node.properties[key] ?? "") !== draft) await manualEdit([{ op: "update_node", id, properties: { [key]: draft === "" ? null : draft } }], `${humanKey(key)} saved`);
+      if (draft !== node.summary) await manualEdit([{ op: "update_node", id, summary: draft }], "Summary saved");
     }
   };
   const keys = (e: React.KeyboardEvent, multiline = false) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === "Escape") setEditing(null);
     if (e.key === "Enter" && (!multiline || e.metaKey || e.ctrlKey)) {
       e.preventDefault();
@@ -68,24 +116,27 @@ function Document({ id }: { id: string }) {
     <article className="doc">
       <div className="doc-inner">
         <NodeMeta node={node} domains={domains} />
-        {editing === "title" ? (
+        {editing?.kind === "title" ? (
           <input className="field" style={{ font: "650 32px var(--display)", marginBottom: 14 }} autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => keys(e)} aria-label="Title" />
         ) : (
-          <h1 className="editable" tabIndex={0} onClick={() => begin("title", node.title)} onKeyDown={(e) => e.key === "Enter" && begin("title", node.title)} title="Click to edit">
+          <h1 className="editable" tabIndex={0} onClick={() => begin({ kind: "title" }, node.title)} onKeyDown={(e) => e.key === "Enter" && begin({ kind: "title" }, node.title)} title="Click to edit">
             {node.title}
           </h1>
         )}
-        {editing === "summary" ? (
+        {editing?.kind === "summary" ? (
           <textarea className="field" rows={5} autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => keys(e, true)} aria-label="Summary" />
         ) : (
-          <p className="summary editable" tabIndex={0} onClick={() => begin("summary", node.summary)} onKeyDown={(e) => e.key === "Enter" && begin("summary", node.summary)} title="Click to edit">
+          <p className="summary editable" tabIndex={0} onClick={() => begin({ kind: "summary" }, node.summary)} onKeyDown={(e) => e.key === "Enter" && begin({ kind: "summary" }, node.summary)} title="Click to edit">
             {node.summary || <span className="muted">Add a summary…</span>}
           </p>
         )}
         <h3 className="section-title" style={{ marginTop: 28 }}>Properties</h3>
         <dl className="props">
           {Object.entries(node.properties).filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => (
-            <PropRow key={k} k={k} v={v} editing={editing === `prop:${k}`} draft={draft} setDraft={setDraft} begin={() => begin(`prop:${k}`, typeof v === "string" ? v : JSON.stringify(v))} commit={commit} keys={keys} />
+            <PropRow key={k} k={k} v={v} editing={editing?.kind === "property" && editing.key === k} draft={draft} error={propertyError} setDraft={(value) => { setDraft(value); setPropertyError(""); }} begin={() => {
+              const initial = propertyText(v);
+              begin({ kind: "property", key: k, initial, type: propertyType(v) }, initial);
+            }} commit={commit} keys={keys} />
           ))}
         </dl>
         <form
@@ -143,6 +194,7 @@ function PropRow(p: {
   v: unknown;
   editing: boolean;
   draft: string;
+  error: string;
   setDraft: (s: string) => void;
   begin: () => void;
   commit: () => void;
@@ -153,10 +205,13 @@ function PropRow(p: {
       <dt>{humanKey(p.k)}</dt>
       <dd>
         {p.editing ? (
-          <input className="field" autoFocus value={p.draft} onChange={(e) => p.setDraft(e.target.value)} onBlur={p.commit} onKeyDown={p.keys} aria-label={humanKey(p.k)} />
+          <>
+            <input className="field" autoFocus value={p.draft} onChange={(e) => p.setDraft(e.target.value)} onBlur={p.commit} onKeyDown={p.keys} aria-label={humanKey(p.k)} aria-invalid={!!p.error} aria-describedby={p.error ? "property-edit-error" : undefined} />
+            {p.error && <div id="property-edit-error" className="form-error" role="alert">{p.error}</div>}
+          </>
         ) : (
           <span className="editable" tabIndex={0} onClick={p.begin} onKeyDown={(e) => e.key === "Enter" && p.begin()} title="Click to edit">
-            {propValue(p.v)}
+            {propValue(p.v) || <span className="muted">Empty text</span>}
           </span>
         )}
       </dd>

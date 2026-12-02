@@ -164,9 +164,12 @@ function Composer() {
 
   const pickFile = async () => {
     if (native) {
+      const { workspaceVersion } = useStore.getState();
       try {
         const f = await nativeFiles.pick();
-        if (f) setAttached({ fileId: f.fileId, path: f.path, name: f.name, text: f.text, demo: false });
+        if (f && workspaceVersion === useStore.getState().workspaceVersion) {
+          setAttached({ fileId: f.fileId, path: f.path, name: f.name, text: f.text, demo: false });
+        }
       } catch (e) {
         toast(errText(e), "error");
       }
@@ -231,7 +234,11 @@ function Composer() {
               e.target.value = "";
               if (!f) return;
               if (f.size > 256 * 1024) return toast("Pick a text file under 256 KB.", "error");
-              setAttached({ fileId: `demo-file-${Date.now()}`, path: null, name: f.name, text: await f.text(), demo: true });
+              const { workspaceVersion } = useStore.getState();
+              const text = await f.text();
+              if (workspaceVersion === useStore.getState().workspaceVersion) {
+                setAttached({ fileId: `demo-file-${Date.now()}`, path: null, name: f.name, text, demo: true });
+              }
             }}
           />
           <span className="grow" />
@@ -247,6 +254,7 @@ export function ChatSide() {
   const turns = useStore((s) => s.turns);
   const me = useStore((s) => s.me);
   const mode = useStore((s) => s.mode);
+  const workspace = useStore((s) => s.workspaceVersion);
   const applyChanges = useStore((s) => s.applyChanges);
   const toast = useStore((s) => s.toast);
   const clear = useStore((s) => s.clearChat);
@@ -283,9 +291,11 @@ export function ChatSide() {
                   onClick={async () => {
                     try {
                       const b = await services.hub.applyProposal(p.id);
+                      if (useStore.getState().workspaceVersion !== workspace) return;
                       applyChanges(b.changes);
                       toast("Proposal applied", "success");
                     } catch (e) {
+                      if (useStore.getState().workspaceVersion !== workspace) return;
                       toast(errText(e), "error");
                     }
                     void load();
@@ -299,9 +309,10 @@ export function ChatSide() {
                     try {
                       await services.hub.rejectProposal(p.id);
                     } catch (e) {
+                      if (useStore.getState().workspaceVersion !== workspace) return;
                       toast(errText(e), "error");
                     }
-                    void load();
+                    if (useStore.getState().workspaceVersion === workspace) void load();
                   }}
                 >
                   Reject

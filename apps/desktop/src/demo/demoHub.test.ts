@@ -86,6 +86,25 @@ describe("demo hub follows docs/api.md semantics", () => {
     expect(nb.nodes.every((n) => n.domain_id === "school")).toBe(true); // never traverses into personal ("You")
   });
 
+  it("searches source text with domain and kind scope, including after a node moves", async () => {
+    const { demo, hub } = setup();
+    const results = await hub.search("submiss", { domains: ["school"], kinds: ["assignment"] });
+    expect(results.map(({ node }) => node.id)).toContain("a-chem");
+    expect(results.find(({ node }) => node.id === "a-chem")?.sources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ connector: "canvas", raw_text: expect.stringContaining("Submission type") }),
+    ]));
+    expect(await hub.search("submiss", { domains: ["personal"] })).toEqual([]);
+    const request = vi.spyOn(demo, "request");
+    expect(await hub.search("submiss", { domains: [] })).toEqual([]);
+    expect(request).not.toHaveBeenCalled();
+    request.mockRestore();
+
+    await hub.apply([{ op: "move_node_domain", id: "a-chem", domain_id: "personal" }]);
+    expect((await hub.search("submiss")).map(({ node }) => node.id)).not.toContain("a-chem");
+    const moved = await hub.search("practical", { domains: ["personal"] });
+    expect(moved.find(({ node }) => node.id === "a-chem")?.sources).toEqual([]);
+  });
+
   it("issues a token once and lists clients", async () => {
     const { hub } = setup();
     const { client, token } = await hub.createClient({ name: "claude-desktop", allowed_domains: ["school"], write_policy: "propose_only" });

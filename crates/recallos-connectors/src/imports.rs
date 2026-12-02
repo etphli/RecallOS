@@ -292,6 +292,10 @@ fn claude(bytes: &[u8], scope: &Scope) -> Result<SyncResult> {
             "note",
             string(&conversation, "name"),
         );
+        let unfiled = string(&conversation, "name").trim().is_empty();
+        if unfiled {
+            record.confidence = Some(0.5);
+        }
         record.properties = fields(&conversation, &["created_at", "updated_at"]);
         for message in list(&conversation, "chat_messages")? {
             let text = string(message, "text");
@@ -305,6 +309,16 @@ fn claude(bytes: &[u8], scope: &Scope) -> Result<SyncResult> {
                 );
             } else {
                 blocks.push(text);
+            }
+            if unfiled
+                && record.raw_text.is_empty()
+                && let Some(line) = blocks
+                    .iter()
+                    .flat_map(|text| text.lines())
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+            {
+                record.title = crate::bounded(line, 100);
             }
             if blocks.iter().any(|text| !text.trim().is_empty()) {
                 record.raw_text.push_str(string(message, "sender"));

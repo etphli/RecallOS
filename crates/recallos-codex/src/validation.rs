@@ -364,6 +364,7 @@ mod tests {
 
         let chat = request(ProposalTask::Chat {
             message: "Update my note".into(),
+            history: Vec::new(),
         });
         let approved_shape = draft(&chat, ops, Value::Null).unwrap();
         assert_eq!(
@@ -392,6 +393,7 @@ mod tests {
     fn source_scope_and_file_identity_are_checked() {
         let mut chat = request(ProposalTask::Chat {
             message: "Update the note".into(),
+            history: Vec::new(),
         });
         chat.sources.push(SourceExcerpt {
             id: "secret".into(),
