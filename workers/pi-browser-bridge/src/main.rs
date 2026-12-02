@@ -1,11 +1,13 @@
 mod config;
 mod oauth;
+mod secrets;
 
 use std::{path::Path, time::Duration};
 
-use config::{Config, Source, State, secret};
+use config::{Config, Source, State};
 use recallos_connectors::{ApiClient, Error, IngestedRecord, files::LocalFiles};
 use reqwest::Method;
+use secrets::{Secrets, generate_key};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -14,6 +16,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 
 const BATCH_BYTES: usize = 512 * 1024;
 const BATCH_RECORDS: usize = 50;
+const COMMANDS: &str = "  run CONFIG [--once]\n  authorize CONFIG\n  credential-keygen KEY_FILE\n  credential-import CONFIG CREDENTIAL_FILE < PRIVATE_INPUT\n  credential-migrate CONFIG CREDENTIAL_FILE";
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
@@ -30,7 +33,7 @@ async fn command() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
         [help] if help == "--help" || help == "-h" => {
-            println!("RecallOS connector worker\n\n  run CONFIG [--once]\n  authorize CONFIG");
+            println!("RecallOS connector worker\n\n{COMMANDS}");
             Ok(())
         }
         [command, path] if command == "run" => run(&Config::read(Path::new(path))?, false).await,
@@ -39,16 +42,34 @@ async fn command() -> Result<()> {
         }
         [command, path] if command == "authorize" => {
             let config = Config::read(Path::new(path))?;
+            let secrets = Secrets::open(config.credential_key_file.as_deref())?;
             let (provider, credential) = config
                 .source
                 .oauth()
                 .ok_or("This source has no browser consent flow")?;
             let _state = State::open(&config)?;
-            provider.authorize(credential).await?;
+            provider.authorize(credential, &secrets).await?;
             println!("Authorization saved.");
             Ok(())
         }
-        _ => Err("Usage: recallos-pi-browser-bridge run CONFIG [--once] | authorize CONFIG".into()),
+        [command, key] if command == "credential-keygen" => generate_key(Path::new(key)),
+        [command, config, path]
+            if command == "credential-import" || command == "credential-migrate" =>
+        {
+            let config = Config::read(Path::new(config))?;
+            let path = Path::new(path);
+            if !config.credential_paths().contains(&path) {
+                return Err("Use a credential file path from the worker config".into());
+            }
+            let secrets = Secrets::open(config.credential_key_file.as_deref())?;
+            let _state = State::open(&config)?;
+            if command == "credential-import" {
+                secrets.import(path)
+            } else {
+                secrets.migrate(path)
+            }
+        }
+        _ => Err(format!("Usage: recallos-pi-browser-bridge <command>\n{COMMANDS}").into()),
     }
 }
 
@@ -60,7 +81,8 @@ struct Plan {
 
 async fn run(config: &Config, once: bool) -> Result<()> {
     let state = State::open(config)?;
-    let hub = ApiClient::new(&config.hub, secret(&config.hub_token_file)?)?;
+    let secrets = Secrets::open(config.credential_key_file.as_deref())?;
+    let hub = ApiClient::new(&config.hub, secrets.read(&config.hub_token_file)?)?;
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).map_err(|_| "Could not create worker session ID")?;
     let session = format!("{:032x}", u128::from_be_bytes(random));
@@ -96,7 +118,10 @@ async fn run(config: &Config, once: bool) -> Result<()> {
                 domain_id,
                 run_id: Some(run_id),
             }) => {
-                let result = sync(&hub, config, &state, &state_key, domain_id, &run_id).await;
+                let result = sync(
+                    &hub, config, &state, &secrets, &state_key, domain_id, &run_id,
+                )
+                .await;
                 if once {
                     return result;
                 }
@@ -161,6 +186,7 @@ async fn sync(
     hub: &ApiClient,
     config: &Config,
     state: &State,
+    secrets: &Secrets,
     state_key: &str,
     domain_id: String,
     run_id: &str,
@@ -171,7 +197,7 @@ async fn sync(
             .map_err(|error| ("error", "Could not read the worker cursor.", error))?;
         let source = config
             .source
-            .connector(config.scope(domain_id))
+            .connector(config.scope(domain_id), secrets)
             .await
             .map_err(source_error)?;
         let synced = source

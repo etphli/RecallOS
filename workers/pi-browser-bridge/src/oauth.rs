@@ -1,4 +1,5 @@
 use std::{
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -16,10 +17,7 @@ use sha2::{Digest, Sha256};
 use tokio::{net::TcpListener, sync::oneshot};
 use url::Url;
 
-use crate::{
-    Result,
-    config::{Credential, secret, write_private},
-};
+use crate::{Result, config::Credential, secrets::Secrets};
 
 #[derive(Clone, Copy)]
 pub enum OAuthProvider {
@@ -57,36 +55,30 @@ impl OAuthProvider {
         Ok((Url::parse(&authorize)?, Url::parse(&token)?, scope))
     }
 
-    pub async fn access_token(self, credential: &Credential) -> Result<String> {
-        let Credential::OAuth {
-            client_id,
-            client_secret_file,
-            tenant,
-            refresh_token_file,
-        } = credential
-        else {
-            if let Credential::AccessToken { token_file } = credential {
-                return secret(token_file);
+    pub async fn access_token(self, credential: &Credential, secrets: &Secrets) -> Result<String> {
+        match credential {
+            Credential::AccessToken { token_file } => secrets.read(token_file),
+            Credential::OAuth {
+                client_id,
+                client_secret_file,
+                tenant,
+                refresh_token_file,
+            } => {
+                let (_, endpoint, scope) = self.endpoints(tenant.as_deref())?;
+                refresh(
+                    endpoint,
+                    &scope,
+                    client_id,
+                    client_secret_file.as_deref(),
+                    refresh_token_file,
+                    secrets,
+                )
+                .await
             }
-            return Err("Invalid OAuth configuration".into());
-        };
-        let (_, endpoint, scope) = self.endpoints(tenant.as_deref())?;
-        let existing = secret(refresh_token_file).map_err(|_| Error::Reauth)?;
-        let client_secret = client_secret_file.as_deref().map(secret).transpose()?;
-        let form = [
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &existing),
-            ("client_id", client_id),
-            ("scope", &scope),
-        ];
-        let tokens = exchange(endpoint, &form, client_secret.as_deref()).await?;
-        if let Some(refresh) = tokens.refresh_token.filter(|refresh| *refresh != existing) {
-            write_private(refresh_token_file, refresh.as_bytes())?;
         }
-        Ok(tokens.access_token)
     }
 
-    pub async fn authorize(self, credential: &Credential) -> Result<()> {
+    pub async fn authorize(self, credential: &Credential, secrets: &Secrets) -> Result<()> {
         let Credential::OAuth {
             client_id,
             client_secret_file,
@@ -96,6 +88,10 @@ impl OAuthProvider {
         else {
             return Err("Browser consent requires an OAuth credential".into());
         };
+        let client_secret = client_secret_file
+            .as_deref()
+            .map(|path| secrets.read(path))
+            .transpose()?;
         let (mut authorize, token, scope) = self.endpoints(tenant.as_deref())?;
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
@@ -159,11 +155,41 @@ impl OAuthProvider {
             ("redirect_uri", &redirect),
             ("code_verifier", &verifier),
         ];
-        let secret_value = client_secret_file.as_deref().map(secret).transpose()?;
-        let tokens = exchange(token, &form, secret_value.as_deref()).await?;
+        let tokens = exchange(token, &form, client_secret.as_deref()).await?;
         let refresh = tokens.refresh_token.ok_or(Error::Reauth)?;
-        write_private(refresh_token_file, refresh.as_bytes())
+        secrets.write(refresh_token_file, refresh.as_bytes())
     }
+}
+
+async fn refresh(
+    endpoint: Url,
+    scope: &str,
+    client_id: &str,
+    client_secret_file: Option<&Path>,
+    refresh_token_file: &Path,
+    secrets: &Secrets,
+) -> Result<String> {
+    let existing = secrets.read(refresh_token_file).map_err(|error| {
+        if secrets.encrypted() {
+            error
+        } else {
+            Error::Reauth.into()
+        }
+    })?;
+    let client_secret = client_secret_file
+        .map(|path| secrets.read(path))
+        .transpose()?;
+    let form = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", &existing),
+        ("client_id", client_id),
+        ("scope", scope),
+    ];
+    let tokens = exchange(endpoint, &form, client_secret.as_deref()).await?;
+    if let Some(refresh) = tokens.refresh_token.filter(|refresh| *refresh != existing) {
+        secrets.write(refresh_token_file, refresh.as_bytes())?;
+    }
+    Ok(tokens.access_token)
 }
 
 struct CallbackState {
@@ -258,4 +284,85 @@ async fn exchange(url: Url, form: &[(&str, &str)], secret: Option<&str>) -> Resu
         );
     }
     serde_json::from_slice(&bytes).map_err(|_| Error::Format.into())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{collections::HashMap, fs, io::Read, os::unix::fs::PermissionsExt};
+
+    use axum::{Form, Json};
+    use serde_json::json;
+
+    use super::*;
+    use crate::secrets::generate_key;
+
+    #[tokio::test]
+    async fn oauth_rotation_keeps_the_replacement_encrypted_and_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("host.key");
+        generate_key(&key).unwrap();
+        let secrets = Secrets::open(Some(&key)).unwrap();
+        let token = dir.path().join("refresh");
+        let client_secret = dir.path().join("client");
+        secrets.write(&token, b"fixture-original-refresh").unwrap();
+        secrets
+            .write(&client_secret, b"fixture-client-secret")
+            .unwrap();
+        let mut old_file = fs::File::open(&token).unwrap();
+        let before = fs::read(&token).unwrap();
+
+        let app = Router::new().route(
+            "/token",
+            axum::routing::post(|Form(form): Form<HashMap<String, String>>| async move {
+                assert_eq!(form["grant_type"], "refresh_token");
+                assert_eq!(form["client_id"], "fixture-client");
+                assert_eq!(form["client_secret"], "fixture-client-secret");
+                assert_eq!(form["scope"], "fixture-scope");
+                match form["refresh_token"].as_str() {
+                    "fixture-original-refresh" => Json(json!({
+                        "access_token": "fixture-access-one",
+                        "refresh_token": "fixture-rotated-refresh"
+                    })),
+                    "fixture-rotated-refresh" => {
+                        Json(json!({"access_token": "fixture-access-two"}))
+                    }
+                    _ => panic!("unexpected refresh credential"),
+                }
+            }),
+        );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let endpoint =
+            Url::parse(&format!("http://{}/token", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let refresh = || {
+            refresh(
+                endpoint.clone(),
+                "fixture-scope",
+                "fixture-client",
+                Some(&client_secret),
+                &token,
+                &secrets,
+            )
+        };
+
+        assert_eq!(refresh().await.unwrap(), "fixture-access-one");
+        let after = fs::read(&token).unwrap();
+        assert_ne!(before, after);
+        let mut old_bytes = Vec::new();
+        old_file.read_to_end(&mut old_bytes).unwrap();
+        assert_eq!(old_bytes, before);
+        let plaintext = b"fixture-rotated-refresh";
+        assert!(
+            !after
+                .windows(plaintext.len())
+                .any(|bytes| bytes == plaintext)
+        );
+        assert_eq!(
+            fs::metadata(&token).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        assert_eq!(refresh().await.unwrap(), "fixture-access-two");
+        assert_eq!(fs::read(&token).unwrap(), after);
+    }
 }

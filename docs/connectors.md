@@ -27,12 +27,12 @@ cargo build --release -p recallos-pi-browser-bridge
 target/release/recallos-pi-browser-bridge run connector.json --once
 ```
 
-The example uses a synthetic OneNote export. Create a hub token with `auto_with_undo` and grants for the source's configured domains. Put the token on its own line in a private file. Use an HTTPS hub URL for a remote Pi or a loopback HTTP URL for development.
+The example uses a synthetic OneNote export. Create a hub token with `auto_with_undo` and grants for the source's configured domains. On the Pi, use the encrypted setup below. For a local worker without a master key, put the token on its own line in a private file. Use an HTTPS hub URL for a remote Pi or a loopback HTTP URL for development.
 
 ```json
 {
   "hub": "https://recallos.example.invalid",
-  "hub_token_file": "/etc/recallos/secrets/school-hub",
+  "hub_token_file": "/var/lib/recallos-school-notes/hub-token",
   "domain": "school",
   "device": "school-account-1",
   "state_dir": "/var/lib/recallos-school-notes",
@@ -51,9 +51,53 @@ Run without `--once` to poll at the configured interval. Local folders also trig
 
 The [systemd unit](../workers/pi-browser-bridge/systemd/recallos-connector@.service) uses an instance name such as `school-notes`. Place its config at `/etc/recallos/connectors/school-notes.json`, set `state_dir` to `/var/lib/recallos-school-notes`, and give the dedicated `recallos` service account access to the selected inputs and credential files. Keep mutable refresh tokens and cursors in the instance's state directory. The bundled unit keeps home directories private, so use an explicit input path outside home directories for the Pi service. On macOS or Windows, run the local-folder worker as the user who has access to the chosen folder.
 
+## Encrypt credentials on the Pi
+
+After installing the Pi release, create one host key. Run these commands on the Pi and adapt the instance name to your config. Key generation refuses to replace an existing key, so reuse it when setting up another instance.
+
+```sh
+bridge=/usr/local/lib/recallos/recallos-pi-browser-bridge
+config=/etc/recallos/connectors/school-notes.json
+state=/var/lib/recallos-school-notes
+sudo install -d -m 0755 /etc/recallos/connectors
+sudo install -d -o recallos -g recallos -m 0700 /etc/recallos/keys "$state"
+sudo -u recallos "$bridge" credential-keygen /etc/recallos/keys/connector.key
+```
+
+Add `"credential_key_file": "/etc/recallos/keys/connector.key"` at the top level of the worker's JSON config. Keep the other credential file settings, with one distinct file per credential. For a new Pi instance, put the credential files under its private state directory so the service can save OAuth refreshes there.
+
+Import each initial token or client secret. This Bash example hides terminal input and passes it through stdin. Use the path from the corresponding config field. An existing private input file also works via shell redirection.
+
+```bash
+sudo -v
+(
+  set +x
+  IFS= read -r -s -p 'Hub token: ' token || exit 1
+  printf '\n' >&2
+  builtin printf '%s\n' "$token" |
+    sudo -n -u recallos "$bridge" credential-import "$config" "$state/hub-token"
+)
+```
+
+For an existing worker, stop it with `sudo systemctl stop recallos-connector@school-notes.service` before editing the config or changing credentials. With the key configured, run the command below once for each existing credential file. Use its configured path and make sure the service account can read it and replace it in its parent directory. Move legacy OAuth refresh files into the state directory and update their paths if needed for the unit's write restrictions.
+
+```sh
+sudo -u recallos "$bridge" credential-migrate "$config" "$state/hub-token"
+```
+
+Migration replaces each plaintext file at its existing path. It verifies an already encrypted file and leaves it in place, so you can repeat the command after an interruption. Finish importing or migrating every configured credential before starting the service.
+
+```sh
+sudo systemctl enable --now recallos-connector@school-notes.service
+```
+
+With the key configured, the worker requires authenticated AES-256-GCM envelopes for the hub token and any provider API key, access token, OAuth client secret or refresh token. An unreadable key, invalid envelope or failed authentication stops the credential from being used. Configs without `credential_key_file` still read explicit plaintext token files, including tokens supplied by an external secret manager.
+
+The key is a raw 32-byte file with mode `0600` inside a `0700` directory owned by `recallos`. This protects copies of the credential files and backups that exclude the key. The worker decrypts credentials in memory. Root and the `recallos` account can read the key, and anyone who gets the key and the encrypted files, including from an unencrypted Pi disk image, can decrypt them. Keep a separately protected key backup if you need to restore the credentials. If you lose the key, generate a new one and reimport or reauthorize the credentials. Migration leaves any earlier plaintext backups and storage remnants in place. If old copies may have been exposed, revoke and reissue those credentials.
+
 ## Source settings
 
-Set `source` to the settings for one connector. Token files contain a single user-authorized API key or token.
+Set `source` to the settings for one connector. Each token file holds a single user-authorized API key or token.
 
 | Source type | JSON fields inside `source` |
 | --- | --- |
@@ -72,7 +116,7 @@ An external secret manager can supply a short-lived token through `"credential":
 {
   "type": "oauth",
   "client_id": "YOUR_REGISTERED_CLIENT_ID",
-  "refresh_token_file": "/private/encrypted/connector/refresh-token"
+  "refresh_token_file": "/var/lib/recallos-school-mail/refresh-token"
 }
 ```
 
@@ -80,7 +124,9 @@ An external secret manager can supply a short-lived token through `"credential":
 target/release/recallos-pi-browser-bridge authorize connector.json
 ```
 
-The command prints a provider consent URL and listens on a temporary loopback port for an OAuth callback with PKCE. Use a dedicated destination file on encrypted storage for each refresh token. The command saves it in a private file and the worker atomically replaces it if the provider rotates it. To perform initial consent on your desktop, use a local state directory and refresh-token destination and then copy the token securely into the Pi's private credential storage. Stop the worker instance while replacing its credentials and restart it afterwards.
+The command prints a provider consent URL and listens on a temporary loopback port for an OAuth callback with PKCE. It saves the refresh token in the configured storage format. When the provider rotates the token, the worker writes the replacement to a private temporary file, syncs it to disk, atomically replaces the old file, and syncs the directory on the Pi. With encryption enabled, that write contains ciphertext throughout.
+
+To complete consent on a separate desktop, use a local config with a private refresh-token destination on encrypted storage. Feed that token into the Pi's `credential-import` command over a private channel, such as SSH with no pseudo-terminal, and remove the local copy when finished. Stop the worker instance before replacing its credentials and start it again afterwards.
 
 For Google, enable the relevant API in your project and register a Desktop app OAuth client. If the client download includes a client secret, set `client_secret_file` in the credential object. Each connector requests its own read-only scope. Drive exports Docs as Markdown, Sheets as first-sheet CSV, and Slides as searchable PDF text. Connected Google Workspace accounts remain subject to their organization's consent policy. [Google desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Drive export formats](https://developers.google.com/workspace/drive/api/guides/ref-export-formats)
 
@@ -109,7 +155,7 @@ Upgrade the hub and worker together. Each worker appears after its first authori
 
 Use one running process per connector and device ID. A replacement process can take over that ID with the same token after the prior check-in or run expires. Revoking the token removes its worker registrations and settings. Older worker reports are status only.
 
-The worker can read API keys, hub tokens and OAuth refresh tokens from plaintext files. Restrict file access to the worker account and use encrypted storage to protect the files at rest. The [optional Microsoft browser workspace](pi-interactive.md) encrypts its profile and downloads when the vault is locked. Sign in there and run the documented import command for a selected export.
+The [optional Microsoft browser workspace](pi-interactive.md) encrypts its profile and downloads when the vault is locked. Sign in there and run the documented import command for a selected export.
 
 ## Sync behavior
 

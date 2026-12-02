@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -17,13 +17,18 @@ use recallos_connectors::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, oauth::OAuthProvider};
+use crate::{
+    Result,
+    oauth::OAuthProvider,
+    secrets::{Secrets, write_private},
+};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub hub: String,
     pub hub_token_file: PathBuf,
+    pub credential_key_file: Option<PathBuf>,
     pub domain: String,
     pub device: String,
     pub state_dir: PathBuf,
@@ -119,7 +124,37 @@ impl Config {
         if config.interval_seconds < 30 {
             return Err("The polling interval must be at least 30 seconds".into());
         }
+        if let Some(key) = &config.credential_key_file
+            && config.credential_paths().contains(&key.as_path())
+        {
+            return Err("Use a separate file for the credential master key".into());
+        }
         Ok(config)
+    }
+
+    pub fn credential_paths(&self) -> Vec<&Path> {
+        let mut paths = vec![self.hub_token_file.as_path()];
+        match &self.source {
+            Source::Organato { token_file, .. }
+            | Source::Canvas { token_file, .. }
+            | Source::Github { token_file } => paths.push(token_file),
+            source => match source.oauth() {
+                Some((_, Credential::AccessToken { token_file })) => paths.push(token_file),
+                Some((
+                    _,
+                    Credential::OAuth {
+                        client_secret_file,
+                        refresh_token_file,
+                        ..
+                    },
+                )) => {
+                    paths.extend(client_secret_file.as_deref());
+                    paths.push(refresh_token_file);
+                }
+                None => {}
+            },
+        }
+        paths
     }
 
     pub fn scope(&self, domain: String) -> Scope {
@@ -168,9 +203,13 @@ impl Source {
         }
     }
 
-    pub async fn connector(&self, scope: Scope) -> Result<Box<dyn ConnectorSync>> {
+    pub async fn connector(
+        &self,
+        scope: Scope,
+        secrets: &Secrets,
+    ) -> Result<Box<dyn ConnectorSync>> {
         if let Some((provider, credential)) = self.oauth() {
-            let token = provider.access_token(credential).await?;
+            let token = provider.access_token(credential, secrets).await?;
             return match provider {
                 OAuthProvider::Google(service) => {
                     let folders = match self {
@@ -186,12 +225,12 @@ impl Source {
         }
         let connector: Box<dyn ConnectorSync> = match self {
             Self::Organato { base, token_file } => {
-                Box::new(Organato::new(base, secret(token_file)?, scope)?)
+                Box::new(Organato::new(base, secrets.read(token_file)?, scope)?)
             }
             Self::Canvas { base, token_file } => {
-                Box::new(Canvas::new(base, secret(token_file)?, scope)?)
+                Box::new(Canvas::new(base, secrets.read(token_file)?, scope)?)
             }
-            Self::Github { token_file } => Box::new(GitHub::new(secret(token_file)?, scope)?),
+            Self::Github { token_file } => Box::new(GitHub::new(secrets.read(token_file)?, scope)?),
             Self::LocalFs {
                 root,
                 root_id,
@@ -245,15 +284,6 @@ fn poll_interval() -> u64 {
     900
 }
 
-pub fn secret(path: &Path) -> Result<String> {
-    let secret = read_small(path).map_err(|_| "Credential file is missing or unreadable")?;
-    let secret = secret.trim();
-    if secret.is_empty() || secret.chars().any(char::is_control) {
-        return Err("Credential file contains an invalid value".into());
-    }
-    Ok(secret.to_owned())
-}
-
 pub fn read_small(path: &Path) -> Result<String> {
     let mut content = String::new();
     File::open(path)?
@@ -263,22 +293,6 @@ pub fn read_small(path: &Path) -> Result<String> {
         return Err("Config, state, or credential file exceeds 64 KiB".into());
     }
     Ok(content)
-}
-
-pub fn write_private(path: &Path, value: &[u8]) -> Result<()> {
-    let dir = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
-    temporary.write_all(value)?;
-    temporary.as_file().sync_all()?;
-    temporary
-        .persist(path)
-        .map_err(|_| "Could not replace private file")?;
-    #[cfg(unix)]
-    File::open(dir)?.sync_all()?;
-    Ok(())
 }
 
 pub struct State {
