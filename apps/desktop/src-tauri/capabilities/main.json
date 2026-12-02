@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "RecallOS IPC commands for the bundled main window",
+  "webviews": ["main"],
+  "permissions": [
+    "allow-connect-hub",
+    "allow-disconnect-hub",
+    "allow-connection-info",
+    "allow-hub-request",
+    "allow-start-file-watch",
+    "allow-list-file-watches",
+    "allow-stop-file-watch",
+    "allow-autostart-status",
+    "allow-set-autostart",
+    "allow-pick-edit-file",
+    "allow-preview-file-edit",
+    "allow-apply-file-edit",
+    "allow-undo-file-edit",
+    "allow-stream-chat",
+    "allow-cancel-chat",
+    "allow-open-pi-viewer",
+    "allow-open-source-url"
+  ]
+}

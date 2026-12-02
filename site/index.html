@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>RecallOS</title>
+    <meta name="description" content="A private knowledge graph for school, projects and personal life. It runs on a Raspberry Pi you own, with a desktop app for macOS and Windows." />
+    <meta property="og:title" content="RecallOS" />
+    <meta property="og:description" content="A private knowledge graph you own. Explore it in 3D, trace every fact to its source, change it by asking, and decide what each AI app can see." />
+    <meta property="og:image" content="assets/trailer-explore.jpg" />
+    <link rel="icon" type="image/svg+xml" href="assets/mark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <a class="brand" href="./"><img src="assets/mark.svg" alt="" width="22" height="22" />RecallOS</a>
+      <nav aria-label="Site">
+        <a href="#explore">Explore</a>
+        <a href="#edit">Edit</a>
+        <a href="#access">Access</a>
+        <a href="https://github.com/etphli/RecallOS">Source</a>
+        <a class="btn" href="https://github.com/etphli/RecallOS/releases">Download</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <h1>Everything you know, in one graph you own.</h1>
+        <p class="lede">
+          RecallOS gathers your classes, assignments, mail, notes, files and code into a private knowledge graph on a Raspberry Pi at home. Browse it
+          in 3D, follow any fact back to where it came from, and choose exactly what each AI app may read.
+        </p>
+        <div class="actions">
+          <a class="btn primary" href="./demo/">Try the sample workspace</a>
+          <a class="btn" href="https://github.com/etphli/RecallOS/releases">Download for macOS or Windows</a>
+        </div>
+        <figure class="film" id="explore">
+          <video src="assets/trailer-explore.mp4" poster="assets/trailer-explore.jpg" autoplay muted loop playsinline controls preload="metadata" aria-label="Exploring the 3D web in the RecallOS sample workspace"></video>
+          <figcaption>
+            <strong>Explore.</strong> Orbit the web, pick a subject, follow its links, hide a domain, and jump anywhere with <kbd>⌘K</kbd>. Every node
+            shows the sources it came from.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section class="split" id="edit">
+        <div class="copy">
+          <h2>Change it by asking, see the diff first.</h2>
+          <p>
+            Chat turns a request into concrete edits: merge a duplicate, move something to another domain, link two notes, rewrite a file. You see
+            every field and link that will change before anything is written.
+          </p>
+          <ul class="facts">
+            <li><span>Preview</span>Edits are checked against your graph and shown as a diff. Nothing changes until you apply.</li>
+            <li><span>Lock</span>Fields you edit stay yours. The next sync adds new evidence without overwriting them.</li>
+            <li><span>Undo</span>Each applied batch can be reverted in one click, back to the exact previous state.</li>
+            <li><span>Files</span>Attach a text file and get a line diff. RecallOS writes it only after you confirm.</li>
+          </ul>
+        </div>
+        <figure class="film">
+          <video data-autoplay src="assets/trailer-chat.mp4" poster="assets/trailer-chat.jpg" muted loop playsinline controls preload="metadata" aria-label="Editing the graph from Chat with a preview diff and undo"></video>
+          <figcaption><strong>Edit.</strong> A merge is previewed, applied and undone, then a note file is changed through the same review.</figcaption>
+        </figure>
+      </section>
+
+      <section class="parts">
+        <h2>Three parts, one source of truth.</h2>
+        <div class="cols">
+          <article>
+            <h3>The hub</h3>
+            <p>A Raspberry Pi keeps the database and runs your connectors. Sync Canvas, Organato, Google and GitHub. For school Microsoft accounts, use delegated sign-in or import approved exports.</p>
+          </article>
+          <article>
+            <h3>The desktop app</h3>
+            <p>macOS and Windows. Web, Tree, Chat, Connectors and access controls, with an encrypted offline cache and optional folder watching.</p>
+          </article>
+          <article>
+            <h3>Your AI tools</h3>
+            <p>Connect Claude, Codex or T3 Code over MCP with a separate token and domain grants for each client. With the opt-in Breezer bridge, review a scoped profile and attach it to one message.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="access" id="access">
+        <div class="copy">
+          <h2>Each app sees only what you allow.</h2>
+          <p>
+            School, personal and projects are separate domains. The hub checks every query against the asking app's grants, never follows a link into
+            a domain it can't read, and logs each request so you can watch access as it happens.
+          </p>
+        </div>
+        <table class="grants" aria-label="Example access grants">
+          <thead>
+            <tr><th>App</th><th>School</th><th>Personal</th><th>Projects</th><th>Can change</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Claude</td><td class="on">Reads</td><td>—</td><td class="on">Reads</td><td>Proposes edits</td></tr>
+            <tr><td>Breezer profile export</td><td class="on">Reads</td><td>—</td><td class="on">Reads</td><td>Nothing</td></tr>
+            <tr><td>T3 Code</td><td>—</td><td>—</td><td class="on">Reads</td><td>Edits with undo</td></tr>
+            <tr><td>Study helper</td><td class="on">Reads</td><td>—</td><td>—</td><td>Nothing</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="get">
+        <h2>Start with the sample, keep your own.</h2>
+        <p>The sample workspace runs in your browser with a fictional student's data. Install the desktop app and pair it with your hub to use your own graph.</p>
+        <div class="actions">
+          <a class="btn primary" href="./demo/">Open the sample workspace</a>
+          <a class="btn" href="https://github.com/etphli/RecallOS/releases/latest/download/RecallOS-macOS-arm64.dmg">Download for Apple Silicon</a>
+          <a class="btn" href="https://github.com/etphli/RecallOS/releases/latest/download/RecallOS-Windows-x64.msi">Download for Windows</a>
+          <a class="btn" href="https://github.com/etphli/RecallOS#host-a-hub">Set up a hub</a>
+        </div>
+        <p>The Apple Silicon app uses ad-hoc signing and has no Apple notarization. The Windows x64 installers are unsigned. SHA-256 checksums accompany each release.</p>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>RecallOS is open source.</span>
+      <span>People, grades and messages in the sample workspace and videos are fictional.</span>
+    </footer>
+
+    <script>
+      // The second film plays while it's on screen; both respect reduced motion.
+      const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      for (const v of document.querySelectorAll("video")) {
+        if (reduce) {
+          v.removeAttribute("autoplay");
+          v.pause();
+          continue;
+        }
+        if (!v.hasAttribute("data-autoplay")) continue;
+        new IntersectionObserver(([e]) => (e.isIntersecting ? v.play().catch(() => {}) : v.pause()), { threshold: 0.4 }).observe(v);
+      }
+    </script>
+  </body>
+</html>

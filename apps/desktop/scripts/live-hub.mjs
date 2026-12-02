@@ -1,0 +1,286 @@
+// Run the production web bundle against a disposable Rust hub. Chromium substitutes
+// for the native WebView; only the IPC transport is supplied by the test.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve, dirname } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import puppeteer from "puppeteer-core";
+import { preview } from "vite";
+
+const directory = await mkdtemp(join(tmpdir(), "recallos-production-ui-"));
+const hub = resolve(process.env.RECALLOS_HUB_BIN ?? "../../target/debug/recallos-hub");
+const db = ["--database", join(directory, "fixture.sqlite")];
+const clientName = "Field Research Desktop";
+let browser, ui, daemon;
+try {
+  const { token } = JSON.parse(execFileSync(hub, [...db, "client", "create", "--name", clientName, "--admin"]));
+  const socket = createServer().listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  const { port } = socket.address();
+  await new Promise(resolve => socket.close(resolve));
+  const address = "127.0.0.1:" + port;
+  const origin = "http://" + address;
+  daemon = spawn(hub, [...db, "serve", "--without-codex", "--bind", address], { stdio: "inherit" });
+  for (let tries = 0; tries < 100; tries++) {
+    try { if ((await fetch(origin + "/health")).ok) break; } catch {}
+    assert.equal(daemon.exitCode, null, "Hub exited during startup");
+    await delay(50);
+  }
+  async function request(method, path, body) {
+    assert.match(path, /^\/v1\//);
+    const response = await fetch(origin + path, {
+      method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: body == null ? undefined : JSON.stringify(body),
+    });
+    const raw = await response.text();
+    assert.ok(response.ok, method + " " + path + " " + response.status + " " + raw);
+    return raw ? JSON.parse(raw) : null;
+  }
+  const record = {
+    connector: "fixture", external_id: "review", domain_id: "personal", content_hash: "fixture-v1",
+    kind: "note", title: "Field survey notes", raw_text: "Synthetic field survey", confidence: 0.42,
+  };
+  // An unnamed conversation has no source filing information. Go through the
+  // shipping connector so this check also exercises its confidence decision.
+  const exportPath = join(directory, "conversations.json");
+  const secretPath = join(directory, "token");
+  const configPath = join(directory, "worker.json");
+  await writeFile(secretPath, token, { mode: 0o600 });
+  await writeFile(exportPath, JSON.stringify([{ uuid: "review", name: "",
+    chat_messages: [{ sender: "human", text: "Field survey notes" }] }]));
+  await writeFile(configPath, JSON.stringify({ hub: origin, hub_token_file: secretPath,
+    domain: "personal", device: "ui-fixture", state_dir: join(directory, "worker-state"),
+    source: { type: "claude", path: exportPath } }));
+  execFileSync(join(dirname(hub), "recallos-pi-browser-bridge"), ["run", configPath, "--once"]);
+  const questions = (await request("GET", "/v1/clarifications")).clarifications;
+  assert.equal(questions.length, 1, "An unfiled conversation should prompt on first launch");
+  ui = await preview({ build: { outDir: process.env.RECALLOS_UI_DIST ?? "dist" }, preview: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
+  browser = await puppeteer.launch({
+    executablePath: process.env.CHROME_PATH ?? (process.platform === "darwin"
+      ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome"),
+    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"], headless: true,
+    defaultViewport: { width: 1400, height: 900 },
+  });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  const searches = [];
+  const reverts = [];
+  let delayedPropertySave;
+  let delayedSearch;
+  page.on("pageerror", error => errors.push(error.message));
+  await page.exposeFunction("fixtureIPC", async (name, args) => {
+    if (name === "connection_info") return { url: origin, status: "online" };
+    if (name === "hub_request") {
+      const query = new URL(args.path, origin).searchParams;
+      if (args.path.startsWith("/v1/search?")) searches.push(query);
+      if (args.path.endsWith("/revert")) reverts.push(args.path);
+      const held = args.path === "/v1/batches" && args.body.operations[0]?.properties?.approved === false
+        ? delayedPropertySave
+        : delayedSearch?.query === query.get("q") ? delayedSearch : null;
+      const data = await request(args.method, args.path, args.body);
+      if (held) {
+        held.ready.resolve();
+        await held.release.promise;
+      }
+      return { data, offline: false };
+    }
+    if (name === "autostart_status") return false;
+    throw new Error("Unexpected native command: " + name);
+  });
+  await page.evaluateOnNewDocument(() => {
+    window.__TAURI_INTERNALS__ = { invoke: (name, args) => window.fixtureIPC(name, args) };
+  });
+  await page.goto("http://127.0.0.1:" + ui.httpServer.address().port, { waitUntil: "networkidle0" });
+  assert.match(await page.$eval(".statusbar", el => el.innerText), new RegExp(`Signed in as ${clientName}`));
+  const prompt = ".startup-clarification";
+  await page.waitForSelector(prompt);
+  assert.match(await page.$eval(prompt, el => el.innerText), /Field survey notes/);
+  await page.waitForFunction(() => document.querySelector(".clarification-source")?.textContent?.includes("Field survey notes"));
+  const clearance = await page.evaluate(() => {
+    const prompt = document.querySelector(".startup-clarification").getBoundingClientRect();
+    const fit = document.querySelector(".web-tools").getBoundingClientRect();
+    const status = document.querySelector(".statusbar").getBoundingClientRect();
+    return fit.bottom <= prompt.top && prompt.bottom <= status.top + 1;
+  });
+  assert.ok(clearance, "Question must leave graph and status controls unobstructed");
+  await mkdir("smoke-output", { recursive: true });
+  await page.screenshot({ path: "smoke-output/live-clarification.png" });
+  await page.click('button[aria-label="Open Field survey notes in Tree"]');
+  await page.waitForFunction(() => document.querySelector(".doc h1")?.textContent === "Field survey notes");
+  await page.select(prompt + " select", "school");
+  await page.click(prompt + ' button[type=submit]');
+  await page.waitForSelector(prompt, { hidden: true });
+  const persisted = await request("GET", "/v1/nodes/" + questions[0].node_id);
+  assert.equal(persisted.node.domain_id, "school");
+  assert.equal(persisted.node.user_locked, true);
+  await page.reload({ waitUntil: "networkidle0" });
+  assert.equal(await page.$(prompt), null);
+  assert.equal((await request("GET", "/v1/clarifications")).clarifications.length, 0);
+
+  // Import after the graph has loaded to exercise opening a search hit outside the snapshot.
+  await page.waitForSelector(".web-canvas");
+  const typedProperties = { samples: [1, "two"], approved: true, count: 4, settings: { nested: false }, code: "04" };
+  const fixtures = await request("POST", "/v1/ingest", { records: [
+    { ...record, external_id: "editable", content_hash: "editable-v1", title: "Editable fixture", confidence: 1, properties: typedProperties, raw_text: "Unique cedarmarker inside a source" },
+    { ...record, external_id: "other", content_hash: "other-v1", domain_id: "school", title: "Other fixture", confidence: 1, raw_text: "Another cedarmarker inside a source" },
+  ] });
+  const editable = fixtures.results[0].node_id;
+  await page.click(".search-trigger");
+  await page.type('.palette input[role="combobox"]', "Editable fixture");
+  await page.waitForFunction(() => document.querySelector('.palette [aria-selected=true]')?.textContent.includes("Editable fixture"));
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".palette", { hidden: true });
+  await page.click('.tabs button[title^="Tree"]');
+  await page.waitForFunction(() => document.querySelector(".doc h1")?.textContent === "Editable fixture");
+  async function property(label) {
+    const handle = await page.evaluateHandle(label => Array.from(document.querySelectorAll(".doc dt"))
+      .find(el => el.textContent === label)?.nextElementSibling?.querySelector(".editable"), label);
+    const field = handle.asElement();
+    assert.ok(field, "Missing property " + label);
+    await field.click();
+    await field.dispose();
+  }
+  const read = async () => (await request("GET", "/v1/nodes/" + editable)).node;
+
+  for (const label of ["Samples", "Approved", "Count", "Settings", "Code"]) {
+    await property(label);
+    await page.click(".doc .section-title");
+  }
+  assert.deepEqual((await read()).properties, typedProperties, "Blur must preserve unchanged properties");
+  assert.equal((await read()).user_locked, false, "Blur must not lock an untouched import");
+
+  async function edit(label, next, key = "Enter") {
+    await property(label);
+    const field = await page.waitForSelector(`.doc input[aria-label="${label}"]`);
+    await field.evaluate(el => el.select());
+    await page.keyboard.type(next);
+    assert.equal(await field.evaluate(el => el.value), next, `${label} draft`);
+    await page.keyboard.press(key);
+  }
+  const edits = [
+    ["Samples", '[2,"three"]', [2, "three"]],
+    ["Approved", "false", false],
+    ["Count", "8.5", 8.5],
+    ["Settings", '{"nested":[true]}', { nested: [true] }],
+    ["Code", "false", "false"],
+  ];
+  const properties = { ...typedProperties };
+  const waitForProperty = (label, value) => page.waitForFunction((label, value) => {
+    const field = Array.from(document.querySelectorAll(".doc dt")).find(el => el.textContent === label);
+    const editable = field?.nextElementSibling?.querySelector(".editable");
+    return editable?.textContent === (typeof value === "object" ? JSON.stringify(value) : String(value));
+  }, {}, label, value);
+  const undo = ".toast button.toast-action";
+  const enabledUndo = `${undo}:not([aria-disabled="true"])`;
+  for (const [label, draft, value] of edits) {
+    if (label === "Approved") {
+      const held = { ready: Promise.withResolvers(), release: Promise.withResolvers() };
+      const revertsBeforeSave = reverts.length;
+      let beforeClick, afterClick;
+      delayedPropertySave = held;
+      try {
+        await edit(label, draft);
+        await Promise.race([held.ready.promise, delay(5000, null, { ref: false }).then(() => assert.fail("Second save did not reach hub"))]);
+        const action = () => page.$eval(undo, button => ({ label: button.textContent, disabled: button.getAttribute("aria-disabled") }));
+        beforeClick = await action();
+        await page.click(undo);
+        afterClick = await action();
+      } finally {
+        delayedPropertySave = undefined;
+        held.release.resolve();
+      }
+      await waitForProperty(label, value);
+      await page.waitForSelector(enabledUndo);
+      assert.equal(reverts.length, revertsBeforeSave, "A click during the pending save must send no revert");
+      assert.deepEqual([beforeClick, afterClick], [
+        { label: "Saving…", disabled: "true" }, { label: "Saving…", disabled: "true" },
+      ], "The pending save must disable Undo without entering the undoing state");
+    } else await edit(label, draft);
+    await waitForProperty(label, value);
+    properties[label.toLowerCase()] = value;
+  }
+  assert.deepEqual((await read()).properties, properties);
+  assert.equal(await page.$$eval(undo, buttons => buttons.length), 1, "Five saves on one node should leave one visible Undo action");
+  await page.screenshot({ path: "smoke-output/live-property-saves.png" });
+  for (const [label, input] of [["Count", "8oops"], ["Approved", "0"], ["Samples", "{}"], ["Settings", '{"nested":1e400}']]) {
+    await edit(label, input, "Tab");
+    await page.waitForSelector('.doc input[aria-invalid="true"]');
+    assert.equal(await page.$eval('.doc input[aria-invalid="true"]', el => el.value), input);
+    await page.focus('.doc input[aria-invalid="true"]');
+    await page.keyboard.press("Escape");
+  }
+  assert.deepEqual((await read()).properties, properties);
+  for (const [index, [label]] of edits.toReversed().entries()) {
+    assert.deepEqual(await page.$$eval(".toast:has(.toast-action) .toast-text", notices => notices.map(el => el.textContent)),
+      [`${label} saved. Locked against sync.`]);
+    if (index === 0) await page.click(undo);
+    else {
+      assert.ok(await page.$eval(undo, button => button === document.activeElement), "Focus should stay on Undo between saves");
+      await page.keyboard.press("Enter");
+    }
+    const key = label.toLowerCase();
+    properties[key] = typedProperties[key];
+    await waitForProperty(label, properties[key]);
+    assert.deepEqual((await read()).properties, properties, `Undo should restore only the previous ${label} edit`);
+  }
+  assert.equal(await page.$(undo), null, "Undo should disappear after the last edit is restored");
+  assert.equal(reverts.length, edits.length, "Each saved edit should produce exactly one revert");
+  assert.equal((await read()).user_locked, false, "Undo should restore the original sync lock");
+
+  const input = '.palette input[role="combobox"]';
+  const empty = () => page.waitForFunction(() => document.querySelector(".palette [role=status]")?.textContent.includes("Nothing matches"));
+  await page.click('button[aria-label="Hide School in the web"]');
+  await page.click(".search-trigger");
+  await page.type(input, "cedarmarker");
+  await page.waitForSelector(".palette [role=option]");
+  assert.deepEqual(await page.$$eval(".palette [role=option] .title", options => options.map(option => option.textContent)), ["Editable fixture"]);
+  assert.ok(!searches.at(-1).get("domains").split(",").includes("school"));
+  assert.match(await page.$eval(".palette [role=option]", option => option.textContent), /Fixture.*cedarmarker inside a source/);
+  await page.screenshot({ path: "smoke-output/live-source-search.png" });
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".palette", { hidden: true });
+  await page.waitForFunction(() => document.querySelector(".doc h1")?.textContent === "Editable fixture");
+
+  const first = { query: "cedarmarker", ready: Promise.withResolvers(), release: Promise.withResolvers() };
+  delayedSearch = first;
+  await page.click(".search-trigger");
+  await page.type(input, first.query);
+  await Promise.race([first.ready.promise, delay(5000, null, { ref: false }).then(() => assert.fail("Search did not reach hub"))]);
+  await page.$eval(input, el => el.select());
+  await page.keyboard.type("notapresentterm");
+  await empty();
+  first.release.resolve();
+  delayedSearch = null;
+  await delay(100);
+  assert.equal(await page.$(".palette [role=option]"), null, "Late response must not replace the current results");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  assert.ok(await page.$(input), "Enter on an empty result list must keep the palette open");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.$eval(".search-trigger", el => document.activeElement === el), true);
+
+  for (const button of await page.$$('button[aria-label^="Hide "]')) await button.click();
+  const searchCount = searches.length;
+  await page.click(".search-trigger");
+  await page.type(input, "cedarmarker");
+  await page.waitForFunction(() => document.querySelector(".palette [role=status]")?.textContent === "No visible domains to search.");
+  await delay(200);
+  assert.equal(searches.length, searchCount, "Empty scope must not fall back to a broad hub search");
+  assert.deepEqual(errors, []);
+  console.log("Live UI passed: startup clarification, typed property persistence and undo, and scoped source search.");
+} finally {
+  await browser?.close();
+  if (ui) await new Promise(resolve => ui.httpServer.close(resolve));
+  if (daemon && daemon.exitCode === null) {
+    const closed = once(daemon, "close");
+    daemon.kill();
+    await closed;
+  }
+  await rm(directory, { recursive: true, force: true });
+}

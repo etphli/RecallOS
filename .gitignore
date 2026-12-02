@@ -1,0 +1,15 @@
+.DS_Store
+node_modules/
+dist/
+target/
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+*.pem
+*.key
+*.tsbuildinfo
+src-tauri/gen/
+
+__pycache__/

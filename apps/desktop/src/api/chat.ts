@@ -1,0 +1,64 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type { Operation } from "./types";
+import { toHubError } from "./transport";
+
+/** Wire format from docs/streaming.md. */
+export type ChatRequest = {
+  message: string;
+  node_ids?: string[];
+  domains?: string[];
+  file?: { name: string; content: string };
+  file_selection?: string;
+  previous_turns?: PreviousTurn[];
+};
+
+type PreviousTurn = { id: string; pending_graph?: boolean; pending_file?: boolean };
+
+export type ChatEvent =
+  | { type: "progress"; text: string }
+  | { type: "summary_delta"; text: string }
+  | { type: "text_delta"; text: string }
+  | { type: "proposal"; operations: Operation[] }
+  | { type: "file_proposal"; name: string; content: string; preview?: { id: string; path: string; diff: string } }
+  | { type: "context"; id: string }
+  | { type: "done" }
+  | { type: "error"; message: string };
+
+/** What the UI asks for. Each streamer maps it to its own wire shape. */
+export type ChatInput = Omit<ChatRequest, "file" | "file_selection"> & {
+  /** A file the user approved sending. Native sends only its fileId; the shell fills name and text. */
+  file?: { fileId: string; name: string; content: string };
+};
+
+export interface ChatStreamer {
+  /** Resolves when the stream ends. Rejects with code "cancelled" after cancel, or on stream errors. */
+  start(streamId: string, input: ChatInput, onEvent: (e: ChatEvent) => void): Promise<void>;
+  cancel(streamId: string): Promise<void>;
+}
+
+/** docs/desktop-native.md: stream_chat { id, request, onEvent: Channel } and cancel_chat { id }. */
+export class NativeChatStreamer implements ChatStreamer {
+  async start(id: string, input: ChatInput, onEvent: (e: ChatEvent) => void) {
+    const channel = new Channel<ChatEvent>();
+    channel.onmessage = onEvent;
+    const request = {
+      message: input.message,
+      ...(input.node_ids?.length ? { nodeIds: input.node_ids } : {}),
+      ...(input.domains ? { domains: input.domains } : {}),
+      ...(input.file ? { fileId: input.file.fileId } : {}),
+      previousTurns: input.previous_turns ?? [],
+    };
+    try {
+      await invoke("stream_chat", { id, request, onEvent: channel });
+    } catch (e) {
+      throw toHubError(e);
+    }
+  }
+  async cancel(id: string) {
+    try {
+      await invoke("cancel_chat", { id });
+    } catch {
+      /* already finished */
+    }
+  }
+}

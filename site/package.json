@@ -1,0 +1,15 @@
+{
+  "name": "@recallos/site",
+  "private": true,
+  "type": "module",
+  "description": "Static GitHub Pages site for RecallOS, with the sample-workspace demo under ./demo/",
+  "scripts": {
+    "build:demo": "node scripts/build-demo.mjs",
+    "trailers": "node scripts/record-trailers.mjs",
+    "verify": "node scripts/verify.mjs"
+  },
+  "devDependencies": {
+    "ffmpeg-static": "^5.2.0",
+    "puppeteer-core": "^26.0.0"
+  }
+}

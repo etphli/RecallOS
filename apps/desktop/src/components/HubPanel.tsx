@@ -1,0 +1,132 @@
+import { useEffect, useRef, useState } from "react";
+import { errText, useStore } from "../state/store";
+import { isTauri } from "../api/transport";
+import { autostart } from "../api/native";
+
+export function HubPanel() {
+  const open = useStore((s) => s.hubPanelOpen);
+  const setOpen = useStore((s) => s.setHubPanel);
+  const mode = useStore((s) => s.mode);
+  const conn = useStore((s) => s.conn);
+  const me = useStore((s) => s.me);
+  const offline = useStore((s) => s.offline);
+  const connect = useStore((s) => s.connect);
+  const disconnect = useStore((s) => s.disconnect);
+  const reloadGraph = useStore((s) => s.reloadGraph);
+  const [url, setUrl] = useState(conn.url ?? "");
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [startAtLogin, setStartAtLogin] = useState<boolean | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const native = isTauri();
+
+  useEffect(() => {
+    setUrl(conn.url ?? "");
+    setToken("");
+  }, [conn.url]);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    if (native) autostart.status().then(setStartAtLogin, () => setStartAtLogin(null));
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node) && !(e.target as HTMLElement).closest(".conn")) setOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onDown);
+    };
+  }, [open, native, setOpen]);
+
+  if (!open) return null;
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="popover" ref={ref} role="dialog" aria-label="Hub connection">
+      {mode === "live" ? (
+        <>
+          <h2>{offline ? "Showing cached data" : "Connected to your hub"}</h2>
+          <p>{offline ? "The hub isn't reachable. Reads come from the encrypted cache on this device; edits wait until it's back." : "Reads and edits go to your hub. Domain grants are enforced there."}</p>
+          <dl className="kv">
+            <dt>Hub</dt>
+            <dd className="mono">{conn.url}</dd>
+            <dt>Signed in as</dt>
+            <dd>{me?.name ?? "…"}{me?.is_admin ? " (administrator)" : ""}</dd>
+            <dt>Domains</dt>
+            <dd>{me?.allowed_domains.join(", ")}</dd>
+            <dt>Writes</dt>
+            <dd>{me?.write_policy.replace(/_/g, " ")}</dd>
+          </dl>
+        </>
+      ) : (
+        <>
+          <h2>{conn.status === "disconnected" ? "Pair your hub again" : "Connect your hub"}</h2>
+          <p>
+            You're looking at a demo workspace with sample data. Pair this device with your RecallOS hub to see your own graph.
+          </p>
+          {conn.note && <p className="form-error">{conn.note}</p>}
+          {native ? (
+            <form onSubmit={(e) => {
+              e.preventDefault();
+              void run(async () => {
+                await connect(url, token);
+                setToken("");
+              });
+            }}>
+              <div className="form-row">
+                <label htmlFor="hub-url">Hub address</label>
+                <input id="hub-url" className="field mono" placeholder="https://recallos.your-tailnet.ts.net" value={url} onChange={(e) => setUrl(e.target.value)} required autoFocus />
+              </div>
+              <div className="form-row">
+                <label htmlFor="hub-token">Device token</label>
+                <input id="hub-token" className="field mono" type="password" placeholder="Paste the token from your hub" value={token} onChange={(e) => setToken(e.target.value)} required />
+              </div>
+              {error && <p className="form-error">{error}</p>}
+              <button className="btn primary" disabled={busy || !url || !token} style={{ width: "100%" }}>
+                {busy ? "Connecting…" : conn.status === "disconnected" ? "Pair hub" : "Connect hub"}
+              </button>
+            </form>
+          ) : (
+            <p>Open the RecallOS desktop app to pair a hub. The browser preview only runs the demo.</p>
+          )}
+        </>
+      )}
+      {native && startAtLogin !== null && (
+        <label className="check" style={{ marginTop: 14 }}>
+          <input
+            type="checkbox"
+            checked={startAtLogin}
+            onChange={(e) => autostart.set(e.target.checked).then(setStartAtLogin, (err) => setError(errText(err)))}
+          />
+          Start RecallOS in the menu bar at login
+        </label>
+      )}
+      {mode === "live" && (
+        <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+          <button className="btn" disabled={busy} onClick={() => void run(() => reloadGraph(true))}>
+            Refresh graph
+          </button>
+          <button className="btn danger" disabled={busy} onClick={() => void run(disconnect)}>
+            Disconnect this device
+          </button>
+        </div>
+      )}
+      {error && mode === "live" && <p className="form-error" style={{ marginTop: 10 }}>{error}</p>}
+    </div>
+  );
+}

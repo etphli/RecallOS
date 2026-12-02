@@ -1,0 +1,99 @@
+.startup-clarification {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 24px;
+  padding: 9px 16px;
+  border-top: 1px solid #383838;
+  background: #101010;
+  color: var(--ink);
+  font-size: 13px;
+}
+.clarification-context { flex: 1 1 240px; min-width: 0; }
+.clarification-source {
+  margin: 0;
+  color: var(--mute);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.clarification-origin { color: var(--ink-2); font-weight: 500; }
+.clarification-source q { margin-left: 8px; color: var(--mute); }
+.clarification-source q::before { content: "“"; }
+.clarification-source q::after { content: "”"; }
+.startup-clarification form { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.startup-clarification h2 {
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
+}
+
+.startup-clarification-choice,
+.startup-clarification-defer {
+  display: flex;
+  gap: 6px;
+}
+
+.startup-clarification select,
+.startup-clarification button {
+  min-height: 32px;
+  padding: 0 9px;
+  border: 1px solid #3b3b3b;
+  border-radius: 6px;
+  background: #222;
+  color: #f0f0f0;
+  font: inherit;
+}
+
+.startup-clarification select {
+  flex: 1;
+  min-width: 0;
+}
+
+.startup-clarification .startup-clarification-save {
+  background: #e6e6e6;
+  color: #141414;
+  font-weight: 600;
+}
+
+.startup-clarification-defer {
+  justify-content: flex-end;
+
+}
+
+.startup-clarification-defer button {
+  border-color: transparent;
+  background: transparent;
+  color: #bcbcbc;
+}
+
+.startup-clarification button:hover:enabled { border-color: #929292; }
+.startup-clarification button:disabled { opacity: .55; }
+.startup-clarification :is(button, select):focus-visible {
+  outline: 2px solid #e6e6e6;
+  outline-offset: 2px;
+}
+
+.startup-clarification-error {
+  margin: 5px 0 0;
+  color: #f2bcaa;
+}
+
+.startup-clarification button.startup-clarification-title {
+  display: block;
+  max-width: 100%;
+  min-height: 24px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: #ccc;
+  text-decoration: underline;
+  text-decoration-color: #666;
+  text-underline-offset: 3px;
+}

@@ -1,0 +1,171 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { GraphNode } from "../api/types";
+import { useStore } from "../state/store";
+import { kindLabel } from "../lib/format";
+
+const PAGE = 200;
+
+/** Left rail: every domain → kind → node, with per-domain visibility. Shared by Web, Tree and Chat. */
+export function Explorer({ onChoose }: { onChoose?: () => void }) {
+  const nodes = useStore((s) => s.nodes);
+  const domains = useStore((s) => s.domains);
+  const version = useStore((s) => s.graphVersion);
+  const selectedId = useStore((s) => s.selectedId);
+  const view = useStore((s) => s.view);
+  const hidden = useStore((s) => s.hiddenDomains);
+  const toggleDomain = useStore((s) => s.toggleDomain);
+  const select = useStore((s) => s.select);
+  const draftContext = useStore((s) => s.draftContext);
+  const setDraftContext = useStore((s) => s.setDraftContext);
+  const [filter, setFilter] = useState("");
+  const [open, setOpen] = useState<Set<string>>(() => new Set(domains.map((d) => d.id)));
+  const [shown, setShown] = useState<Record<string, number>>({});
+  const selRef = useRef<HTMLButtonElement | null>(null);
+
+  const groups = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    const byDomain = new Map<string, Map<string, GraphNode[]>>();
+    for (const n of nodes.values()) {
+      if (q && !n.title.toLowerCase().includes(q) && !n.kind.includes(q)) continue;
+      const kinds = byDomain.get(n.domain_id) ?? new Map<string, GraphNode[]>();
+      byDomain.set(n.domain_id, kinds);
+      const list = kinds.get(n.kind) ?? [];
+      kinds.set(n.kind, list);
+      list.push(n);
+    }
+    for (const kinds of byDomain.values()) for (const list of kinds.values()) list.sort((a, b) => a.title.localeCompare(b.title));
+    return byDomain;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version, filter]);
+
+  useEffect(() => {
+    setOpen((o) => (o.size ? o : new Set(domains.map((d) => d.id))));
+  }, [domains]);
+
+  // Reveal the selected node's branch.
+  useEffect(() => {
+    const n = selectedId ? nodes.get(selectedId) : null;
+    if (!n) return;
+    const key = `${n.domain_id}/${n.kind}`;
+    setOpen((o) => (o.has(n.domain_id) && o.has(key) ? o : new Set([...o, n.domain_id, key])));
+    const list = groups.get(n.domain_id)?.get(n.kind) ?? [];
+    const idx = list.findIndex((x) => x.id === n.id);
+    if (idx >= (shown[key] ?? PAGE)) setShown((s) => ({ ...s, [key]: idx + 50 }));
+    requestAnimationFrame(() => selRef.current?.scrollIntoView({ block: "nearest" }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId]);
+
+  const filtering = filter.trim().length > 0;
+  const toggle = (k: string) =>
+    setOpen((o) => {
+      const n = new Set(o);
+      if (n.has(k)) n.delete(k);
+      else n.add(k);
+      return n;
+    });
+  const choose = (id: string) => {
+    if (view === "chat") {
+      select(id);
+      if (!draftContext.includes(id)) setDraftContext([...draftContext, id]);
+    } else select(id, { focus: view === "web" });
+    onChoose?.();
+  };
+
+  return (
+    <nav className="rail explorer" aria-label="Explorer">
+      <div className="rail-head">
+        <input className="field rail-filter" placeholder="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter nodes" />
+      </div>
+      {view === "chat" && <p className="rail-hint">Click a node to add it as context.</p>}
+      <div className="tree" role="tree" aria-label="Knowledge tree">
+        {domains.map((d) => {
+          const kinds = groups.get(d.id);
+          const total = kinds ? [...kinds.values()].reduce((a, l) => a + l.length, 0) : 0;
+          if (filtering && !total) return null;
+          const dOpen = filtering || open.has(d.id);
+          const isHidden = hidden.has(d.id);
+          return (
+            <div key={d.id} role="treeitem" aria-expanded={dOpen} className="tree-domain">
+              <div className="tree-row domain-row" data-hidden={isHidden || undefined}>
+                <button className="tree-hit" aria-expanded={dOpen} onClick={() => toggle(d.id)}>
+                  <Caret open={dOpen} />
+                  <span className="mark" style={{ "--c": d.color } as React.CSSProperties} />
+                  <span className="label">{d.display_name}</span>
+                  <span className="n">{total.toLocaleString()}</span>
+                </button>
+                <button
+                  className="eye"
+                  aria-pressed={!isHidden}
+                  aria-label={`${isHidden ? "Show" : "Hide"} ${d.display_name} in the web`}
+                  title={`${isHidden ? "Show" : "Hide"} in the web`}
+                  onClick={() => toggleDomain(d.id)}
+                >
+                  <EyeIcon off={isHidden} />
+                </button>
+              </div>
+              {dOpen && kinds && (
+                <div role="group">
+                  {[...kinds.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([kind, list]) => {
+                    const key = `${d.id}/${kind}`;
+                    const kOpen = filtering || open.has(key);
+                    const limit = shown[key] ?? PAGE;
+                    return (
+                      <div key={kind} role="treeitem" aria-expanded={kOpen}>
+                        <button className="tree-row kind-row" aria-expanded={kOpen} onClick={() => toggle(key)}>
+                          <Caret open={kOpen} />
+                          <span className="label">{kindLabel(kind)}</span>
+                          <span className="n">{list.length.toLocaleString()}</span>
+                        </button>
+                        {kOpen && (
+                          <div role="group">
+                            {list.slice(0, limit).map((n) => (
+                              <button
+                                key={n.id}
+                                ref={n.id === selectedId ? selRef : undefined}
+                                role="treeitem"
+                                className="tree-row leaf-row"
+                                aria-selected={n.id === selectedId}
+                                onClick={() => choose(n.id)}
+                                title={n.title}
+                              >
+                                <span className="label">{n.title}</span>
+                                {n.user_locked && <span className="locked-dot" title="Edited by you" />}
+                              </button>
+                            ))}
+                            {list.length > limit && (
+                              <button className="tree-row leaf-row more" onClick={() => setShown((s) => ({ ...s, [key]: limit + PAGE }))}>
+                                <span className="label">Show {Math.min(PAGE, list.length - limit)} more</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+
+function Caret({ open }: { open: boolean }) {
+  return (
+    <svg className="caret" data-open={open} width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+      <path d="M3.5 2 L7 5 L3.5 8" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function EyeIcon({ off }: { off: boolean }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8Z" fill="none" stroke="currentColor" strokeWidth="1.2" />
+      <circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" strokeWidth="1.2" />
+      {off && <path d="M2.5 13.5 13.5 2.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />}
+    </svg>
+  );
+}
