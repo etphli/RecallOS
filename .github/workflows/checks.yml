@@ -33,6 +33,7 @@ jobs:
           node scripts/live-hub.mjs
           node scripts/live-refresh.mjs
           node scripts/chat-followup.mjs
+          node scripts/access-rotation.mjs
   app:
     strategy:
       fail-fast: false

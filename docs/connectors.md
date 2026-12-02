@@ -47,7 +47,7 @@ The example uses a synthetic OneNote export. Create a hub token with `auto_with_
 
 Keep `device` stable and distinct for each configuration of a connector. Connectors shows one worker per connector and device ID, so two OneNote accounts need different IDs. Use a unique state directory per worker. A OneNote export or Claude summary defaults to its file stem as its identity. Set `import_id` to keep the identity when renaming the file, or to distinguish two files with the same name. Outlook uses the message or calendar event ID when available.
 
-Run without `--once` to poll at the configured interval. Local folders also trigger a scan on filesystem changes. The folder walker ignores symbolic links and paths under `.git`, `node_modules`, `target`, `build`, and `.next`. Each scan sends the current projection and the hub deduplicates it. PDF extraction reads the text layer. Scans of handwritten or image-only pages need an export with a searchable text layer.
+Run without `--once` to poll at the configured interval. Local folders also trigger a scan on filesystem changes. The folder walker ignores symbolic links and paths under `.git`, `node_modules`, `target`, `build`, and `.next`. Each scan sends the current projection and the hub deduplicates it. The `local_fs` worker reads the PDF text layer, so scanned pages in local folders need a searchable text layer. OneNote exports can use [bounded OCR for images and PDFs](pi-interactive.md), including PDFs that mix images and selectable text.
 
 The [systemd unit](../workers/pi-browser-bridge/systemd/recallos-connector@.service) uses an instance name such as `school-notes`. Place its config at `/etc/recallos/connectors/school-notes.json`, set `state_dir` to `/var/lib/recallos-school-notes`, and give the dedicated `recallos` service account access to the selected inputs and credential files. Keep mutable refresh tokens and cursors in the instance's state directory. The bundled unit keeps home directories private, so use an explicit input path outside home directories for the Pi service. On macOS or Windows, run the local-folder worker as the user who has access to the chosen folder.
 
@@ -94,6 +94,18 @@ sudo systemctl enable --now recallos-connector@school-notes.service
 With the key configured, the worker requires authenticated AES-256-GCM envelopes for the hub token and any provider API key, access token, OAuth client secret or refresh token. An unreadable key, invalid envelope or failed authentication stops the credential from being used. Configs without `credential_key_file` still read explicit plaintext token files, including tokens supplied by an external secret manager.
 
 The key is a raw 32-byte file with mode `0600` inside a `0700` directory owned by `recallos`. This protects copies of the credential files and backups that exclude the key. The worker decrypts credentials in memory. Root and the `recallos` account can read the key, and anyone who gets the key and the encrypted files, including from an unencrypted Pi disk image, can decrypt them. Keep a separately protected key backup if you need to restore the credentials. If you lose the key, generate a new one and reimport or reauthorize the credentials. Migration leaves any earlier plaintext backups and storage remnants in place. If old copies may have been exposed, revoke and reissue those credentials.
+
+## Rotate a worker's hub token
+
+Before rotating in **AI & Access**, locate `hub_token_file` in the config of each worker that uses the selected client. Make sure you can stop and start those workers. Rotation immediately invalidates the old token. Copy the replacement before closing the dialog.
+
+1. Stop the worker. On the Pi, use `sudo systemctl stop recallos-connector@school-notes.service` with your instance name.
+2. For an encrypted store, repeat the `credential-import` example above with the replacement hub token and the exact `hub_token_file` path from your config. For a worker without `credential_key_file`, replace the contents of its private token file, or update the secret that supplies it. Use private input and keep the token out of command arguments and logs.
+3. Start the worker again so it reads the new token. On the Pi, use `sudo systemctl start recallos-connector@school-notes.service`. Check **Connectors** for the next check-in. If you restarted immediately, the hub can take up to 30 seconds to release the previous session, or up to six minutes if a sync was interrupted.
+
+If the same client also supplies an MCP adapter, update `RECALLOS_MCP_TOKEN` in its stdio config and restart the adapter or host app. For HTTP, update the caller's bearer token and restart any process that caches it.
+
+![Confirmation before rotating a connector token](images/connector-rotation.png)
 
 ## Source settings
 
