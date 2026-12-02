@@ -26,7 +26,17 @@ ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:18765:127.0.0.1:8765 PI_USER@PI
 
 Keep this terminal open and pair the desktop with `http://127.0.0.1:18765`. The public demo never needs the hub token.
 
-## Enable Codex
+## Use the Mac's Codex account for Chat
+
+Pair the desktop with the Pi and open **Chat**. Click the model button beside **Attach a text file** and choose **This Mac** under **Run on**. Type to find a model, then use the arrow keys and Enter to select it. Choose **Standard** or, for models that offer priority service, **Fast**. The button shows your selection before you send, and the desktop remembers your choices for this hub.
+
+The Mac uses its own Codex CLI and sign-in for messages you send. The Pi supplies graph context under the desktop's domain grants. The model names in this screenshot come from a test catalog. Your picker shows the models available on the selected host.
+
+![RecallOS Chat model picker with search, host selection and speed controls](images/chat-model-picker.png)
+
+Run `codex login status` on the Mac to check its account. If it is signed out, run `codex login` on the Mac and complete the sign-in. This setup works with the Pi's Codex account signed out. Inference uses the Codex provider, and graph edits still require review in RecallOS. Upgrade both the desktop and hub to v0.3.0 or later for this mode.
+
+## Enable Codex on the Pi
 
 Install Codex CLI on the Pi, or use a hub host that already has it. With npm, a dedicated installation prefix keeps the service independent of interactive shell settings.
 

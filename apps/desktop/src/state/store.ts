@@ -1,14 +1,15 @@
 import { create } from "zustand";
 import { HubClient } from "../api/hub";
 import { HubError, isTauri, native, NativeTransport } from "../api/transport";
-import { NativeChatStreamer, type ChatEvent, type ChatInput, type ChatStreamer } from "../api/chat";
+import { NativeChatStreamer, type ChatEvent, type ChatExecution, type ChatInput, type ChatStreamer } from "../api/chat";
 import { files as nativeFiles } from "../api/native";
 import type { Batch, Change, Client, ConnectorOverview, Domain, Edge, GraphNode, Operation } from "../api/types";
 import { DemoHub } from "../demo/demoHub";
 import { DemoChatStreamer } from "../demo/demoModel";
 import { lineDiff, parseUnified, type DiffLine } from "../lib/diff";
 
-export type View = "web" | "tree" | "chat" | "connectors" | "access";
+export const VIEWS = ["web", "tree", "chat", "connectors", "access"] as const;
+export type View = (typeof VIEWS)[number];
 export type Mode = "demo" | "live";
 export type ConnStatus = "demo" | "online" | "offline" | "disconnected";
 
@@ -37,6 +38,7 @@ export type FileCard = {
 
 export type UserTurn = { id: string; role: "user"; text: string; contextIds: string[]; fileName?: string; at: number };
 export type AssistantTurn = {
+  execution?: ChatExecution;
   id: string;
   role: "assistant";
   streamId: string;
@@ -128,7 +130,7 @@ type Actions = {
   setHubPanel(open: boolean): void;
   setDraftContext(ids: string[]): void;
   setAttached(f: AttachedFile | null): void;
-  sendChat(message: string): Promise<void>;
+  sendChat(message: string, execution?: ChatExecution): Promise<void>;
   cancelChat(turnId: string): void;
   applyGraph(turnId: string): Promise<void>;
   discardGraph(turnId: string): void;
@@ -485,7 +487,7 @@ export const useStore = create<State & Actions>((set, get) => {
     offline: false,
     offlineGraphAvailable: false,
     me: null,
-    view: "web",
+    view: isTauri() ? "web" : VIEWS.find((view) => view === params.get("view")) ?? "web",
     domains: [],
     nodes: new Map(),
     edges: new Map(),
@@ -648,7 +650,7 @@ export const useStore = create<State & Actions>((set, get) => {
       set((s) => ({ turns: s.turns.filter((t) => t.role === "assistant" && t.status === "streaming") }));
     },
 
-    async sendChat(message) {
+    async sendChat(message, execution) {
       const text = message.trim();
       if (!text) return;
       const { draftContext, attached, domains, hiddenDomains, turns, workspaceVersion } = get();
@@ -672,12 +674,13 @@ export const useStore = create<State & Actions>((set, get) => {
         turns: [
           ...s.turns,
           { id: userId, role: "user", text, contextIds: draftContext, fileName: attached?.name, at: Date.now() },
-          { id, role: "assistant", streamId, status: "streaming", progress: [], summary: "", text: "", at: Date.now(), fileRef: attached ?? undefined },
+          { id, role: "assistant", streamId, status: "streaming", progress: [], summary: "", text: "", at: Date.now(), fileRef: attached ?? undefined, execution },
         ],
         attached: null,
       }));
       const request: ChatInput = {
         message: text,
+        execution,
         ...(draftContext.length ? { node_ids: draftContext } : {}),
         ...(domains.length ? { domains: visible } : {}),
         ...(attached ? { file: { fileId: attached.fileId, name: attached.name, content: demoFiles.get(attached.fileId) ?? attached.text } } : {}),
