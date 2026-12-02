@@ -1,4 +1,4 @@
-use crate::{with_client, Authenticated, Hub, HubResult, Incoming, Outcome, Problem};
+use crate::{chat, with_client, Authenticated, Hub, HubResult, Incoming, Outcome, Problem};
 use axum::http::{Method, StatusCode};
 use recallos_core::{
     BatchInput, BatchStatus, ClarificationDefer, ClarificationResolution, ClientInput,
@@ -69,6 +69,9 @@ pub(crate) async fn dispatch(
     request: Incoming,
 ) -> HubResult<Outcome> {
     match (&request.method, request.path.as_deref()) {
+        (&Method::POST, Some("/v1/chat/prepare")) => chat::prepare(hub, auth, request).await,
+        (&Method::POST, Some("/v1/chat/complete")) => chat::complete(hub, auth, request).await,
+        (&Method::GET, Some("/v1/chat/models")) => chat::models(hub).await,
         (&Method::GET, Some("/v1/domains")) => {
             with_client(hub, auth, |db, client| {
                 Outcome::json(json!({"domains":db.domains(&client.allowed_domains)?}))

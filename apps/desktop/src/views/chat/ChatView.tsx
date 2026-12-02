@@ -4,6 +4,7 @@ import { files as nativeFiles, isTauri } from "../../api/native";
 import { domainColor, errText, services, useStore, type AssistantTurn, type Turn } from "../../state/store";
 import { ChangeList, FileDiffCard, GraphDiffCard } from "./DiffCards";
 import { ago, count } from "../../lib/format";
+import { ChatControls, computerLabel, useChatControls } from "./ChatControls";
 
 const SUGGESTIONS_DEMO = [
   "merge Mod 6 Prac Report into Module 6 practical report",
@@ -20,6 +21,12 @@ const SUGGESTIONS_LIVE = [
 export function ChatView() {
   const turns = useStore((s) => s.turns);
   const mode = useStore((s) => s.mode);
+  const hubUrl = useStore((s) => s.conn.url);
+  const sendChat = useStore((s) => s.sendChat);
+  const controls = useChatControls(mode === "live", hubUrl);
+  const send = (text: string) => {
+    if (controls.ready) void sendChat(text, mode === "live" ? controls.execution : undefined);
+  };
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const last = turns[turns.length - 1];
@@ -41,17 +48,18 @@ export function ChatView() {
           }}
         >
           <div className="chat-col">
-            {turns.length === 0 && <Intro live={mode === "live"} />}
+            {turns.length === 0 && <Intro live={mode === "live"} send={send} ready={controls.ready} />}
             {turns.map((t) => (t.role === "user" ? <UserMsg key={t.id} turn={t} /> : <AssistantMsg key={t.id} turn={t} />))}
           </div>
         </div>
-      <Composer />
+      <Composer send={send} ready={controls.ready} controls={mode === "live" ? controls : undefined} />
     </div>
   );
 }
 
-function Intro({ live }: { live: boolean }) {
-  const send = useStore((s) => s.sendChat);
+type SendProps = { send: (message: string) => void; ready: boolean };
+
+function Intro({ live, ready, send }: SendProps & { live: boolean }) {
   return (
     <div className="chat-intro">
       <h1>Change your graph by asking.</h1>
@@ -59,10 +67,10 @@ function Intro({ live }: { live: boolean }) {
         Chat proposes edits to nodes, links and domains, and you see exactly what changes before anything is written. Applied edits lock the
         fields you touched and can be undone in one click. Attach a text file to have it edited too.
       </p>
-      {!live && <p className="muted" style={{ fontSize: 13.5 }}>The demo understands direct commands like these. Connected to a hub, Codex handles any request.</p>}
+      {!live && <p className="muted" style={{ fontSize: 13.5 }}>Try one of the sample commands below. In the paired desktop app, you can choose your Codex model and speed.</p>}
       <div className="suggestions">
         {(live ? SUGGESTIONS_LIVE : SUGGESTIONS_DEMO).map((s) => (
-          <button key={s} onClick={() => send(s)}>
+          <button key={s} disabled={!ready} onClick={() => send(s)}>
             {s}
           </button>
         ))}
@@ -100,6 +108,11 @@ function AssistantMsg({ turn }: { turn: AssistantTurn }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="msg-ai" aria-busy={streaming}>
+      {turn.execution && <div className="turn-model">{[
+        turn.execution.host === "local" ? computerLabel : "Paired hub",
+        turn.execution.model ?? "Hub default",
+        turn.execution.speed === "fast" ? "Fast" : "Standard",
+      ].join(" · ")}</div>}
       {turn.progress.length > 0 && (
         <ul className="progress" aria-label="Progress">
           {turn.progress.map((p, i) => (
@@ -136,8 +149,7 @@ function AssistantMsg({ turn }: { turn: AssistantTurn }) {
   );
 }
 
-function Composer() {
-  const send = useStore((s) => s.sendChat);
+function Composer({ send, ready, controls }: SendProps & { controls?: ReturnType<typeof useChatControls> }) {
   const ctx = useStore((s) => s.draftContext);
   const setCtx = useStore((s) => s.setDraftContext);
   const attached = useStore((s) => s.attached);
@@ -156,7 +168,7 @@ function Composer() {
   }, []);
 
   const submit = () => {
-    if (!text.trim()) return;
+    if (!text.trim() || !ready) return;
     void send(text);
     setText("");
     setCtx([]);
@@ -207,6 +219,7 @@ function Composer() {
           }}
         />
         <div className="row">
+          {controls && <ChatControls controls={controls} />}
           {ctx.map((id) => {
             const n = nodes.get(id);
             return (
@@ -243,7 +256,7 @@ function Composer() {
           />
           <span className="grow" />
           <span className="muted" style={{ fontSize: 12 }}>Enter to send</span>
-          <button className="btn primary" onClick={submit} disabled={!text.trim()}>Send</button>
+          <button className="btn primary" onClick={submit} disabled={!text.trim() || !ready}>Send</button>
         </div>
       </div>
     </div>

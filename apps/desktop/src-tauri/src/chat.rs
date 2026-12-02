@@ -3,18 +3,23 @@ use crate::{
     edits::{Edits, Preview, SelectedFile},
     transport::{self, Error, Result},
 };
-use reqwest::{header, Client};
+use recallos_codex::{ChatCatalog, ChatOptions, ChatSpeed};
+use reqwest::{header, Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    future::Future,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tauri::{ipc::Channel, State};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+mod local;
+pub(crate) use local::LocalChat;
 
 const MAX_EVENT_BYTES: usize = 1024 * 1024;
 const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
@@ -58,6 +63,18 @@ pub(crate) struct ChatRequest {
     domains: Option<Vec<String>>,
     file_id: Option<Uuid>,
     previous_turns: Option<Vec<PreviousTurn>>,
+    #[serde(default)]
+    host: ChatHost,
+    model: Option<String>,
+    speed: Option<ChatSpeed>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ChatHost {
+    Local,
+    #[default]
+    Hub,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -128,6 +145,40 @@ pub(crate) enum Event {
 }
 
 #[tauri::command]
+pub(crate) async fn get_chat_models(
+    desktop: State<'_, Desktop>,
+    host: ChatHost,
+) -> Result<ChatCatalog> {
+    match host {
+        ChatHost::Local => local::runner()?
+            .chat_catalog()
+            .await
+            .map_err(local::runner_error),
+        ChatHost::Hub => {
+            let hub = desktop.hub().await?;
+            paired(&hub, &CancellationToken::new(), async {
+                let data = transport::request(
+                    &desktop.client,
+                    &hub.origin,
+                    &hub.authorization,
+                    Method::GET,
+                    "/v1/chat/models",
+                    None,
+                )
+                .await?;
+                serde_json::from_value(data).map_err(|_| {
+                    Error::new(
+                        "invalid_response",
+                        "The hub returned an invalid Chat model list.",
+                    )
+                })
+            })
+            .await
+        }
+    }
+}
+
+#[tauri::command]
 pub(crate) async fn stream_chat(
     desktop: State<'_, Desktop>,
     streams: State<'_, Streams>,
@@ -138,95 +189,141 @@ pub(crate) async fn stream_chat(
 ) -> Result<()> {
     let registration = streams.register(id)?;
     let hub = desktop.hub().await?;
-    if request.message.len() > 8192
-        || request
-            .node_ids
-            .as_ref()
-            .is_some_and(|nodes| nodes.len() > 20)
-        || request
-            .previous_turns
-            .as_ref()
-            .is_some_and(|turns| turns.len() > 4 || turns.iter().any(|turn| turn.id.len() > 64))
-    {
-        return Err(Error::new(
-            "body_too_large",
-            "The chat message or context is too large.",
-        ));
-    }
     let file = request.file_id.map(|id| edits.file(id)).transpose()?;
-    let mut body = json!({"message": request.message});
-    if let Some(node_ids) = &request.node_ids {
-        body["node_ids"] = json!(node_ids);
-    }
-    if let Some(domains) = &request.domains {
-        body["domains"] = json!(domains);
-    }
-    if let Some(previous_turns) = request.previous_turns {
-        body["previous_turns"] = json!(previous_turns);
-    }
-    if let Some(file) = &file {
-        body["file"] = json!({"name": file.name, "content": file.text});
-        let mut digest = Sha256::new();
-        digest.update(streams.file_scope.as_bytes());
-        digest.update(hub.authorization.as_bytes());
-        digest.update(file.path.as_os_str().as_encoded_bytes());
-        body["file_selection"] = json!(format!("{:x}", digest.finalize()));
-    }
-    let body = serde_json::to_vec(&body).map_err(|_| invalid_stream())?;
-    if body.len() > MAX_EVENT_BYTES {
-        return Err(Error::new(
-            "body_too_large",
-            "The chat request is too large.",
-        ));
-    }
-
-    let stream = async {
-        if file.is_some() {
-            let scope = hub.probe(&desktop.client).await?;
-            let domains = request.domains.as_ref().unwrap_or(&scope.allowed_domains);
-            if domains.is_empty()
-                || domains
-                    .iter()
-                    .any(|domain| !scope.allowed_domains.contains(domain))
-            {
-                return Err(Error::new(
-                    "forbidden",
-                    "The hub credential cannot access a requested chat domain.",
-                ));
-            }
-            for id in request.node_ids.iter().flatten() {
-                let path = format!("/v1/nodes/{id}");
-                let route = transport::Route::parse("GET", &path)?;
-                let detail = transport::hub_request(
-                    &desktop.client,
-                    &hub.origin,
-                    &hub.authorization,
-                    &route,
-                    None,
-                )
-                .await?;
-                if !detail["node"]["domain_id"]
-                    .as_str()
-                    .is_some_and(|domain| domains.iter().any(|allowed| allowed == domain))
-                {
-                    return Err(Error::new(
-                        "forbidden",
-                        "The selected chat node is outside the requested domains.",
-                    ));
+    let body = request.body(&streams, &hub, file.as_deref())?;
+    let stop = &registration.stop;
+    let send = |event| {
+        if stop.is_cancelled() || hub.stopped.is_cancelled() {
+            return Err(cancelled());
+        }
+        on_event.send(event).map_err(|_| cancelled())
+    };
+    paired(&hub, stop, async {
+        match request.host {
+            ChatHost::Local => {
+                local::LocalTurn {
+                    client: &desktop.client,
+                    hub: &hub,
+                    edits: &edits,
+                    stop,
                 }
+                .stream(&request, body, file, local::runner, send)
+                .await
+            }
+            ChatHost::Hub => {
+                if file.is_some() {
+                    validate_hosted_scope(&desktop.client, &hub, &request).await?;
+                }
+                let body = serde_json::to_vec(&body).map_err(|_| invalid_stream())?;
+                read_stream(&desktop.client, &hub, body, file, &edits, send).await
             }
         }
-        read_stream(&desktop.client, &hub, body, file, &edits, |event| {
-            if registration.stop.is_cancelled() {
-                return Err(cancelled());
-            }
-            on_event.send(event).map_err(|_| cancelled())
-        })
-        .await
-    };
+    })
+    .await
+}
+
+impl ChatRequest {
+    fn body(&self, streams: &Streams, hub: &Hub, file: Option<&SelectedFile>) -> Result<Value> {
+        if self.message.len() > 8192
+            || self.node_ids.as_ref().is_some_and(|nodes| nodes.len() > 20)
+            || self
+                .previous_turns
+                .as_ref()
+                .is_some_and(|turns| turns.len() > 4 || turns.iter().any(|turn| turn.id.len() > 64))
+            || self.model.as_ref().is_some_and(|model| model.len() > 256)
+        {
+            return Err(Error::new(
+                "body_too_large",
+                "The chat message or context is too large.",
+            ));
+        }
+        let mut body = json!({"message": self.message});
+        if let Some(node_ids) = &self.node_ids {
+            body["node_ids"] = json!(node_ids);
+        }
+        if let Some(domains) = &self.domains {
+            body["domains"] = json!(domains);
+        }
+        if let Some(previous_turns) = &self.previous_turns {
+            body["previous_turns"] = json!(previous_turns);
+        }
+        if let Some(file) = file {
+            let (content, selection) = match self.host {
+                ChatHost::Local => ("", hub.local_chat.selection(file)),
+                ChatHost::Hub => {
+                    let mut digest = Sha256::new();
+                    digest.update(streams.file_scope.as_bytes());
+                    digest.update(hub.authorization.as_bytes());
+                    digest.update(file.path.as_os_str().as_encoded_bytes());
+                    (file.text.as_str(), format!("{:x}", digest.finalize()))
+                }
+            };
+            body["file"] = json!({"name": file.name, "content": content});
+            body["file_selection"] = json!(selection);
+        }
+        if self.host == ChatHost::Hub && (self.model.is_some() || self.speed.is_some()) {
+            body["options"] = json!(self.options());
+        }
+        if serde_json::to_vec(&body)
+            .map_err(|_| invalid_stream())?
+            .len()
+            > MAX_EVENT_BYTES
+        {
+            return Err(Error::new(
+                "body_too_large",
+                "The chat request is too large.",
+            ));
+        }
+        Ok(body)
+    }
+
+    fn options(&self) -> ChatOptions {
+        ChatOptions {
+            model: self.model.clone(),
+            speed: self.speed.unwrap_or_default(),
+        }
+    }
+}
+
+async fn validate_hosted_scope(client: &Client, hub: &Hub, request: &ChatRequest) -> Result<()> {
+    let scope = hub.probe(client).await?;
+    let domains = request.domains.as_ref().unwrap_or(&scope.allowed_domains);
+    if domains.is_empty()
+        || domains
+            .iter()
+            .any(|domain| !scope.allowed_domains.contains(domain))
+    {
+        return Err(Error::new(
+            "forbidden",
+            "The hub credential cannot access a requested chat domain.",
+        ));
+    }
+    for id in request.node_ids.iter().flatten() {
+        let path = format!("/v1/nodes/{id}");
+        let route = transport::Route::parse("GET", &path)?;
+        let detail =
+            transport::hub_request(client, &hub.origin, &hub.authorization, &route, None).await?;
+        if !detail["node"]["domain_id"]
+            .as_str()
+            .is_some_and(|domain| domains.iter().any(|allowed| allowed == domain))
+        {
+            return Err(Error::new(
+                "forbidden",
+                "The selected chat node is outside the requested domains.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn paired<T>(
+    hub: &Hub,
+    stop: &CancellationToken,
+    stream: impl Future<Output = Result<T>>,
+) -> Result<T> {
     let result = tokio::select! {
         biased;
-        _ = registration.stop.cancelled() => Err(cancelled()),
+        _ = stop.cancelled() => Err(cancelled()),
         _ = hub.stopped.cancelled() => Err(cancelled()),
         result = stream => result,
     };

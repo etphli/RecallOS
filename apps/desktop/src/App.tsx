@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { useStore, type View } from "./state/store";
+import { useStore, VIEWS, type View } from "./state/store";
 import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
 import { Explorer } from "./components/Explorer";
@@ -15,7 +15,6 @@ import { ChatSide, ChatView } from "./views/chat/ChatView";
 import { ConnectorsView } from "./views/connectors/ConnectorsView";
 import { AccessDock, AccessView } from "./views/access/AccessView";
 
-const ORDER: View[] = ["web", "tree", "chat", "connectors", "access"];
 const WITH_EXPLORER = new Set<View>(["web", "tree", "chat"]);
 const GRAPH_REFRESH_MS = 15000;
 
@@ -86,7 +85,7 @@ export function App() {
         useStore.getState().setPalette(!useStore.getState().paletteOpen);
       } else if (mod && /^[1-5]$/.test(e.key)) {
         e.preventDefault();
-        useStore.getState().setView(ORDER[Number(e.key) - 1]);
+        useStore.getState().setView(VIEWS[Number(e.key) - 1]);
       }
     };
     window.addEventListener("keydown", onKey);

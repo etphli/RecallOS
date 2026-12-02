@@ -2,6 +2,22 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Operation } from "./types";
 import { toHubError } from "./transport";
 
+export type ChatHost = "local" | "hub";
+export type ChatSpeed = "standard" | "fast";
+export type ChatExecution = { host: ChatHost; model?: string; speed: ChatSpeed };
+export type ChatCatalog = {
+  default_model: string;
+  models: { id: string; label: string; supports_fast: boolean }[];
+};
+
+export async function getChatModels(host: ChatHost): Promise<ChatCatalog> {
+  try {
+    return await invoke<ChatCatalog>("get_chat_models", { host });
+  } catch (error) {
+    throw toHubError(error);
+  }
+}
+
 /** Wire format from docs/streaming.md. */
 export type ChatRequest = {
   message: string;
@@ -26,6 +42,7 @@ export type ChatEvent =
 
 /** What the UI asks for. Each streamer maps it to its own wire shape. */
 export type ChatInput = Omit<ChatRequest, "file" | "file_selection"> & {
+  execution?: ChatExecution;
   /** A file the user approved sending. Native sends only its fileId; the shell fills name and text. */
   file?: { fileId: string; name: string; content: string };
 };
@@ -47,6 +64,7 @@ export class NativeChatStreamer implements ChatStreamer {
       ...(input.domains ? { domains: input.domains } : {}),
       ...(input.file ? { fileId: input.file.fileId } : {}),
       previousTurns: input.previous_turns ?? [],
+      ...input.execution,
     };
     try {
       await invoke("stream_chat", { id, request, onEvent: channel });

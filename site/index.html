@@ -41,19 +41,29 @@
         <h2 id="trailers-title">Watch the trailers</h2>
         <div class="film-pair">
           <figure class="film" id="explore">
-            <video src="assets/trailer-explore.mp4" poster="assets/trailer-explore.jpg" playsinline controls preload="metadata" aria-labelledby="explore-title"></video>
+            <video src="assets/trailer-explore.mp4" poster="assets/trailer-explore.jpg" playsinline controls preload="metadata" aria-labelledby="explore-title">
+              <track kind="captions" src="assets/trailer-explore.vtt" srclang="en" label="English" />
+            </video>
             <figcaption>
-              <div class="film-title"><h3 id="explore-title">Explore the graph</h3><span>0:24</span></div>
-              <p>Follow an assignment back to its sources, filter the web and find it again in Tree.</p>
-              <a href="assets/trailer-explore.mp4" aria-label="Open Explore the graph as an MP4">Open MP4</a>
+              <div class="film-title"><h3 id="explore-title">Follow the thread</h3><span>0:36</span></div>
+              <p>A physics assignment links to a teacher’s email and a file of 42 trials. Follow the links to read the original message and the data behind it.</p>
+              <div class="film-actions">
+                <a class="btn" href="./demo/?view=web">Explore the sample graph</a>
+                <a href="assets/trailer-explore.mp4" aria-label="Open the graph trailer as an MP4">Open MP4</a>
+              </div>
             </figcaption>
           </figure>
           <figure class="film" id="edit">
-            <video src="assets/trailer-chat.mp4" poster="assets/trailer-chat.jpg" playsinline controls preload="metadata" aria-labelledby="chat-title"></video>
+            <video src="assets/trailer-chat.mp4" poster="assets/trailer-chat.jpg" playsinline controls preload="metadata" aria-labelledby="chat-title">
+              <track kind="captions" src="assets/trailer-chat.vtt" srclang="en" label="English" />
+            </video>
             <figcaption>
-              <div class="film-title"><h3 id="chat-title">Edit with Chat</h3><span>0:32</span></div>
-              <p>Watch Chat merge two notes, preview a file edit and undo both changes.</p>
-              <a href="assets/trailer-chat.mp4" aria-label="Open Edit with Chat as an MP4">Open MP4</a>
+              <div class="film-title"><h3 id="chat-title">Nothing changes without you</h3><span>0:35</span></div>
+              <p>See a personal-data request get blocked, review a proposed change, then use Chat to edit an assignment and undo it.</p>
+              <div class="film-actions">
+                <a class="btn" href="./demo/?view=chat">Try it in Chat</a>
+                <a href="assets/trailer-chat.mp4" aria-label="Open the Chat trailer as an MP4">Open MP4</a>
+              </div>
             </figcaption>
           </figure>
         </div>
@@ -116,5 +126,15 @@
       <span>People, grades and messages in the sample workspace and videos are fictional.</span>
     </footer>
 
+    <script>
+      const films = document.querySelectorAll(".film video");
+      for (const film of films) {
+        film.addEventListener("play", () => {
+          for (const other of films) {
+            if (other !== film) other.pause();
+          }
+        });
+      }
+    </script>
   </body>
 </html>

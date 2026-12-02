@@ -152,7 +152,9 @@ Audit returns recent authenticated requests visible to the administrator. Poll t
 
 ## Streaming Chat
 
-Use `POST /v1/chat/stream` for Codex responses and graph or file proposals. See [Streaming Chat](streaming.md) for the request and event shapes. Chat accepts a plain file name and at most 64 KiB of explicitly selected text. Graph changes use preview/apply. File proposals return replacement text for the native client to review.
+For hub-hosted Chat, `GET /v1/chat/models` lists the model IDs and speed options supported by the hub's Codex CLI. `POST /v1/chat/stream` returns answer text, progress and proposed edits as server-sent events.
+
+For desktop-hosted Chat, use `POST /v1/chat/prepare` to read scoped context, run Codex on the desktop, then submit the proposed graph operations to `POST /v1/chat/complete` for validation. Both modes use the normal preview and apply endpoints for graph changes. The desktop handles review and confirmation for a selected file. [Chat requests, events and file handling](streaming.md)
 
 ## Hub CLI
 

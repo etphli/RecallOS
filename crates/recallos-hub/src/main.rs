@@ -42,7 +42,7 @@ enum Command {
         codex_worker_client_id: Option<String>,
         #[arg(long, env = "RECALLOS_CODEX_WORKER_INTERVAL", default_value_t = 120)]
         codex_worker_interval: u64,
-        /// Disable Codex Chat and background processing.
+        /// Disable hub-hosted Codex Chat and background processing.
         #[arg(long)]
         without_codex: bool,
     },

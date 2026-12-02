@@ -37,7 +37,7 @@ impl ContextIds {
         self.sources.extend(other.sources.iter().cloned());
     }
 
-    fn in_scope(&self, db: &Store, domains: &[String]) -> bool {
+    pub(super) fn in_scope(&self, db: &Store, domains: &[String]) -> bool {
         let nodes: Vec<_> = self.nodes.iter().cloned().collect();
         if !db
             .context_graph(domains, &nodes)
@@ -75,7 +75,7 @@ impl History {
         owner: &str,
         file: Option<[u8; 32]>,
         previous: Vec<PreviousTurn>,
-    ) -> Vec<CompletedTurn> {
+    ) -> Vec<(String, CompletedTurn)> {
         self.expire();
         let mut seen = BTreeSet::new();
         previous
@@ -94,7 +94,7 @@ impl History {
                 if !reference.pending_file {
                     cached.turn.pending_replacement = None;
                 }
-                Some(cached)
+                Some((reference.id, cached))
             })
             .collect()
     }
@@ -137,13 +137,13 @@ fn fits(value: &impl serde::Serialize) -> bool {
 }
 
 pub(super) fn scoped(
-    mut turns: Vec<CompletedTurn>,
+    mut turns: Vec<(String, CompletedTurn)>,
     db: &mut Store,
     client: &Client,
-) -> Vec<CompletedTurn> {
+) -> Vec<(String, CompletedTurn)> {
     let mut bytes_left = MAX_HISTORY_BYTES;
     turns.reverse();
-    turns.retain_mut(|entry| {
+    turns.retain_mut(|(_, entry)| {
         if !entry
             .domains
             .iter()

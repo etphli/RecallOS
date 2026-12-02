@@ -14,6 +14,7 @@ fn main() {
             "preview_file_edit",
             "apply_file_edit",
             "undo_file_edit",
+            "get_chat_models",
             "stream_chat",
             "cancel_chat",
             "open_pi_viewer",

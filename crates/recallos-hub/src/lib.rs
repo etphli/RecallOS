@@ -29,6 +29,7 @@ pub struct Hub {
     codex: Option<Arc<CodexRunner>>,
     codex_slots: Arc<tokio::sync::Semaphore>,
     chat_history: Arc<Mutex<chat::History>>,
+    chat_preparations: Arc<Mutex<chat::Preparations>>,
 }
 
 impl Hub {
@@ -38,6 +39,7 @@ impl Hub {
             codex: codex.map(Arc::new),
             codex_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             chat_history: Arc::default(),
+            chat_preparations: Arc::default(),
         }
     }
 
@@ -75,6 +77,9 @@ impl Hub {
             .route("/v1/access/clients/{id}/rotate", any(request))
             .route("/v1/access/audit", any(request))
             .route("/v1/chat/stream", any(request))
+            .route("/v1/chat/prepare", any(request))
+            .route("/v1/chat/complete", any(request))
+            .route("/v1/chat/models", any(request))
             .fallback(request)
             .with_state(self)
             .layer(cors)
@@ -333,6 +338,7 @@ struct Outcome {
     body: Option<Value>,
     status: StatusCode,
     domains: Option<Vec<String>>,
+    node_ids: Vec<String>,
 }
 
 impl Outcome {
@@ -341,6 +347,7 @@ impl Outcome {
             body: Some(serde_json::to_value(body)?),
             status: StatusCode::OK,
             domains: None,
+            node_ids: Vec::new(),
         })
     }
 
@@ -349,6 +356,7 @@ impl Outcome {
             body: None,
             status: StatusCode::NO_CONTENT,
             domains: None,
+            node_ids: Vec::new(),
         }
     }
 
@@ -362,9 +370,14 @@ impl Outcome {
         self
     }
 
+    fn node_ids(mut self, node_ids: Vec<String>) -> Self {
+        self.node_ids = node_ids;
+        self
+    }
+
     fn metadata(&self, grants: &[String]) -> (Vec<String>, Vec<String>) {
         // Include only resource fields defined by this API. User-authored properties are opaque.
-        let mut ids = BTreeSet::new();
+        let mut ids: BTreeSet<_> = self.node_ids.iter().cloned().collect();
         let Some(body) = &self.body else {
             return (
                 self.domains.clone().unwrap_or_else(|| grants.to_vec()),

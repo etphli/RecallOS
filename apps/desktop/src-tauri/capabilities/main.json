@@ -17,6 +17,7 @@
     "allow-preview-file-edit",
     "allow-apply-file-edit",
     "allow-undo-file-edit",
+    "allow-get-chat-models",
     "allow-stream-chat",
     "allow-cancel-chat",
     "allow-open-pi-viewer",

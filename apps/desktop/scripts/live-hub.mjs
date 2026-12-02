@@ -100,8 +100,8 @@ try {
   await page.evaluateOnNewDocument(() => {
     window.__TAURI_INTERNALS__ = { invoke: (name, args) => window.fixtureIPC(name, args) };
   });
-  await page.goto("http://127.0.0.1:" + ui.httpServer.address().port, { waitUntil: "networkidle0" });
-  assert.match(await page.$eval(".statusbar", el => el.innerText), new RegExp(`Signed in as ${clientName}`));
+  await page.goto("http://127.0.0.1:" + ui.httpServer.address().port, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(name => document.querySelector(".statusbar")?.textContent.includes(`Signed in as ${name}`), {}, clientName);
   const prompt = ".startup-clarification";
   await page.waitForSelector(prompt);
   assert.match(await page.$eval(prompt, el => el.innerText), /Field survey notes/);

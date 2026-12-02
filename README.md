@@ -6,7 +6,7 @@ RecallOS keeps a private knowledge graph for school, projects and personal work.
 
 [Desktop downloads](https://github.com/etphli/RecallOS/releases) · [Interactive demo](https://etphli.github.io/RecallOS/demo/) · [Trailers](https://etphli.github.io/RecallOS/#trailers) · [Integration guide for AI agents](docs/agent-integration.md)
 
-Watch **Explore the graph** (24 seconds) or **Edit with Chat** (32 seconds). [Graph trailer (MP4)](https://etphli.github.io/RecallOS/assets/trailer-explore.mp4) · [Chat trailer (MP4)](https://etphli.github.io/RecallOS/assets/trailer-chat.mp4)
+Follow a physics assignment back to its teacher’s email and raw data in [Follow the thread (MP4)](https://etphli.github.io/RecallOS/assets/trailer-explore.mp4). See what an AI app can read and how to review and undo an edit in [Nothing changes without you (MP4)](https://etphli.github.io/RecallOS/assets/trailer-chat.mp4).
 
 ## Install RecallOS
 
@@ -17,6 +17,10 @@ On first launch, the sample workspace lets you explore fictional data. To use yo
 ## Find a connector
 
 Open **Connectors** and search by provider, category or format. The catalog includes 61 sources. Choose **API sync** for connections such as GitHub and Google Drive, or **Exported file** to bring in Obsidian notes, Jira issues, calendar events, browser bookmarks and other exports. Open a source for its export instructions. On a paired desktop with write access, choose a destination domain and a file, then confirm the import. You can also run an import worker on your Pi. [Connector setup](docs/connectors.md)
+
+## Choose where Chat runs
+
+For a paired workspace, choose **This Mac** or **Paired hub** in Chat, then select a model and speed. **Fast** is available for models whose Codex catalog offers priority service. With **This Mac**, interactive Chat uses the desktop's Codex sign-in and your Pi can stay signed out. [Chat setup](docs/pi.md#use-the-macs-codex-account-for-chat)
 
 ## Build the desktop locally
 

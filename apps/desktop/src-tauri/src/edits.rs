@@ -235,7 +235,7 @@ impl Edits {
 }
 
 impl SelectedFile {
-    fn open(path: PathBuf) -> Result<Self> {
+    pub(crate) fn open(path: PathBuf) -> Result<Self> {
         let parent = path
             .parent()
             .ok_or_else(file_error)?
@@ -266,6 +266,26 @@ impl SelectedFile {
         self.path.to_string_lossy().into_owned()
     }
 
+    pub(crate) fn check_snapshot(&self) -> Result<()> {
+        self.checked_snapshot(self.text.as_bytes()).map(|_| ())
+    }
+
+    fn checked_snapshot(&self, expected: &[u8]) -> Result<cap_std::fs::File> {
+        let parent = self.path.parent().ok_or_else(conflict)?;
+        let visible_dir = local_files::directory(parent).map_err(|_| conflict())?;
+        if directory_identity(&visible_dir).map_err(|_| conflict())? != self.dir_identity {
+            return Err(conflict());
+        }
+        let latest = local_files::regular_file(&self.dir, Path::new(&self.basename))
+            .map_err(|_| conflict())?;
+        let observed =
+            local_files::bounded_read(&latest, MAX_FILE_BYTES).map_err(|_| conflict())?;
+        if observed != expected {
+            return Err(conflict());
+        }
+        Ok(latest)
+    }
+
     fn replace(&self, expected: &[u8], replacement: &[u8]) -> Result<()> {
         let target = Path::new(&self.basename);
         let temporary = format!(".recallos-{}.tmp", Uuid::new_v4());
@@ -293,17 +313,7 @@ impl SelectedFile {
             staged.sync_all().map_err(|_| write_error())?;
             drop(staged);
 
-            let parent = self.path.parent().ok_or_else(conflict)?;
-            let visible_dir = local_files::directory(parent).map_err(|_| conflict())?;
-            if directory_identity(&visible_dir).map_err(|_| conflict())? != self.dir_identity {
-                return Err(conflict());
-            }
-            let latest = local_files::regular_file(&self.dir, target).map_err(|_| conflict())?;
-            let observed =
-                local_files::bounded_read(&latest, MAX_FILE_BYTES).map_err(|_| conflict())?;
-            if observed != expected {
-                return Err(conflict());
-            }
+            let latest = self.checked_snapshot(expected)?;
             let expected_identity =
                 same_file::Handle::from_file(latest.into_std()).map_err(|_| conflict())?;
             let visible = local_files::regular_file(&self.dir, target).map_err(|_| conflict())?;

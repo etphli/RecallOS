@@ -707,6 +707,16 @@ async fn chat_rejects_invalid_filenames_and_scope_before_inference() {
     )
     .await;
     let (disabled, token) = setup(None);
+    let unavailable = request(
+        &disabled,
+        Method::GET,
+        "/v1/chat/models",
+        Some(&token),
+        None,
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    assert_eq!(unavailable["error"]["code"], "codex_unavailable");
     request(
         &disabled,
         Method::POST,
@@ -734,6 +744,34 @@ async fn streams_scoped_chat_and_file_proposals_without_applying_them() {
     let (app, token) = setup(Some(
         CodexRunner::new(binary, auth).with_timeout(Duration::from_secs(10)),
     ));
+    request(
+        &app,
+        Method::GET,
+        "/v1/chat/models",
+        None,
+        None,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let catalog = request(
+        &app,
+        Method::GET,
+        "/v1/chat/models",
+        Some(&token),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        catalog,
+        json!({
+            "default_model":"fixture",
+            "models":[
+                {"id":"fixture","label":"Fixture","supports_fast":false},
+                {"id":"fixture-fast","label":"Fixture Fast","supports_fast":true}
+            ]
+        })
+    );
     let records = request(&app, Method::POST, "/v1/ingest", Some(&token), Some(json!({
         "records":[
             {"connector":"fixture","external_id":"school","domain_id":"school","kind":"note",
@@ -749,10 +787,11 @@ async fn streams_scoped_chat_and_file_proposals_without_applying_them() {
         .header("content-type", "application/json")
         .body(Body::from(
             json!({
-                "message":"Propose updates",
+                "message":"Verify Fast options",
                 "node_ids":[school_id],
                 "domains":["school"],
-                "file":{"name":"notes.md","content":"Selected contents"}
+                "file":{"name":"notes.md","content":"Selected contents"},
+                "options":{"model":"fixture-fast","speed":"fast"}
             })
             .to_string(),
         ))
@@ -990,4 +1029,267 @@ async fn chat_history_requires_current_grants_original_client_and_same_file_snap
         StatusCode::BAD_REQUEST,
     )
     .await;
+}
+
+#[tokio::test]
+async fn paired_chat_preserves_scope_history_and_preview_undo_without_hosted_codex() {
+    let (app, admin) = setup(None);
+    let post = |path, token, body, expected| {
+        request(&app, Method::POST, path, Some(token), Some(body), expected)
+    };
+    let records = post(
+        "/v1/ingest",
+        &admin,
+        json!({"records":[
+            {"connector":"fixture","external_id":"one","domain_id":"school","kind":"note",
+             "title":"Selected note","content_hash":"one","raw_text":"School evidence"},
+            {"connector":"fixture","external_id":"two","domain_id":"school","kind":"note",
+             "title":"Unselected note","content_hash":"two"},
+            {"connector":"fixture","external_id":"three","domain_id":"personal","kind":"note",
+             "title":"Private note","content_hash":"three","raw_text":"Private evidence"}
+        ]}),
+        StatusCode::OK,
+    )
+    .await;
+    let node = |index: usize| records["results"][index]["node_id"].as_str().unwrap();
+    let client = post(
+        "/v1/access/clients",
+        &admin,
+        json!({"name":"Mac","allowed_domains":["school"],"write_policy":"auto_with_undo"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let token = client["token"].as_str().unwrap();
+    let prepare = "/v1/chat/prepare";
+    let complete = "/v1/chat/complete";
+    post(
+        prepare,
+        token,
+        json!({"message":"Summarize","domains":["personal"]}),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    post(
+        prepare,
+        token,
+        json!({"message":"Summarize","node_ids":[node(2)]}),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    post(
+        prepare,
+        token,
+        json!({"message":"Edit","file":{"name":"notes.md","content":"Local contents"}}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+
+    let input = json!({
+        "message":"Edit",
+        "domains":["school"],
+        "node_ids":[node(0)],
+        "previous_turns":[],
+        "file_selection":"a".repeat(64),
+        "file":{"name":"notes.md"}
+    });
+    let prepared = post(prepare, token, input.clone(), StatusCode::OK).await;
+    assert_eq!(prepared["history_ids"], json!([]));
+    assert_eq!(prepared["request"]["allowed_domains"], json!(["school"]));
+    assert_eq!(prepared["request"]["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(prepared["request"]["nodes"][0]["id"], node(0));
+    assert_eq!(prepared["request"]["sources"][0]["text"], "School evidence");
+    assert_eq!(
+        prepared["request"]["document"],
+        json!({"name":"notes.md","text":""})
+    );
+
+    let body = |id: &Value, operations| {
+        json!({
+            "id":id,
+            "proposal":{"message":"","operations":operations}
+        })
+    };
+    for operation in [
+        json!({"op":"update_node","id":node(1),"title":"Unseen target"}),
+        json!({"op":"update_node","id":node(2),"title":"Denied target"}),
+        json!({"op":"move_node_domain","id":node(0),"domain_id":"personal"}),
+    ] {
+        // Even the owner of every domain cannot expand a prepared scope.
+        let other = post(prepare, &admin, input.clone(), StatusCode::OK).await;
+        let completion = body(&other["id"], json!([operation]));
+        post(
+            complete,
+            &admin,
+            completion.clone(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        post(complete, &admin, completion, StatusCode::NOT_FOUND).await;
+    }
+
+    let operations = json!([{"op":"update_node","id":node(0),"title":"Edited note"}]);
+    let completion = body(&prepared["id"], operations.clone());
+    post(complete, &admin, completion.clone(), StatusCode::NOT_FOUND).await;
+    let result = post(complete, token, completion.clone(), StatusCode::OK).await;
+    assert_eq!(result["operations"][0]["title"], "Edited note");
+    post(complete, token, completion, StatusCode::NOT_FOUND).await;
+
+    let follow_up = |file_selection: &str| {
+        let mut input = input.clone();
+        input["file_selection"] = json!(file_selection);
+        input["previous_turns"] = json!([
+            {"id":"not-retained"},
+            {"id":result["context_id"],"pending_file":true,"pending_graph":true},
+            {"id":result["context_id"]},
+        ]);
+        input
+    };
+    let continued = post(prepare, token, follow_up(&"a".repeat(64)), StatusCode::OK).await;
+    assert_eq!(continued["history_ids"], json!([result["context_id"]]));
+    let history = continued["request"]["history"].as_array().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["message"], "Edit");
+    assert_eq!(history[0]["answer"], "");
+    assert_eq!(history[0]["pending_operations"], result["operations"]);
+    assert_eq!(history[0].get("pending_replacement"), None);
+    for (who, selection) in [(token, "b"), (admin.as_str(), "a")] {
+        let isolated = post(
+            prepare,
+            who,
+            follow_up(&selection.repeat(64)),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(isolated["history_ids"], json!([]));
+        assert_eq!(isolated["request"].get("history"), None);
+    }
+
+    let path = format!("/v1/nodes/{}", node(0));
+    let title = || async {
+        request(&app, Method::GET, &path, Some(token), None, StatusCode::OK).await["node"]["title"]
+            .clone()
+    };
+    assert_eq!(title().await, "Selected note");
+    let batch = json!({"operations":result["operations"]});
+    let preview = post("/v1/batches/preview", token, batch.clone(), StatusCode::OK).await;
+    assert_eq!(title().await, "Selected note");
+    let mut confirmed = batch;
+    confirmed["preview_token"] = preview["preview_token"].clone();
+    let applied = post("/v1/batches", token, confirmed, StatusCode::OK).await;
+    assert_eq!(title().await, "Edited note");
+    post(
+        &format!(
+            "/v1/batches/{}/revert",
+            applied["batch_id"].as_str().unwrap()
+        ),
+        token,
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(title().await, "Selected note");
+}
+
+#[tokio::test]
+async fn paired_chat_rejects_stale_provenance_and_grants_and_suppresses_reader_edits() {
+    let (app, admin) = setup(None);
+    let post = |path, token, body, expected| {
+        request(&app, Method::POST, path, Some(token), Some(body), expected)
+    };
+    let records = post(
+        "/v1/ingest",
+        &admin,
+        json!({"records":[
+            {"connector":"fixture","external_id":"one","domain_id":"school","kind":"note",
+             "title":"First note","content_hash":"one"},
+            {"connector":"fixture","external_id":"two","domain_id":"school","kind":"note",
+             "title":"Second note","content_hash":"two"}
+        ]}),
+        StatusCode::OK,
+    )
+    .await;
+    let node = |index: usize| records["results"][index]["node_id"].as_str().unwrap();
+    let grants = |domains, policy| {
+        json!({
+            "name":"Mac","allowed_domains":domains,"write_policy":policy
+        })
+    };
+    let client = post(
+        "/v1/access/clients",
+        &admin,
+        grants(vec!["school", "personal"], "none"),
+        StatusCode::CREATED,
+    )
+    .await;
+    let token = client["token"].as_str().unwrap();
+    let client_path = format!(
+        "/v1/access/clients/{}",
+        client["client"]["id"].as_str().unwrap()
+    );
+    let configure = |domains, policy| {
+        request(
+            &app,
+            Method::PUT,
+            &client_path,
+            Some(&admin),
+            Some(grants(domains, policy)),
+            StatusCode::OK,
+        )
+    };
+    let prepare = |id, previous_turns| {
+        post(
+            "/v1/chat/prepare",
+            token,
+            json!({"message":"Read context","domains":["school"],"node_ids":[id],"previous_turns":previous_turns}),
+            StatusCode::OK,
+        )
+    };
+    let complete = |prepared: Value, operations, expected| {
+        post(
+            "/v1/chat/complete",
+            token,
+            json!({"id":prepared["id"],"proposal":{"message":"Draft","operations":operations}}),
+            expected,
+        )
+    };
+    let edit = json!([{"op":"update_node","id":node(0),"title":"Draft title"}]);
+    let first = complete(
+        prepare(node(0), json!([])).await,
+        edit.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(first["operations"], json!([]));
+
+    let stale_policy = prepare(node(0), json!([])).await;
+    configure(vec!["school", "personal"], "auto_with_undo").await;
+    complete(stale_policy, edit, StatusCode::FORBIDDEN).await;
+
+    let stale_history = prepare(node(1), json!([{"id":first["context_id"]}])).await;
+    assert_eq!(stale_history["history_ids"], json!([first["context_id"]]));
+    post(
+        "/v1/batches",
+        &admin,
+        json!({"operations":[{"op":"move_node_domain","id":node(0),"domain_id":"personal"}]}),
+        StatusCode::OK,
+    )
+    .await;
+    complete(stale_history, json!([]), StatusCode::FORBIDDEN).await;
+
+    let stale_scope = prepare(node(1), json!([])).await;
+    configure(vec!["personal"], "auto_with_undo").await;
+    complete(stale_scope, json!([]), StatusCode::FORBIDDEN).await;
+
+    configure(vec!["school"], "auto_with_undo").await;
+    let before_revoke = prepare(node(1), json!([])).await;
+    request(
+        &app,
+        Method::DELETE,
+        &client_path,
+        Some(&admin),
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    complete(before_revoke, json!([]), StatusCode::UNAUTHORIZED).await;
 }
