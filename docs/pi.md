@@ -33,7 +33,13 @@ sudo npm install --prefix /opt/recallos @openai/codex
 sudo -u recallos -H env HOME=/var/lib/recallos /opt/recallos/node_modules/.bin/codex login --device-auth
 ```
 
-Complete the sign-in for this service account. See [Codex and MCP integration](ai.md) for the adapter settings. Connector sign-ins are separate. See [Connector setup](connectors.md).
+Complete the sign-in for this service account. From the extracted release directory, enable background processing for the domains you want Codex to read:
+
+```sh
+sudo ./enable-codex-worker.sh school,projects,personal
+```
+
+The worker checks for new sources and changed profiles every two minutes. Its domain grants and write policy appear in AI & Access. See [Codex and MCP integration](ai.md) for the adapter settings. Connector sign-ins are separate. See [Connector setup](connectors.md).
 
 ## Updates and backup
 
