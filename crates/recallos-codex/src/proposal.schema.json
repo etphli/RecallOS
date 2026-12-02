@@ -102,6 +102,7 @@
             "properties": {
               "op": {
                 "type": "string",
+                "description": "Change selected fields of one existing node, such as renaming it. Use null for unchanged fields.",
                 "enum": [
                   "update_node"
                 ]
@@ -215,6 +216,7 @@
             "properties": {
               "op": {
                 "type": "string",
+                "description": "Combine two distinct nodes in the same domain. The source and target IDs must differ.",
                 "enum": [
                   "merge_nodes"
                 ]

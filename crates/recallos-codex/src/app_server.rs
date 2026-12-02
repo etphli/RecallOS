@@ -1,12 +1,22 @@
 use std::{collections::VecDeque, process::Stdio};
 
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::{Value, json, value::RawValue};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
 };
 
-use crate::{CodexError, CodexEvent, message_stream::MessageStream};
+use crate::{ChatSpeed, CodexError, CodexEvent, message_stream::MessageStream};
+
+impl ChatSpeed {
+    pub(crate) fn service_tier(self) -> &'static str {
+        match self {
+            Self::Standard => "default",
+            Self::Fast => "priority",
+        }
+    }
+}
 
 const MAX_FRAME_BYTES: u64 = 1024 * 1024;
 const MAX_TURN_BYTES: usize = 512 * 1024;
@@ -51,7 +61,8 @@ impl AppServer {
         provider: &str,
         instructions: &str,
         input: &str,
-        schema: &Value,
+        schema: &RawValue,
+        speed: Option<ChatSpeed>,
     ) -> Result<(String, String), CodexError> {
         let thread = self
             .call(
@@ -75,17 +86,24 @@ impl AppServer {
             .as_str()
             .ok_or(CodexError::Failed)?
             .to_owned();
-        let result = self
-            .call(
-                "turn/start",
-                json!({
-                    "threadId": thread_id,
-                    "input": [{ "type": "text", "text": input }],
-                    "outputSchema": schema,
-                    "summary": "auto",
-                }),
-            )
-            .await?;
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct TurnParams<'a> {
+            thread_id: &'a str,
+            input: Value,
+            output_schema: &'a RawValue,
+            summary: &'static str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            service_tier_for_turn: Option<&'static str>,
+        }
+        let params = TurnParams {
+            thread_id: &thread_id,
+            input: json!([{ "type": "text", "text": input }]),
+            output_schema: schema,
+            summary: "auto",
+            service_tier_for_turn: speed.map(ChatSpeed::service_tier),
+        };
+        let result = self.call("turn/start", params).await?;
         let turn_id = result["turn"]["id"]
             .as_str()
             .ok_or(CodexError::Failed)?
@@ -164,11 +182,16 @@ impl AppServer {
         }
     }
 
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value, CodexError> {
+    async fn call(&mut self, method: &str, params: impl Serialize) -> Result<Value, CodexError> {
+        #[derive(Serialize)]
+        struct Request<'a, P> {
+            id: u32,
+            method: &'a str,
+            params: P,
+        }
         self.next_id += 1;
         let id = self.next_id;
-        self.send(json!({ "id": id, "method": method, "params": params }))
-            .await?;
+        self.send(Request { id, method, params }).await?;
         loop {
             let frame = self.receive().await?;
             if frame["id"] == id {
@@ -192,8 +215,8 @@ impl AppServer {
         }
     }
 
-    async fn send(&mut self, frame: Value) -> Result<(), CodexError> {
-        let mut bytes = frame.to_string().into_bytes();
+    async fn send(&mut self, frame: impl Serialize) -> Result<(), CodexError> {
+        let mut bytes = serde_json::to_vec(&frame).map_err(|_| CodexError::Failed)?;
         bytes.push(b'\n');
         self.input.write_all(&bytes).await?;
         self.input.flush().await?;
@@ -243,6 +266,10 @@ read -r initialized
 read -r thread
 printf '%s\n' '{"id":2,"result":{"thread":{"id":"thread-1"}}}'
 read -r turn
+case "$turn" in
+  *'"outputSchema":{"properties":{"op":{},"confidence":{}}}'*) ;;
+  *) exit 1 ;;
+esac
 printf '%s\n' '{"id":3,"result":{"turn":{"id":"turn-1"}}}'
 printf '%s\n' '{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"thread-1","turnId":"turn-1","delta":"Checking the note."}}'
 printf '%s\n' '{"method":"item/reasoning/textDelta","params":{"threadId":"thread-1","turnId":"turn-1","delta":"PRIVATE"}}'
@@ -255,7 +282,14 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-1","turn"
 "#).arg("fixture").arg(&ack);
         let mut server = AppServer::start(command).await.unwrap();
         let (thread, turn) = server
-            .start_turn("test-model", "fixture", "Say hello", "Fixture", &json!({}))
+            .start_turn(
+                "test-model",
+                "fixture",
+                "Say hello",
+                "Fixture",
+                serde_json::from_str(r#"{"properties":{"op":{},"confidence":{}}}"#).unwrap(),
+                None,
+            )
             .await
             .unwrap();
         let (send, mut recv) = tokio::sync::mpsc::unbounded_channel();

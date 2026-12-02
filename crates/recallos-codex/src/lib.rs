@@ -35,12 +35,40 @@ pub enum CodexEvent {
     ReasoningSummaryDelta(String),
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatSpeed {
+    #[default]
+    Standard,
+    Fast,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatOptions {
+    pub model: Option<String>,
+    #[serde(default)]
+    pub speed: ChatSpeed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatModel {
+    pub id: String,
+    pub label: String,
+    pub supports_fast: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCatalog {
+    pub default_model: String,
+    pub models: Vec<ChatModel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "task", rename_all = "snake_case")]
 pub enum ProposalTask {
     Chat {
         message: String,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         history: Vec<ChatTurn>,
     },
     Ingestion,
@@ -49,30 +77,34 @@ pub enum ProposalTask {
     },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatTurn {
     pub message: String,
     pub answer: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_operations: Vec<Operation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_replacement: Option<String>,
 }
 
 /// The hub constructs this request from context already filtered to the caller's scope.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProposalRequest {
     #[serde(flatten)]
     pub task: ProposalTask,
+    #[serde(default)]
     pub allowed_domains: Vec<String>,
+    #[serde(default)]
     pub nodes: Vec<ContextNode>,
+    #[serde(default)]
     pub edges: Vec<ContextEdge>,
+    #[serde(default)]
     pub sources: Vec<SourceExcerpt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document: Option<SelectedDocument>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextNode {
     pub id: String,
     pub domain_id: String,
@@ -83,7 +115,7 @@ pub struct ContextNode {
     pub user_locked: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextEdge {
     pub id: String,
     pub from_node_id: String,
@@ -92,14 +124,14 @@ pub struct ContextEdge {
     pub user_locked: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceExcerpt {
     pub id: String,
     pub domain_id: String,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SelectedDocument {
     pub name: String,
     pub text: String,
@@ -111,4 +143,59 @@ pub struct Proposal {
     pub message: String,
     pub operations: Vec<Operation>,
     pub file_rewrite: Option<String>,
+}
+
+impl Proposal {
+    /// Check a proposal received from another runner against the original scoped context.
+    pub fn validate(&self, request: &ProposalRequest) -> Result<(), CodexError> {
+        validation::check_request(request)?;
+        validation::check_proposal(self, request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn chat_request_and_options_deserialize_with_omitted_defaults() {
+        let request: ProposalRequest = serde_json::from_value(json!({
+            "task": "chat",
+            "message": "Continue",
+            "history": [{ "message": "Draft a note", "answer": "Drafted" }],
+        }))
+        .unwrap();
+        let ProposalTask::Chat { history, .. } = &request.task else {
+            panic!("expected a Chat request");
+        };
+        assert!(history[0].pending_operations.is_empty());
+        assert!(request.allowed_domains.is_empty());
+        assert!(request.nodes.is_empty());
+        assert!(request.edges.is_empty());
+        assert!(request.sources.is_empty());
+        let request: ProposalRequest = serde_json::from_value(json!({
+            "task": "chat",
+            "message": "Start",
+        }))
+        .unwrap();
+        assert!(matches!(request.task, ProposalTask::Chat { history, .. } if history.is_empty()));
+
+        assert_eq!(
+            serde_json::from_value::<ChatOptions>(json!({})).unwrap(),
+            ChatOptions::default()
+        );
+        let options = ChatOptions {
+            model: Some("quick".into()),
+            speed: ChatSpeed::Fast,
+        };
+        assert_eq!(
+            serde_json::to_value(options).unwrap(),
+            json!({ "model": "quick", "speed": "fast" })
+        );
+        assert_eq!(
+            serde_json::to_value(ChatSpeed::default()).unwrap(),
+            json!("standard")
+        );
+    }
 }

@@ -75,29 +75,39 @@ pub(crate) fn decode(bytes: &[u8], request: &ProposalRequest) -> Result<Proposal
         file_rewrite: Option<String>,
     }
 
-    let invalid = CodexError::InvalidProposal;
     let Draft {
         message,
         operations,
         file_rewrite,
     } = serde_json::from_slice(bytes).map_err(|_| CodexError::InvalidProposal)?;
-    if operations.len() > 100
-        || file_rewrite.as_ref().is_some_and(|text| {
-            request.document.is_none() || text.len() > MAX_DOCUMENT_BYTES || text.contains('\0')
-        })
-    {
-        return Err(invalid);
+    if operations.len() > 100 {
+        return Err(CodexError::InvalidProposal);
     }
     let operations = operations
         .into_iter()
         .map(decode_operation)
         .collect::<Result<Vec<_>, _>>()?;
-    check_operations(&operations, request)?;
-    Ok(Proposal {
+    let proposal = Proposal {
         message,
         operations,
         file_rewrite,
-    })
+    };
+    check_proposal(&proposal, request)?;
+    Ok(proposal)
+}
+
+pub(crate) fn check_proposal(
+    proposal: &Proposal,
+    request: &ProposalRequest,
+) -> Result<(), CodexError> {
+    if proposal.operations.len() > 100
+        || proposal.file_rewrite.as_ref().is_some_and(|text| {
+            request.document.is_none() || text.len() > MAX_DOCUMENT_BYTES || text.contains('\0')
+        })
+    {
+        return Err(CodexError::InvalidProposal);
+    }
+    check_operations(&proposal.operations, request)
 }
 
 fn decode_operation(mut raw: Value) -> Result<Operation, CodexError> {
@@ -419,5 +429,65 @@ mod tests {
                 .as_deref(),
             Some("new")
         );
+    }
+
+    #[test]
+    fn deserialized_proposals_are_rechecked_against_the_request() {
+        let chat = request(ProposalTask::Chat {
+            message: "Update my note".into(),
+            history: vec![],
+        });
+        let mut proposal: Proposal = serde_json::from_value(json!({
+            "message": "Drafted",
+            "operations": [{ "op": "archive_node", "id": "school-node" }],
+            "file_rewrite": null,
+        }))
+        .unwrap();
+        assert!(proposal.validate(&chat).is_ok());
+
+        proposal.operations = vec![Operation::ArchiveNode {
+            id: "personal-node".into(),
+        }];
+        assert!(matches!(
+            proposal.validate(&chat),
+            Err(CodexError::InvalidProposal)
+        ));
+    }
+
+    #[test]
+    fn graph_update_and_file_rewrite_require_a_valid_operation() {
+        let mut chat = request(ProposalTask::Chat {
+            message: "Rename the note and update the attached file".into(),
+            history: vec![],
+        });
+        chat.document = Some(SelectedDocument {
+            name: "notes.md".into(),
+            text: "Selected contents".into(),
+        });
+        let rewrite = json!("Updated synthetic file");
+        let invalid = draft(
+            &chat,
+            json!([{"op": "merge_nodes", "source_id": "school-node", "target_id": "school-node"}]),
+            rewrite.clone(),
+        );
+        assert!(matches!(invalid, Err(CodexError::InvalidProposal)));
+        let updated = draft(
+            &chat,
+            json!([{
+                "op": "update_node", "id": "school-node", "title": "Updated synthetic note",
+                "kind": null, "summary": null, "properties": null, "confidence": null,
+            }]),
+            rewrite,
+        )
+        .unwrap();
+        assert_eq!(
+            updated.file_rewrite.as_deref(),
+            Some("Updated synthetic file")
+        );
+        assert!(matches!(
+            updated.operations.as_slice(),
+            [Operation::UpdateNode { id, title: Some(title), .. }]
+                if id == "school-node" && title == "Updated synthetic note"
+        ));
     }
 }

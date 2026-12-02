@@ -30,6 +30,7 @@ pub(crate) struct Hub {
     pub authorization: HeaderValue,
     pub stopped: CancellationToken,
     pub watches: Watches,
+    pub local_chat: crate::chat::LocalChat,
     cache_path: PathBuf,
     state: Mutex<HubState>,
 }
@@ -180,6 +181,7 @@ impl Hub {
             authorization,
             stopped,
             watches,
+            local_chat: crate::chat::LocalChat::default(),
             cache_path,
             state: Mutex::new(HubState {
                 cache,
@@ -190,6 +192,7 @@ impl Hub {
 
     async fn forget(&self) {
         self.stopped.cancel();
+        self.local_chat.clear();
         self.watches.forget();
         self.state.lock().await.cache = None;
         let _ = std::fs::remove_file(&self.cache_path);
@@ -275,6 +278,7 @@ impl Hub {
 
     pub async fn observe_auth_denial(&self, error: &Error) {
         if error.is_auth_denial() {
+            self.local_chat.clear();
             self.state
                 .lock()
                 .await

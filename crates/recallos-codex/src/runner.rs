@@ -1,7 +1,7 @@
 use std::{env, io, path::PathBuf, process::Stdio, time::Duration};
 
 use axum::{Json, Router, extract::DefaultBodyLimit, http::HeaderMap, routing::post};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use tempfile::TempDir;
 use thiserror::Error;
 use tokio::{
@@ -14,7 +14,8 @@ use tokio::{
 };
 
 use crate::{
-    CancellationToken, CodexEvent, CodexProgress, Proposal, ProposalRequest, app_server::AppServer,
+    CancellationToken, ChatCatalog, ChatModel, ChatOptions, ChatSpeed, CodexEvent, CodexProgress,
+    Proposal, ProposalRequest, ProposalTask, app_server::AppServer,
 };
 
 const SCHEMA: &str = include_str!("proposal.schema.json");
@@ -104,24 +105,60 @@ impl CodexRunner {
             .await
     }
 
+    /// Read the installed CLI's bundled model metadata without loading credentials.
+    pub async fn chat_catalog(&self) -> Result<ChatCatalog, CodexError> {
+        let binary = fs::canonicalize(&self.binary).await?;
+        let sandbox = Sandbox::new(binary).await?;
+        let catalog = sandbox.read_catalog().await?;
+        chat_catalog(models(&catalog)?, self.model.as_deref())
+    }
+
     pub async fn propose_stream(
         &self,
         request: &ProposalRequest,
         cancellation: &CancellationToken,
+        emit: impl FnMut(CodexEvent) + Send,
+    ) -> Result<Proposal, CodexError> {
+        self.run_proposal(request, cancellation, None, emit).await
+    }
+
+    /// Apply model and speed choices to one interactive Chat turn.
+    pub async fn propose_stream_with_options(
+        &self,
+        request: &ProposalRequest,
+        cancellation: &CancellationToken,
+        options: &ChatOptions,
+        emit: impl FnMut(CodexEvent) + Send,
+    ) -> Result<Proposal, CodexError> {
+        self.run_proposal(request, cancellation, Some(options), emit)
+            .await
+    }
+
+    async fn run_proposal(
+        &self,
+        request: &ProposalRequest,
+        cancellation: &CancellationToken,
+        options: Option<&ChatOptions>,
         mut emit: impl FnMut(CodexEvent) + Send,
     ) -> Result<Proposal, CodexError> {
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err(CodexError::Cancelled),
-            result = self.generate(request, &mut emit) => result,
+            result = self.generate(request, options, &mut emit) => result,
         }
     }
 
     async fn generate(
         &self,
         request: &ProposalRequest,
+        options: Option<&ChatOptions>,
         emit: &mut (impl FnMut(CodexEvent) + Send),
     ) -> Result<Proposal, CodexError> {
+        if options.is_some() && !matches!(request.task, ProposalTask::Chat { .. }) {
+            return Err(CodexError::InvalidRequest(
+                "model and speed options require Chat",
+            ));
+        }
         crate::validation::check_request(request)?;
         let data = serde_json::to_string(request)
             .map_err(|_| CodexError::InvalidRequest("request cannot be encoded"))?;
@@ -132,9 +169,10 @@ impl CodexRunner {
         emit(CodexEvent::Progress(CodexProgress::CheckingIsolation));
         let binary = fs::canonicalize(&self.binary).await?;
         let sandbox = Sandbox::new(binary).await?;
-        let model = sandbox.configure(self.model.as_deref()).await?;
-        let schema: Value = serde_json::from_str(SCHEMA).map_err(|_| CodexError::Isolation)?;
-        sandbox.verify_registry(&model, &schema).await?;
+        let model = sandbox.configure(self.model.as_deref(), options).await?;
+        let speed = options.map(|options| options.speed);
+        let schema = proposal_schema()?;
+        sandbox.verify_registry(&model, speed, &schema).await?;
 
         let auth = fs::File::open(&self.auth_file)
             .await
@@ -159,7 +197,7 @@ impl CodexRunner {
             let mut server =
                 AppServer::start(sandbox.command(&["app-server", "--strict-config"])).await?;
             let (thread, turn) = server
-                .start_turn(&model, "openai", PROMPT, &data, &schema)
+                .start_turn(&model, "openai", PROMPT, &data, &schema, speed)
                 .await?;
             server.collect(&thread, &turn, emit).await
         })
@@ -179,6 +217,99 @@ impl CodexRunner {
         }
         Ok(proposal)
     }
+}
+
+fn proposal_schema() -> Result<Box<RawValue>, CodexError> {
+    // Keep schema property order while fitting the app-server's JSON Lines protocol.
+    RawValue::from_string(SCHEMA.lines().map(str::trim).collect())
+        .map_err(|_| CodexError::Isolation)
+}
+
+const MODEL_UNAVAILABLE: CodexError =
+    CodexError::InvalidRequest("model is missing from the installed Codex catalog");
+
+fn models(catalog: &Value) -> Result<&[Value], CodexError> {
+    catalog["models"]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or(CodexError::Isolation)
+}
+
+fn visible_model(model: &Value) -> bool {
+    model["visibility"] == "list" && model["supported_in_api"] == true
+}
+
+fn model_priority(model: &Value) -> u64 {
+    model["priority"].as_u64().unwrap_or(u64::MAX)
+}
+
+fn chat_catalog(
+    models: &[Value],
+    configured_model: Option<&str>,
+) -> Result<ChatCatalog, CodexError> {
+    let mut visible: Vec<_> = models.iter().filter(|model| visible_model(model)).collect();
+    visible.sort_by_key(|model| model_priority(model));
+    let models = visible
+        .into_iter()
+        .map(|model| {
+            let id = model["slug"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or(CodexError::Isolation)?;
+            let label = model["display_name"].as_str().unwrap_or(id).to_owned();
+            let supports_fast = model["service_tiers"].as_array().is_some_and(|tiers| {
+                tiers
+                    .iter()
+                    .any(|tier| tier["id"] == ChatSpeed::Fast.service_tier())
+            });
+            Ok(ChatModel {
+                id: id.to_owned(),
+                label,
+                supports_fast,
+            })
+        })
+        .collect::<Result<Vec<_>, CodexError>>()?;
+    let default = match configured_model {
+        Some(id) => models.iter().find(|model| model.id == id),
+        None => models.first(),
+    }
+    .ok_or(MODEL_UNAVAILABLE)?;
+    Ok(ChatCatalog {
+        default_model: default.id.clone(),
+        models,
+    })
+}
+
+fn select_model(
+    entries: &[Value],
+    configured_model: Option<&str>,
+    options: Option<&ChatOptions>,
+) -> Result<String, CodexError> {
+    if let Some(options) = options {
+        let catalog = chat_catalog(entries, options.model.as_deref().or(configured_model))?;
+        if options.speed == ChatSpeed::Fast
+            && !catalog
+                .models
+                .iter()
+                .any(|model| model.id == catalog.default_model && model.supports_fast)
+        {
+            return Err(CodexError::InvalidRequest(
+                "the selected Codex model does not support Fast",
+            ));
+        }
+        return Ok(catalog.default_model);
+    }
+
+    match configured_model {
+        Some(name) => entries.iter().find(|model| model["slug"] == name),
+        None => entries
+            .iter()
+            .filter(|model| visible_model(model))
+            .min_by_key(|model| model_priority(model)),
+    }
+    .and_then(|model| model["slug"].as_str())
+    .map(str::to_owned)
+    .ok_or(MODEL_UNAVAILABLE)
 }
 
 struct Sandbox {
@@ -225,7 +356,21 @@ impl Sandbox {
         command
     }
 
-    async fn configure(&self, configured_model: Option<&str>) -> Result<String, CodexError> {
+    async fn read_catalog(&self) -> Result<Value, CodexError> {
+        let catalog = run(
+            self.command(&["debug", "models", "--bundled"]),
+            DISCOVERY_TIMEOUT,
+            4 * 1024 * 1024,
+        )
+        .await?;
+        serde_json::from_slice(&catalog).map_err(|_| CodexError::Isolation)
+    }
+
+    async fn configure(
+        &self,
+        configured_model: Option<&str>,
+        options: Option<&ChatOptions>,
+    ) -> Result<String, CodexError> {
         let features = run(
             self.command(&["features", "list"]),
             DISCOVERY_TIMEOUT,
@@ -253,31 +398,12 @@ impl Sandbox {
             return Err(CodexError::Isolation);
         }
 
-        let catalog = run(
-            self.command(&["debug", "models", "--bundled"]),
-            DISCOVERY_TIMEOUT,
-            4 * 1024 * 1024,
-        )
-        .await?;
-        let mut catalog: Value =
-            serde_json::from_slice(&catalog).map_err(|_| CodexError::Isolation)?;
-        let models = catalog
-            .get_mut("models")
-            .and_then(Value::as_array_mut)
-            .ok_or(CodexError::Isolation)?;
-        let model = match configured_model {
-            Some(name) => models.iter().find(|model| model["slug"] == name),
-            None => models
-                .iter()
-                .filter(|model| model["visibility"] == "list" && model["supported_in_api"] == true)
-                .min_by_key(|model| model["priority"].as_u64().unwrap_or(u64::MAX)),
-        }
-        .and_then(|model| model["slug"].as_str())
-        .ok_or(CodexError::InvalidRequest(
-            "model is missing from the installed Codex catalog",
-        ))?
-        .to_owned();
-        for entry in models {
+        let mut catalog = self.read_catalog().await?;
+        let model = select_model(models(&catalog)?, configured_model, options)?;
+        for entry in catalog["models"]
+            .as_array_mut()
+            .ok_or(CodexError::Isolation)?
+        {
             let entry = entry.as_object_mut().ok_or(CodexError::Isolation)?;
             entry.extend([
                 ("shell_type".into(), "disabled".into()),
@@ -314,13 +440,20 @@ enabled = false
 "#
         );
         for feature in features {
-            config.push_str(&format!("\"{feature}\" = false\n"));
+            let enabled = feature == "fast_mode"
+                && options.is_some_and(|options| options.speed == ChatSpeed::Fast);
+            config.push_str(&format!("\"{feature}\" = {enabled}\n"));
         }
         fs::write(self.home.join("config.toml"), config).await?;
         Ok(model)
     }
 
-    async fn verify_registry(&self, model: &str, schema: &Value) -> Result<(), CodexError> {
+    async fn verify_registry(
+        &self,
+        model: &str,
+        speed: Option<ChatSpeed>,
+        schema: &RawValue,
+    ) -> Result<(), CodexError> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let suffix = self._root.path().file_name().ok_or(CodexError::Isolation)?;
@@ -334,14 +467,21 @@ enabled = false
 
         let (report, mut reports) = mpsc::channel(1);
         let expected_model = model.to_owned();
-        let expected_schema = schema.clone();
+        let expected_schema: Value =
+            serde_json::from_str(schema.get()).map_err(|_| CodexError::Isolation)?;
         let router = Router::new()
             .route(&path, post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
                 let empty_tools = body.get("tools").is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty));
+                let correct_tier = match speed {
+                    None => true,
+                    Some(ChatSpeed::Fast) => body["service_tier"] == ChatSpeed::Fast.service_tier(),
+                    Some(ChatSpeed::Standard) => body["service_tier"].is_null() || body["service_tier"] == ChatSpeed::Standard.service_tier(),
+                };
                 let _ = report.try_send(
                     !headers.contains_key("authorization")
                         && body["model"] == expected_model
                         && empty_tools
+                        && correct_tier
                         && body["text"]["format"]["type"] == "json_schema"
                         && body["text"]["format"]["strict"] == true
                         && body["text"]["format"]["schema"] == expected_schema,
@@ -366,6 +506,7 @@ enabled = false
                         PROMPT,
                         "Synthetic tool registry check.",
                         schema,
+                        speed,
                     )
                     .await?;
                 process.collect(&thread, &turn, &mut |_| {}).await
@@ -428,6 +569,7 @@ async fn read_bounded(reader: impl AsyncRead + Unpin, limit: usize) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[tokio::test]
     #[ignore = "requires an installed Codex CLI; uses a credential-free loopback probe"]
@@ -436,9 +578,130 @@ mod tests {
         let sandbox = Sandbox::new(fs::canonicalize(runner.binary).await.unwrap())
             .await
             .unwrap();
-        let model = sandbox.configure(runner.model.as_deref()).await.unwrap();
-        let schema = serde_json::from_str(SCHEMA).unwrap();
-        sandbox.verify_registry(&model, &schema).await.unwrap();
+        let model = sandbox
+            .configure(runner.model.as_deref(), None)
+            .await
+            .unwrap();
+        let schema = proposal_schema().unwrap();
+        sandbox
+            .verify_registry(&model, None, &schema)
+            .await
+            .unwrap();
         assert!(!sandbox.home.join("auth.json").exists());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an installed Codex CLI; uses credential-free metadata and loopback"]
+    async fn installed_cli_catalog_and_chat_speed_match_responses_wire() {
+        let runner = CodexRunner {
+            model: None,
+            ..CodexRunner::from_env().unwrap()
+        };
+        let catalog = runner.chat_catalog().await.unwrap();
+        assert_eq!(catalog.default_model, catalog.models[0].id);
+        let sandbox = Sandbox::new(fs::canonicalize(&runner.binary).await.unwrap())
+            .await
+            .unwrap();
+        let metadata = sandbox.read_catalog().await.unwrap();
+        let entries = models(&metadata).unwrap();
+        let fast_model = catalog
+            .models
+            .iter()
+            .find(|model| {
+                model.supports_fast
+                    && entries.iter().any(|entry| {
+                        entry["slug"] == model.id && entry["default_service_tier"] != "priority"
+                    })
+            })
+            .expect("a model that supports Fast and has a non-priority default");
+        let schema = proposal_schema().unwrap();
+
+        if let Some(priority_default) = entries.iter().find_map(|entry| {
+            (visible_model(entry) && entry["default_service_tier"] == "priority")
+                .then(|| entry["slug"].as_str())
+                .flatten()
+        }) {
+            let options = ChatOptions {
+                model: Some(priority_default.to_owned()),
+                speed: ChatSpeed::Fast,
+            };
+            // Prove Standard can override a priority default even with fast_mode enabled.
+            let selected = sandbox.configure(None, Some(&options)).await.unwrap();
+            sandbox
+                .verify_registry(&selected, Some(ChatSpeed::Standard), &schema)
+                .await
+                .unwrap();
+        }
+
+        let options = ChatOptions {
+            model: Some(fast_model.id.clone()),
+            speed: ChatSpeed::Fast,
+        };
+        let selected = sandbox.configure(None, Some(&options)).await.unwrap();
+        assert_eq!(selected, fast_model.id);
+        sandbox
+            .verify_registry(&selected, Some(ChatSpeed::Fast), &schema)
+            .await
+            .unwrap();
+        assert!(!sandbox.home.join("auth.json").exists());
+    }
+
+    #[test]
+    fn chat_catalog_filters_models_and_uses_declared_tier_ids() {
+        let fixture = json!({ "models": [
+            { "slug": "quick", "display_name": "Quick", "visibility": "list", "supported_in_api": true,
+              "priority": 2, "service_tiers": [{"id": "priority", "name": "High priority"}] },
+            { "slug": "internal", "visibility": "hide", "supported_in_api": true, "priority": 0 },
+            { "slug": "standard", "display_name": "Standard", "visibility": "list",
+              "supported_in_api": true, "priority": 1, "service_tiers": [{"id": "other", "name": "Fast"}] },
+            { "slug": "non-api", "visibility": "list", "supported_in_api": false, "priority": 0 },
+        ] });
+        let entries = models(&fixture).unwrap();
+        let catalog = chat_catalog(entries, None).unwrap();
+        assert_eq!(catalog.default_model, "standard");
+        assert_eq!(
+            catalog.models,
+            [
+                ChatModel {
+                    id: "standard".into(),
+                    label: "Standard".into(),
+                    supports_fast: false
+                },
+                ChatModel {
+                    id: "quick".into(),
+                    label: "Quick".into(),
+                    supports_fast: true
+                },
+            ]
+        );
+        assert_eq!(
+            chat_catalog(entries, Some("quick")).unwrap().default_model,
+            "quick"
+        );
+        for invalid in ["internal", "non-api", "unknown"] {
+            assert!(matches!(
+                chat_catalog(entries, Some(invalid)),
+                Err(CodexError::InvalidRequest(_))
+            ));
+        }
+        assert_eq!(
+            select_model(entries, Some("internal"), None).unwrap(),
+            "internal"
+        );
+        let mut options = ChatOptions {
+            model: Some("quick".into()),
+            speed: ChatSpeed::Fast,
+        };
+        assert_eq!(
+            select_model(entries, Some("standard"), Some(&options)).unwrap(),
+            "quick"
+        );
+        options.model = Some("standard".into());
+        assert!(matches!(
+            select_model(entries, Some("quick"), Some(&options)),
+            Err(CodexError::InvalidRequest(
+                "the selected Codex model does not support Fast"
+            ))
+        ));
     }
 }

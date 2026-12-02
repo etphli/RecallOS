@@ -156,6 +156,7 @@ fn main() {
             edits::apply_file_edit,
             edits::undo_file_edit,
             export_import::import_provider_export,
+            chat::get_chat_models,
             chat::stream_chat,
             chat::cancel_chat,
             open_pi_viewer,
