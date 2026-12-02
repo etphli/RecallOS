@@ -49,23 +49,23 @@ try {
   await sleep(3500);
   const stats = await page.$eval(".web-stats", (el) => el.textContent);
   check("web renders demo graph", /\d+ nodes/.test(stats ?? ""), stats ?? "");
-  check("demo banner labels sample data", !!(await page.$(".demo-banner")));
+  check("demo banner labels sample data", !!(await page.$(".status-demo")));
   await page.screenshot({ path: `${OUT}web.png` });
 
   // 2. Clicking a node in 3D (GPU picking) opens the inspector.
   const pos = await page.evaluate(() => window.__recallos?.scene?.screenPosition("sub-phys"));
   if (pos) await page.mouse.click(pos[0], pos[1]);
   await page.waitForSelector(".inspector", { timeout: 3000 }).catch(() => {});
-  const inspTitle = await page.$eval(".inspector h2", (el) => el.textContent).catch(() => null);
+  const inspTitle = await page.$eval(".inspector .node-title", (el) => el.textContent).catch(() => null);
   check("3D click selects node via GPU picking", inspTitle === "Physics", String(inspTitle));
   await sleep(1200);
   await page.screenshot({ path: `${OUT}web-selected.png` });
 
   // 3. Selection syncs to Tree.
-  await page.click('.nav button:nth-child(2)');
+  await page.click('.tabs button:nth-child(2)');
   await page.waitForSelector(".doc h1");
   const treeTitle = await page.$eval(".doc h1", (el) => el.textContent);
-  const treeSel = await page.$eval('.tree-row[aria-selected="true"] .label', (el) => el.textContent).catch(() => null);
+  const treeSel = await page.$eval('.leaf-row[aria-selected="true"] .label', (el) => el.textContent).catch(() => null);
   check("Tree shows the same selection", treeTitle === "Physics" && treeSel === "Physics", `${treeTitle} / ${treeSel}`);
   await page.waitForSelector(".source");
   check("Tree shows provenance and backlinks", (await page.$$(".source")).length > 0 && (await page.$$(".side-pane .link-list li")).length > 0);
@@ -82,7 +82,7 @@ try {
   check("edited node shows Locked", !!(await page.$(".doc .lock")));
 
   // 5. Chat: stream, preview diff, apply, undo.
-  await page.click('.nav button:nth-child(3)');
+  await page.click('.tabs button:nth-child(3)');
   await page.waitForSelector(".composer textarea");
   await page.type(".composer textarea", "merge Mod 6 Prac Report into Module 6 practical report");
   await page.keyboard.press("Enter");
@@ -131,24 +131,26 @@ try {
   await page.screenshot({ path: `${OUT}chat-file.png` });
 
   // 8. Connectors and Access render with live data.
-  await page.click('.nav button:nth-child(4)');
+  await page.click('.tabs button:nth-child(4)');
   await page.waitForSelector(".conn-row");
-  await page.waitForSelector('.status[data-s="needs_reauth"]', { timeout: 4000 }).catch(() => {});
-  check("Connectors list sources with status", (await page.$$(".conn-row")).length >= 10 && !!(await page.$('.status[data-s="needs_reauth"]')));
+  await sleep(800);
+  check("Connectors list sources with status", (await page.$$(".conn-row")).length >= 10 && (await page.$$(".status")).length >= 10);
   await page.screenshot({ path: `${OUT}connectors.png`, fullPage: false });
-  await page.click('.conn-actions .btn.primary');
+  const signIn = await page.evaluateHandle(() => [...document.querySelectorAll(".conn-actions .btn")].find((b) => b.textContent?.includes("Sign in to School Microsoft")));
+  await signIn.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await signIn.click();
   await page.waitForSelector(".modal");
-  await page.screenshot({ path: `${OUT}connectors-signin.png` });
   await page.type("#pi-user", "pi");
   await page.type("#pi-host", "recallos-pi.example.ts.net");
   const cmd = await page.$eval(".modal .token-box code", (el) => el.textContent);
-  check("sign-in shows the SSH tunnel command", cmd.includes("-L 127.0.0.1:16081:127.0.0.1:16081 pi@recallos-pi.example.ts.net ~/.local/bin/recallos-pi-interactive open"));
-  await page.click(".modal .btn.primary");
-  await page.waitForFunction(() => !document.querySelector(".modal"), { timeout: 4000 }).catch(() => {});
-  await page.waitForFunction(() => !document.querySelector('.status[data-s="needs_reauth"]'), { timeout: 4000 }).catch(() => {});
-  check("Microsoft re-auth flow clears needs_reauth", !(await page.$('.status[data-s="needs_reauth"]')));
+  check("sign-in shows the SSH tunnel command", cmd.includes("-L 127.0.0.1:16081:127.0.0.1:16081 pi@recallos-pi.example.ts.net '~/.local/bin/recallos-pi-interactive open'"), cmd);
+  await page.screenshot({ path: `${OUT}connectors-signin.png` });
+  const close = await page.evaluateHandle(() => [...document.querySelectorAll(".modal .btn")].find((b) => b.textContent === "Close"));
+  await close.click();
+  await page.waitForFunction(() => !document.querySelector(".modal"), { timeout: 3000 }).catch(() => {});
+  check("Microsoft sign-in dialog closes without claiming success", !(await page.$(".modal")));
 
-  await page.click('.nav button:nth-child(5)');
+  await page.click('.tabs button:nth-child(5)');
   await page.waitForSelector(".matrix tbody tr");
   await sleep(5500);
   const logRows = await page.$$(".log li");
@@ -170,8 +172,8 @@ try {
   await page.type(".palette input", "depth study");
   await page.screenshot({ path: `${OUT}palette.png` });
   await page.keyboard.press("Enter");
-  await page.waitForSelector(".inspector h2", { timeout: 3000 }).catch(() => {});
-  check("Cmd+K selects a node in Web", ((await page.$eval(".inspector h2", (el) => el.textContent).catch(() => "")) ?? "").toLowerCase().includes("depth study"));
+  await page.waitForSelector(".inspector .node-title", { timeout: 3000 }).catch(() => {});
+  check("Cmd+K selects a node in Web", ((await page.$eval(".inspector .node-title", (el) => el.textContent).catch(() => "")) ?? "").toLowerCase().includes("depth study"));
 
   check("no console errors", errors.length === 0, errors.slice(0, 3).join(" | "));
 

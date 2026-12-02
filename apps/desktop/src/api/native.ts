@@ -6,7 +6,7 @@ import { isTauri, toHubError } from "./transport";
 export type PickedFile = { fileId: string; path: string; name: string; text: string };
 export type FilePreview = { id: string; path: string; diff: string };
 export type FileApplied = { path: string; undoId: string };
-export type Watcher = { id: string; path: string; domainId: string; maxBytes: number; lastError: string | null };
+export type Watcher = { id: string; path: string; domainId: string; maxBytes: number; lastError: string | null; persistent: boolean };
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
@@ -25,7 +25,9 @@ export const files = {
 
 export const watches = {
   list: () => call<Watcher[]>("list_file_watches"),
-  start: (domainId: string, maxBytes?: number) => call<Watcher | null>("start_file_watch", maxBytes ? { domainId, maxBytes } : { domainId }),
+  /** persistent: sync existing files and continue after relaunch; otherwise watch new and changed files until quit. */
+  start: (domainId: string, opts: { maxBytes?: number; persistent?: boolean } = {}) =>
+    call<Watcher | null>("start_file_watch", { domainId, ...(opts.maxBytes ? { maxBytes: opts.maxBytes } : {}), ...(opts.persistent ? { persistent: true } : {}) }),
   stop: (id: string) => call<null>("stop_file_watch", { id }),
 };
 
@@ -36,15 +38,5 @@ export const autostart = {
 
 export { isTauri };
 
-/** Opens a URL in the system browser. Uses the opener plugin when the shell has it. */
-export async function openExternal(url: string) {
-  if (isTauri()) {
-    try {
-      await invoke("plugin:opener|open_url", { url });
-      return true;
-    } catch {
-      /* plugin not available; fall through */
-    }
-  }
-  return !!window.open(url, "_blank", "noopener");
-}
+/** Hands http://127.0.0.1:16081/vnc.html to the system browser (docs/desktop-native.md). */
+export const openPiViewer = () => call<null>("open_pi_viewer");

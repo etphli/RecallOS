@@ -1,5 +1,6 @@
 use crate::{
     access::Scope,
+    clarification::require_pending,
     encode, id, now,
     read::find_node,
     require_text,
@@ -7,8 +8,9 @@ use crate::{
         edge_row, json_column, node_row, refresh_fts, save_edge, save_node, save_source,
         stored_source_row, StoredSource, EDGE_COLUMNS, ENDPOINTS, NODE_COLUMNS, SOURCE_COLUMNS,
     },
-    validate_confidence, validate_weight, Batch, BatchInput, BatchStatus, Change, Client, Edge,
-    Entity, Error, Node, Operation, Proposal, Result, Store, WritePolicy,
+    validate_confidence, validate_weight, Batch, BatchInput, BatchStatus, Change,
+    ClarificationResolution, Client, Edge, Entity, Error, Node, Operation, Proposal, Result, Store,
+    WritePolicy,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -692,6 +694,58 @@ fn retrieve_preview(db: &Connection, client: &Client, input: &BatchInput) -> Res
 }
 
 impl Store {
+    pub fn resolve_clarification(
+        &mut self,
+        client: &Client,
+        node_id: &str,
+        input: ClarificationResolution,
+    ) -> Result<Batch> {
+        client.require_auto_writer()?;
+        let scope = Scope::select(&client.allowed_domains, None)?;
+        let tx = self.transaction()?;
+        let time = now();
+        let (before, source_domain) =
+            require_pending(&tx, &scope, node_id, &input.revision, &time)?;
+        require_domain(&scope, &tx, &input.domain_id)?;
+        let mut edit = Edit {
+            db: &tx,
+            scope,
+            journal: Journal::default(),
+            time: &time,
+            background: false,
+        };
+        edit.journal.domains.extend([
+            before.domain_id.clone(),
+            input.domain_id.clone(),
+            source_domain,
+        ]);
+        if before.domain_id != input.domain_id {
+            note_incident_domains(&tx, &edit.scope, node_id, &mut edit.journal).map_err(
+                |error| match error {
+                    Error::NotFound(_) => {
+                        Error::Forbidden("Cannot move this item with the current grants")
+                    }
+                    other => other,
+                },
+            )?;
+        }
+        let mut after = before.clone();
+        after.domain_id = input.domain_id;
+        edit.save_edit("resolve_clarification", &before, after)?;
+        let batch_id = id();
+        edit.journal.store(
+            &tx,
+            &batch_id,
+            client,
+            &time,
+            &format!("api_client:{}", client.id),
+            None,
+        )?;
+        let result = batch(batch_id, edit.journal, BatchStatus::Applied);
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub fn validate_batch(&mut self, client: &Client, operations: &[Operation]) -> Result<()> {
         client.require_writer()?;
         validate_operations(operations)?;

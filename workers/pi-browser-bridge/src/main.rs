@@ -4,9 +4,10 @@ mod oauth;
 use std::{path::Path, time::Duration};
 
 use config::{Config, Source, State, secret};
-use recallos_connectors::{ApiClient, ConnectorSync, Error, IngestedRecord, files::LocalFiles};
+use recallos_connectors::{ApiClient, Error, IngestedRecord, files::LocalFiles};
 use reqwest::Method;
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -51,10 +52,18 @@ async fn command() -> Result<()> {
     }
 }
 
+#[derive(Deserialize)]
+struct Plan {
+    domain_id: String,
+    run_id: Option<String>,
+}
+
 async fn run(config: &Config, once: bool) -> Result<()> {
     let state = State::open(config)?;
     let hub = ApiClient::new(&config.hub, secret(&config.hub_token_file)?)?;
-    probe(&hub, config).await?;
+    let mut random = [0_u8; 16];
+    getrandom::fill(&mut random).map_err(|_| "Could not create worker session ID")?;
+    let session = format!("{:032x}", u128::from_be_bytes(random));
     let state_key = format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&(
@@ -64,65 +73,88 @@ async fn run(config: &Config, once: bool) -> Result<()> {
             &config.source,
         ))?)
     );
-    let mut interval = tokio::time::interval(Duration::from_secs(config.interval_seconds));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let folder_domains = match &config.source {
+        Source::Gdrive { folder_domains, .. } => folder_domains.values().collect::<Vec<_>>(),
+        _ => vec![],
+    };
 
-    let mut local = None;
-    let mut watcher = None;
     let (sender, mut changed) = tokio::sync::mpsc::channel(1);
-    if !once
-        && let Source::LocalFs {
-            root,
-            root_id,
-            max_file_bytes,
-        } = &config.source
-    {
-        let files = LocalFiles::new(
-            root.clone(),
-            root_id.clone(),
-            config.scope(),
-            *max_file_bytes,
-        )?;
-        watcher = Some(files.watch(sender)?);
-        local = Some(files);
-    }
-
+    let mut watcher = None;
+    let mut next_sync = tokio::time::Instant::now();
+    let mut due = true;
     loop {
+        let request = json!({
+            "device": config.device, "action": "poll", "session": session,
+            "domain_id": config.domain, "folder_domains": folder_domains,
+            "continuous": !once, "due": due,
+        });
+        let plan = worker_request(&hub, config, request)
+            .await
+            .and_then(|response| Ok(serde_json::from_value::<Plan>(response)?));
+        match plan {
+            Ok(Plan {
+                domain_id,
+                run_id: Some(run_id),
+            }) => {
+                let result = sync(&hub, config, &state, &state_key, domain_id, &run_id).await;
+                if once {
+                    return result;
+                }
+                if let Err(error) = result {
+                    eprintln!("{} sync failed: {error}", config.source.name());
+                }
+                if watcher.is_none()
+                    && let Source::LocalFs {
+                        root,
+                        root_id,
+                        max_file_bytes,
+                    } = &config.source
+                {
+                    match LocalFiles::new(
+                        root.clone(),
+                        root_id.clone(),
+                        config.scope(config.domain.clone()),
+                        *max_file_bytes,
+                    )
+                    .and_then(|files| files.watch(sender.clone()))
+                    {
+                        Ok(started) => watcher = Some(started),
+                        Err(error) => eprintln!("Folder watcher unavailable: {error}"),
+                    }
+                }
+                due = false;
+                next_sync =
+                    tokio::time::Instant::now() + Duration::from_secs(config.interval_seconds);
+            }
+            Ok(_) if once => return Err("The hub did not start the requested run".into()),
+            Err(error) if once => return Err(error),
+            Err(error) => eprintln!(
+                "{} could not check in with the hub: {error}",
+                config.source.name()
+            ),
+            Ok(_) => {}
+        }
+
         tokio::select! {
-            _ = interval.tick() => {},
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {},
+            _ = tokio::time::sleep_until(next_sync), if !due => { due = true; }
             _ = changed.recv(), if watcher.is_some() => {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 while changed.try_recv().is_ok() {}
+                due = true;
             }
-        }
-        let result = sync(&hub, config, &state, &state_key, local.as_ref()).await;
-        if let Err(ref error) = result {
-            eprintln!("{} sync failed: {error}", config.source.name());
-        }
-        if once {
-            return result;
         }
     }
 }
 
-async fn probe(hub: &ApiClient, config: &Config) -> Result<()> {
-    let client = hub.get_json(&["v1", "access", "me"]).await?;
-    let domains = client["allowed_domains"]
-        .as_array()
-        .ok_or("Unexpected hub access response")?;
-    let granted = |domain: &str| domains.iter().any(|entry| entry.as_str() == Some(domain));
-    let has_folders = match &config.source {
-        Source::Gdrive { folder_domains, .. } => {
-            folder_domains.values().all(|domain| granted(domain))
-        }
-        _ => true,
-    };
-    if !granted(&config.domain) || !has_folders || client["write_policy"] != "auto_with_undo" {
-        return Err(
-            "The hub token requires auto_with_undo and every connector domain grant".into(),
-        );
-    }
-    Ok(())
+async fn worker_request(hub: &ApiClient, config: &Config, body: Value) -> Result<Value> {
+    Ok(hub
+        .send_json(
+            Method::POST,
+            &["v1", "connectors", config.source.name(), "worker"],
+            &body,
+        )
+        .await?)
 }
 
 async fn sync(
@@ -130,67 +162,113 @@ async fn sync(
     config: &Config,
     state: &State,
     state_key: &str,
-    local: Option<&LocalFiles>,
+    domain_id: String,
+    run_id: &str,
 ) -> Result<()> {
-    let cursor = state.cursor(state_key)?;
-    let synced = match local {
-        Some(local) => local.sync(cursor.as_deref()).await.map_err(Into::into),
-        None => match config.source.connector(config.scope()).await {
-            Ok(connector) => connector.sync(cursor.as_deref()).await.map_err(Into::into),
-            Err(error) => Err(error),
-        },
-    };
-    let synced = match synced {
-        Ok(synced) => synced,
-        Err(error) => {
-            let (state, message) = match error.downcast_ref::<Error>() {
-                Some(Error::Http(401) | Error::Reauth) => (
-                    "needs_reauth",
-                    "Renew authorization or import an approved export.",
-                ),
-                Some(Error::Http(403)) => (
-                    "error",
-                    "The provider denied access. Check the granted permissions.",
-                ),
-                _ => ("error", "Source sync failed. Check the worker log."),
-            };
-            if let Err(status_error) = status(hub, config, state, Some(message)).await {
-                eprintln!("Connector status update failed: {status_error}");
-            }
-            return Err(error);
+    let run = async {
+        let cursor = state
+            .cursor(state_key)
+            .map_err(|error| ("error", "Could not read the worker cursor.", error))?;
+        let source = config
+            .source
+            .connector(config.scope(domain_id))
+            .await
+            .map_err(source_error)?;
+        let synced = source
+            .sync(cursor.as_deref())
+            .await
+            .map_err(|error| source_error(error.into()))?;
+        if synced.records.is_empty() && synced.warnings > 0 {
+            return Err((
+                "error",
+                "No records could be imported. Check the source files and worker log.",
+                "No records were importable".into(),
+            ));
         }
+        ingest(hub, config, run_id, &synced.records)
+            .await
+            .map_err(|error| {
+                (
+                    "error",
+                    "The hub could not accept the sync batch. Check worker permissions and logs.",
+                    error,
+                )
+            })?;
+        if let Some(cursor) = &synced.next_cursor {
+            state
+                .save(state_key, cursor)
+                .map_err(|error| ("error", "Could not save the worker cursor.", error))?;
+        }
+        Ok::<_, Failure>((synced.records.len(), synced.warnings))
     };
-
-    if let Err(error) = ingest(hub, &synced.records).await {
-        let _ = status(
-            hub,
-            config,
-            "error",
-            Some("The hub could not accept the sync batch."),
-        )
-        .await;
-        return Err(error);
-    }
-    let warning = (synced.warnings > 0).then(|| {
-        format!(
-            "{} item(s) or document contents could not be imported.",
-            synced.warnings
-        )
+    let result = tokio::time::timeout(Duration::from_secs(300), run)
+        .await
+        .unwrap_or_else(|error| Err(("error", "The connector run timed out.", error.into())));
+    let (status, message) = match &result {
+        Ok((_, 0)) => ("connected", None),
+        Ok((_, warnings)) => (
+            "connected",
+            Some(format!(
+                "{warnings} item(s) or document contents could not be imported."
+            )),
+        ),
+        Err((status, message, _)) => (*status, Some((*message).to_owned())),
+    };
+    let reported = worker_request(
+        hub,
+        config,
+        json!({
+            "device": config.device, "action": "finish", "run_id": run_id,
+            "status": status, "message": message,
+        }),
+    )
+    .await
+    .and_then(|response| {
+        if response["acknowledged"] == true {
+            Ok(())
+        } else {
+            Err("The hub did not acknowledge the run result".into())
+        }
     });
-    // Report status before saving the cursor. Any failed hub write can replay the same source keys.
-    status(hub, config, "connected", warning.as_deref()).await?;
-    if let Some(cursor) = &synced.next_cursor {
-        state.save(state_key, cursor)?;
+    if let Err(error) = &reported {
+        eprintln!("Connector run result could not be recorded: {error}");
     }
+    let (records, _) = result.map_err(|(_, _, error)| error)?;
+    reported?;
     println!(
-        "{} sync acknowledged {} record(s)",
-        config.source.name(),
-        synced.records.len()
+        "{} sync acknowledged {records} record(s)",
+        config.source.name()
     );
     Ok(())
 }
 
-async fn ingest(hub: &ApiClient, records: &[IngestedRecord]) -> Result<()> {
+type Failure = (
+    &'static str,
+    &'static str,
+    Box<dyn std::error::Error + Send + Sync>,
+);
+
+fn source_error(error: Box<dyn std::error::Error + Send + Sync>) -> Failure {
+    let (status, message) = match error.downcast_ref::<Error>() {
+        Some(Error::Http(401) | Error::Reauth) => (
+            "needs_reauth",
+            "Renew authorization or import an approved export.",
+        ),
+        Some(Error::Http(403)) => (
+            "error",
+            "The provider denied access. Check the granted permissions.",
+        ),
+        _ => ("error", "Source sync failed. Check the worker log."),
+    };
+    (status, message, error)
+}
+
+async fn ingest(
+    hub: &ApiClient,
+    config: &Config,
+    run_id: &str,
+    records: &[IngestedRecord],
+) -> Result<()> {
     // Preflight every record before making a write so a local size error doesn't partially commit.
     let sizes: Vec<usize> = records
         .iter()
@@ -210,13 +288,15 @@ async fn ingest(hub: &ApiClient, records: &[IngestedRecord]) -> Result<()> {
             total += sizes[end];
             end += 1;
         }
-        let result = hub
-            .send_json(
-                Method::POST,
-                &["v1", "ingest"],
-                &json!({ "records": &records[start..end] }),
-            )
-            .await?;
+        let result = worker_request(
+            hub,
+            config,
+            json!({
+                "device": config.device, "action": "ingest", "run_id": run_id,
+                "records": &records[start..end],
+            }),
+        )
+        .await?;
         let acknowledged = result["results"].as_array().is_some_and(|results| {
             results.len() == end - start
                 && results.iter().all(|result| {
@@ -233,22 +313,5 @@ async fn ingest(hub: &ApiClient, records: &[IngestedRecord]) -> Result<()> {
         }
         start = end;
     }
-    Ok(())
-}
-
-async fn status(
-    hub: &ApiClient,
-    config: &Config,
-    state: &str,
-    message: Option<&str>,
-) -> Result<()> {
-    hub.send_json(
-        Method::PUT,
-        &["v1", "connectors", config.source.name()],
-        &json!({
-            "domain_id": config.domain, "status": state, "message": message,
-        }),
-    )
-    .await?;
     Ok(())
 }

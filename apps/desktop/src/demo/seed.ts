@@ -284,6 +284,9 @@ export function buildSeed(now = Date.now()): Seed {
   E("dg-projects", "MENTIONS", "pr-recall");
   E("dg-personal", "MENTIONS", "ev-driving");
 
+  N("n-prototype-review", "school", "note", "Prototype review notes", "Notes on the next prototype review.", {}, { confidence: 0.55 });
+  S(["n-prototype-review"], "onenote", "school", "Bring the prototype and show what changed since the last review.");
+
   // A likely duplicate the ingestion worker hasn't merged yet — good to try "merge" in chat.
   N("a-chem-dup", "school", "assignment", "Mod 6 Prac Report", "Canvas copy of the chemistry practical report.", { points: 40 }, { confidence: 0.71 });
   E("a-chem-dup", "BELONGS_TO", "sub-chem");

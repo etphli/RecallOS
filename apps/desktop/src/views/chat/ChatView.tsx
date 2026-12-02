@@ -32,7 +32,6 @@ export function ChatView() {
 
   return (
     <div className="chat-view">
-      <div className="chat-main">
         <div
           className="chat-scroll"
           ref={scrollRef}
@@ -46,9 +45,7 @@ export function ChatView() {
             {turns.map((t) => (t.role === "user" ? <UserMsg key={t.id} turn={t} /> : <AssistantMsg key={t.id} turn={t} />))}
           </div>
         </div>
-        <Composer />
-      </div>
-      <ChatSide />
+      <Composer />
     </div>
   );
 }
@@ -246,7 +243,7 @@ function Composer() {
   );
 }
 
-function ChatSide() {
+export function ChatSide() {
   const turns = useStore((s) => s.turns);
   const me = useStore((s) => s.me);
   const mode = useStore((s) => s.mode);
@@ -270,8 +267,8 @@ function ChatSide() {
   const history = turns.filter((t): t is AssistantTurn => t.role === "assistant" && !!t.graph && ["applied", "reverted", "proposed"].includes(t.graph.state));
 
   return (
-    <aside className="chat-side">
-      <section>
+    <aside className="dock chat-side">
+      <section className="dock-section">
         <h3>Waiting for review {proposals?.length ? `(${proposals.length})` : ""}</h3>
         {proposals === null && <p className="muted">Loading…</p>}
         {proposals?.length === 0 && <p className="muted" style={{ fontSize: 13.5 }}>Nothing pending. Edits from AI clients set to “propose only” appear here.</p>}
@@ -314,7 +311,7 @@ function ChatSide() {
           </div>
         ))}
       </section>
-      <section>
+      <section className="dock-section">
         <h3>This session</h3>
         {history.length === 0 ? (
           <p className="muted" style={{ fontSize: 13.5 }}>Edits you apply from chat are listed here.</p>

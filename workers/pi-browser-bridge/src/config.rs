@@ -122,9 +122,9 @@ impl Config {
         Ok(config)
     }
 
-    pub fn scope(&self) -> Scope {
+    pub fn scope(&self, domain: String) -> Scope {
         Scope {
-            domain: self.domain.clone(),
+            domain,
             device: self.device.clone(),
         }
     }

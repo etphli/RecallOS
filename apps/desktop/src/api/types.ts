@@ -2,6 +2,16 @@
 
 export type Domain = { id: string; display_name: string; color: string; default_ai_readable: boolean };
 
+export type Clarification = {
+  node_id: string;
+  title: string;
+  domain_id: string;
+  revision: string;
+};
+
+export type ClarificationList = { clarifications: Clarification[]; domains: Domain[] };
+export type ClarificationDeferral = "skip" | "snooze";
+
 export type GraphNode = {
   id: string;
   domain_id: string;
@@ -104,6 +114,20 @@ export type ConnectorStatus = {
   updated_at: string;
   message: string | null;
 };
+
+export type ConnectorWorker = {
+  connector: string;
+  device: string;
+  domain_id: string;
+  available_domains: string[];
+  continuous: boolean;
+  online: boolean;
+  worker_authorized: boolean;
+  activity: "idle" | "queued" | "running" | "expired";
+  last_run: { finished_at: string; status: ConnectorState; message: string | null } | null;
+};
+
+export type ConnectorOverview = { connectors: ConnectorStatus[]; workers: ConnectorWorker[] };
 
 export type WritePolicy = "none" | "propose_only" | "auto_with_undo";
 

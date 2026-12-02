@@ -82,7 +82,31 @@ type IngestResult = { source_id: string; node_id: string; status: "created" | "u
 
 A successful response is `{"results":IngestResult[],"batch_id":string|null}`. Revert a non-null batch ID through the batch undo endpoint. Null means the entire request was unchanged. Link targets resolve by source identity, including records in the same batch. The omitted connector and device ID inherit from the current record. An unresolved reference returns 404. Resolve and submit dependent records together when linking newly synced items.
 
-`GET /v1/connectors` returns `{"connectors":ConnectorStatus[]}` in the caller's scope. `PUT /v1/connectors/{connector}` requires an auto writer, accepts `ConnectorStatus` with the `connector` field omitted, and returns the stored status. A status has `connector,domain_id,status,updated_at,message`; omit `updated_at` on write and omit or send null for `message`. Supported statuses are `connected`, `needs_reauth`, and `error`. Keep credentials out of status messages.
+## Startup clarification
+
+An unlocked, active imported node with confidence strictly below 0.70 can prompt the user to confirm its domain. The caller needs `auto_with_undo`, access to the node's current domain, and access to at least one of its sources. A missing confidence on ingest defaults to 1.
+
+| Method and path | Input | Response |
+| --- | --- | --- |
+| GET /v1/clarifications | `domains,limit` (default 20, max 100) | `{"clarifications":Clarification[],"domains":Domain[]}` |
+| POST /v1/clarifications/{id}/defer | `{"revision":"…","action":"skip"}` or `{"revision":"…","action":"snooze"}` | `{"node_id":string,"snoozed_until":string|null}` |
+| POST /v1/clarifications/{id}/resolve | `{"revision":"…","domain_id":"projects"}` | Applied `Batch` |
+
+A clarification contains `node_id,title,domain_id,revision`. The ID is the imported node's ID. The list is newest first. Its optional domain filter applies to the node's current domain. Domain choices cover the caller's grants and are empty when there are no pending questions.
+
+Skip dismisses the question for the node. Snooze hides it for 24 hours. Both apply across devices using the hub. Resolving locks the node's chosen domain against automated edits while preserving source access under the source's domain. Moving a node requires grants for the destination and for its incident edges, as with a manual move. Undo a resolution through the batch undo endpoint.
+
+Send the revision from the question the user saw. Refresh the list on 409, which means the question changed or is no longer pending, or on 404 if it has left the caller's scope. The hub records requests in the access audit and successful resolutions in the edit journal.
+
+## Connector status
+
+`GET /v1/connectors` returns `{"connectors":ConnectorStatus[],"workers":ConnectorWorker[]}` in the caller's scope. Each worker has `connector,device,domain_id,available_domains,continuous,online,worker_authorized,activity,last_run`. Activity is `idle`, `queued`, `running`, or `expired`. A completed `last_run` has `finished_at,status,message`.
+
+`PUT /v1/connectors/{connector}/settings` accepts `{"device":"…","domain_id":"…"}`. `POST /v1/connectors/{connector}/sync` accepts `{"device":"…"}` and returns 202 if the request is queued. Both require an administrator with `auto_with_undo` and access to the worker’s routing domains. Both return the current worker state. A pending or running sync, stale check-in, or one-time worker returns 409 when requesting a sync.
+
+Workers use `POST /v1/connectors/{connector}/worker` with the worker token, a `device`, and an `action`. A `poll` registers or checks in with `session,domain_id,folder_domains,continuous,due` and returns the effective `domain_id` and nullable `run_id`. An `ingest` sends `run_id,records` and returns the usual ingest acknowledgements while preserving existing source domains. A `finish` sends `run_id,status,message` and returns `{"acknowledged":true}`. The token that registered that connector and device owns those operations.
+
+`PUT /v1/connectors/{connector}` remains available for legacy status reports. It requires an auto writer and accepts `domain_id,status,message`. Supported statuses are `connected`, `needs_reauth`, and `error`. Keep credentials out of status messages.
 
 ## Access administration
 

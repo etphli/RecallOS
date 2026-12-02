@@ -17,6 +17,266 @@ fn setup(codex: Option<CodexRunner>) -> (Router, String) {
     (Hub::new(db, codex).router(Vec::new()), admin.token)
 }
 
+#[tokio::test]
+async fn startup_clarifications_persist_and_reconcile_across_clients() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("hub.sqlite");
+    let mut db = Store::open(&path).unwrap();
+    let owner = db
+        .issue_local_client("desktop".into(), None, WritePolicy::AutoWithUndo, true)
+        .unwrap();
+    let peer = db
+        .issue_local_client(
+            "second desktop".into(),
+            Some(vec!["school".into(), "projects".into()]),
+            WritePolicy::AutoWithUndo,
+            false,
+        )
+        .unwrap();
+    let reader = db
+        .issue_local_client("reader".into(), None, WritePolicy::ProposeOnly, false)
+        .unwrap();
+    let app = Hub::new(db, None).router(Vec::new());
+    let list = "/v1/clarifications";
+    let get = |token| request(&app, Method::GET, list, token, None, StatusCode::OK);
+    assert_eq!(get(Some(&owner.token)).await["clarifications"], json!([]));
+    request(
+        &app,
+        Method::GET,
+        list,
+        None,
+        None,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    request(
+        &app,
+        Method::GET,
+        list,
+        Some(&reader.token),
+        None,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+
+    let mut records = json!([
+        {"connector":"fixture","external_id":"ambiguous","domain_id":"school",
+         "kind":"note","title":"Lab prototype","confidence":0.55,"content_hash":"a",
+         "raw_text":"Private evidence from the export"},
+        {"connector":"fixture","external_id":"ambiguous-private","domain_id":"personal",
+         "kind":"note","title":"Personal fixture","confidence":0.65,"content_hash":"b"},
+        {"connector":"fixture","external_id":"confident","domain_id":"school",
+         "kind":"note","title":"At the threshold","confidence":0.70,"content_hash":"c"},
+        {"connector":"fixture","external_id":"defer","domain_id":"school",
+         "kind":"note","title":"Waiting on placement","confidence":0.60,"content_hash":"d"}
+    ]);
+    let ingest = request(
+        &app,
+        Method::POST,
+        "/v1/ingest",
+        Some(&owner.token),
+        Some(json!({"records":records})),
+        StatusCode::OK,
+    )
+    .await;
+    let id = |index: usize| ingest["results"][index]["node_id"].as_str().unwrap();
+    let scoped = get(Some(&peer.token)).await;
+    let questions = scoped["clarifications"].as_array().unwrap();
+    assert_eq!(questions.len(), 2);
+    assert!(questions.iter().all(|q| q["domain_id"] == "school"));
+    assert!(scoped["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|d| d["id"] != "personal"));
+    assert!(!scoped.to_string().contains("Private evidence"));
+    let revision = |id: &str| {
+        questions.iter().find(|q| q["node_id"] == id).unwrap()["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let resolve = format!("{list}/{}/resolve", id(0));
+    let skip_private = format!("{list}/{}/defer", id(1));
+    let snooze = format!("{list}/{}/defer", id(3));
+    request(
+        &app,
+        Method::GET,
+        &format!("{list}?domains=personal"),
+        Some(&peer.token),
+        None,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    request(
+        &app,
+        Method::POST,
+        &skip_private,
+        Some(&peer.token),
+        Some(json!({"revision":"ignored","action":"skip"})),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    request(
+        &app,
+        Method::POST,
+        &resolve,
+        Some(&peer.token),
+        Some(json!({"revision":revision(id(0)),"domain_id":"personal"})),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+
+    records[0]["content_hash"] = json!("new-revision");
+    request(
+        &app,
+        Method::POST,
+        "/v1/ingest",
+        Some(&owner.token),
+        Some(json!({"records":[records[0]]})),
+        StatusCode::OK,
+    )
+    .await;
+    request(
+        &app,
+        Method::POST,
+        &resolve,
+        Some(&peer.token),
+        Some(json!({"revision":revision(id(0)),"domain_id":"projects"})),
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    let updated = get(Some(&peer.token)).await;
+    let updated_revision = updated["clarifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["node_id"] == id(0))
+        .unwrap()["revision"]
+        .as_str()
+        .unwrap();
+    let answer = json!({"revision":updated_revision,"domain_id":"projects"});
+    let first = request(
+        &app,
+        Method::POST,
+        &resolve,
+        Some(&peer.token),
+        Some(answer.clone()),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(first["changes"][0]["after"]["user_locked"], true);
+    assert_eq!(first["changes"][0]["after"]["domain_id"], "projects");
+    request(
+        &app,
+        Method::POST,
+        &resolve,
+        Some(&owner.token),
+        Some(answer),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let snoozed = request(
+        &app,
+        Method::POST,
+        &snooze,
+        Some(&peer.token),
+        Some(json!({"revision":revision(id(3)),"action":"snooze"})),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(snoozed["snoozed_until"].is_string());
+    let personal = get(Some(&owner.token)).await;
+    let skip = request(
+        &app,
+        Method::POST,
+        &skip_private,
+        Some(&owner.token),
+        Some(json!({"revision":personal["clarifications"][0]["revision"],"action":"skip"})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(skip["snoozed_until"], Value::Null);
+    assert_eq!(get(Some(&owner.token)).await["clarifications"], json!([]));
+    drop(app);
+
+    let app = Hub::new(Store::open(path).unwrap(), None).router(Vec::new());
+    let after_restart = request(
+        &app,
+        Method::GET,
+        list,
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(after_restart["clarifications"], json!([]));
+    records[0]["content_hash"] = json!("after-answer");
+    records[0]["title"] = json!("Changed title from the importer");
+    records[1]["content_hash"] = json!("after-skip");
+    request(
+        &app,
+        Method::POST,
+        "/v1/ingest",
+        Some(&owner.token),
+        Some(json!({"records":[records[0],records[1]]})),
+        StatusCode::OK,
+    )
+    .await;
+    let node = request(
+        &app,
+        Method::GET,
+        &format!("/v1/nodes/{}", id(0)),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(node["node"]["title"], "Lab prototype");
+    assert_eq!(node["node"]["domain_id"], "projects");
+    assert_eq!(node["sources"][0]["domain_hint"], "school");
+    let audit = request(
+        &app,
+        Method::GET,
+        "/v1/access/audit",
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    for (action, target) in [("resolve", id(0)), ("defer", id(3)), ("defer", id(1))] {
+        assert!(audit["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |event| event["tool_or_endpoint"] == format!("POST {list}/{{id}}/{action}")
+                    && event["status"] == 200
+                    && event["returned_node_ids"] == json!([target])
+            ));
+    }
+    request(
+        &app,
+        Method::POST,
+        &format!("/v1/batches/{}/revert", first["batch_id"].as_str().unwrap()),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let reopened = request(
+        &app,
+        Method::GET,
+        list,
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(reopened["clarifications"][0]["node_id"], id(0));
+}
+
 async fn request(
     app: &Router,
     method: Method,

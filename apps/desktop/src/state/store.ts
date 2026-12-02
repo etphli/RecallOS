@@ -105,6 +105,8 @@ type Actions = {
   disconnect(): Promise<void>;
   useDemo(): Promise<void>;
   refreshConnection(): Promise<void>;
+  /** The sample workspace opens on a node with links and two sources, so the inspector has something real to show. */
+  selectSampleDefault(): void;
   toast(text: string, tone?: Toast["tone"], action?: Toast["action"]): void;
   manualEdit(ops: Operation[], label: string): Promise<boolean>;
   setPalette(open: boolean): void;
@@ -123,6 +125,7 @@ type Actions = {
   clearChat(): void;
 };
 
+const SAMPLE_DEFAULT = "a-chem";
 let toastSeq = 0;
 let turnSeq = 0;
 
@@ -212,6 +215,7 @@ export const useStore = create<State & Actions>((set, get) => {
       }
       await get().reloadGraph();
       set({ booted: true });
+      get().selectSampleDefault();
     },
 
     setView(view) {
@@ -291,6 +295,11 @@ export const useStore = create<State & Actions>((set, get) => {
       wireOffline();
       set({ mode: "demo", conn: { url: null, status: "demo" }, offline: false, turns: [], selectedId: null, attached: null });
       await get().reloadGraph();
+      get().selectSampleDefault();
+    },
+
+    selectSampleDefault() {
+      if (get().mode === "demo" && !get().selectedId && get().nodes.has(SAMPLE_DEFAULT)) set({ selectedId: SAMPLE_DEFAULT });
     },
 
     async refreshConnection() {

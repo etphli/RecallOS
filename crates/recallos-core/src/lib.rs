@@ -1,10 +1,16 @@
 mod access;
+mod clarification;
+mod connector;
 mod ingest;
 mod model;
 mod mutation;
 mod read;
 mod storage;
 
+pub use clarification::{
+    Clarification, ClarificationDefer, ClarificationDeferral, ClarificationResolution,
+};
+pub use connector::ConnectorWorkerRequest;
 pub use model::*;
 
 use chrono::{SecondsFormat, Utc};
@@ -52,7 +58,7 @@ impl Store {
 
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 2 {
+        if version > 4 {
             return Err(Error::Invalid("Database schema is newer than this hub"));
         }
         if version == 0 {
@@ -60,7 +66,13 @@ impl Store {
         }
         if version < 2 {
             tx.execute_batch(include_str!("migration_2.sql"))?;
-            tx.pragma_update(None, "user_version", 2)?;
+        }
+        if version < 3 {
+            tx.execute_batch(include_str!("migration_3.sql"))?;
+        }
+        if version < 4 {
+            tx.execute_batch(include_str!("migration_4.sql"))?;
+            tx.pragma_update(None, "user_version", 4)?;
         }
         tx.commit()?;
 

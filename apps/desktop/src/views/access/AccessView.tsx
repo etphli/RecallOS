@@ -140,7 +140,6 @@ export function AccessView() {
             )}
             {me?.is_admin && <NewDomain onCreated={() => reloadGraph()} />}
           </div>
-          <AccessLog clients={clients ?? []} />
         </div>
       </div>
     </div>
@@ -237,6 +236,18 @@ function NewDomain({ onCreated }: { onCreated: () => void }) {
   );
 }
 
+/** Right dock in AI & Access: every request any client makes, as it happens. */
+export function AccessDock() {
+  const mode = useStore((s) => s.mode);
+  const [clients, setClients] = useState<Client[]>([]);
+  useEffect(() => {
+    services.hub.clients().then(setClients, () => setClients([]));
+    const t = setInterval(() => services.hub.clients().then(setClients, () => {}), 15000);
+    return () => clearInterval(t);
+  }, [mode]);
+  return <AccessLog clients={clients} />;
+}
+
 function AccessLog({ clients }: { clients: Client[] }) {
   const domains = useStore((s) => s.domains);
   const me = useStore((s) => s.me);
@@ -277,7 +288,7 @@ function AccessLog({ clients }: { clients: Client[] }) {
   const names = new Map(clients.map((c) => [c.id, c.name]));
   const shown = events.filter((e) => !(hideSelf && e.client_id === me?.id)).slice(0, 80);
   return (
-    <section className="log" aria-label="Live access log">
+    <aside className="dock log" aria-label="Live access log">
       <header>
         <h3>Live access</h3>
         <label className="check" style={{ fontSize: 12.5 }}>
@@ -310,6 +321,6 @@ function AccessLog({ clients }: { clients: Client[] }) {
           );
         })}
       </ol>
-    </section>
+    </aside>
   );
 }

@@ -13,6 +13,12 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IngestRouting {
+    RequestedDomain,
+    PreserveExisting,
+}
+
 fn scoped_source(
     db: &Connection,
     scope: &Scope,
@@ -126,6 +132,18 @@ fn validate_records(records: &[IngestedRecord]) -> Result<Vec<Option<Vec<f64>>>>
 
 impl Store {
     pub fn ingest(&mut self, client: &Client, records: &[IngestedRecord]) -> Result<IngestBatch> {
+        let tx = self.transaction()?;
+        let batch = Self::ingest_records(&tx, client, records, IngestRouting::RequestedDomain)?;
+        tx.commit()?;
+        Ok(batch)
+    }
+
+    pub(crate) fn ingest_records(
+        tx: &Connection,
+        client: &Client,
+        records: &[IngestedRecord],
+        routing: IngestRouting,
+    ) -> Result<IngestBatch> {
         client.require_auto_writer()?;
         let embeddings = validate_records(records)?;
         let domains: Vec<_> = records
@@ -134,13 +152,14 @@ impl Store {
             .collect();
         Scope::select(&client.allowed_domains, Some(&domains))?;
         let scope = Scope::select(&client.allowed_domains, None)?;
-        let tx = self.transaction()?;
         let time = now();
+        let preserve_domains = routing == IngestRouting::PreserveExisting;
         let mut journal = Journal::default();
         let mut results = Vec::with_capacity(records.len());
+        let mut source_domains = Vec::with_capacity(records.len());
         for (record, embedding) in records.iter().zip(embeddings) {
             let existing = scoped_source(
-                &tx,
+                tx,
                 &scope,
                 &record.connector,
                 &record.external_id,
@@ -148,11 +167,16 @@ impl Store {
             )?;
             let before = existing
                 .as_ref()
-                .map(|item| source_node(&tx, &scope, &item.source.id))
+                .map(|item| source_node(tx, &scope, &item.source.id))
                 .transpose()?;
+            let domain_id = match &existing {
+                Some(item) if preserve_domains => &item.source.domain_hint,
+                _ => &record.domain_id,
+            };
+            source_domains.push(domain_id.clone());
             if let (Some(existing), Some(node)) = (&existing, &before) {
                 if existing.source.content_hash == record.content_hash
-                    && existing.source.domain_hint == record.domain_id
+                    && &existing.source.domain_hint == domain_id
                 {
                     results.push(IngestResult {
                         source_id: existing.source.id.clone(),
@@ -162,8 +186,8 @@ impl Store {
                     continue;
                 }
                 journal.domains.insert(existing.source.domain_hint.clone());
-                if existing.source.domain_hint != record.domain_id {
-                    authorize_reclassification(&tx, &scope, &existing.source.id, &mut journal)?;
+                if &existing.source.domain_hint != domain_id {
+                    authorize_reclassification(tx, &scope, &existing.source.id, &mut journal)?;
                 }
             }
 
@@ -175,14 +199,14 @@ impl Store {
                 .as_ref()
                 .map(|item| item.id.clone())
                 .unwrap_or_else(id);
-            journal.domains.insert(record.domain_id.clone());
+            journal.domains.insert(domain_id.clone());
             let stored = StoredSource {
                 source: Source {
                     id: source_id.clone(),
                     connector: record.connector.clone(),
                     external_id: record.external_id.clone(),
                     device_id: record.device_id.clone(),
-                    domain_hint: record.domain_id.clone(),
+                    domain_hint: domain_id.clone(),
                     content_hash: record.content_hash.clone(),
                     raw_uri: record.raw_uri.clone(),
                     raw_text: record.raw_text.clone(),
@@ -191,7 +215,7 @@ impl Store {
                 },
                 embedding,
             };
-            save_source(&tx, &stored)?;
+            save_source(tx, &stored)?;
             journal.record(
                 "ingest",
                 Entity::Source,
@@ -210,7 +234,7 @@ impl Store {
                     (Some(node), Some(source)) if node.domain_id != source.source.domain_hint => {
                         node.domain_id.clone()
                     }
-                    _ => record.domain_id.clone(),
+                    _ => domain_id.clone(),
                 };
                 let node = Node {
                     id: node_id.clone(),
@@ -232,9 +256,9 @@ impl Store {
                     .as_ref()
                     .is_some_and(|before| before.domain_id != node.domain_id)
                 {
-                    crate::mutation::note_incident_domains(&tx, &scope, &node_id, &mut journal)?;
+                    crate::mutation::note_incident_domains(tx, &scope, &node_id, &mut journal)?;
                 }
-                save_node(&tx, &node)?;
+                save_node(tx, &node)?;
                 journal.record(
                     "ingest",
                     Entity::Node,
@@ -266,8 +290,13 @@ impl Store {
             });
         }
 
-        for (record, result) in records.iter().zip(&results) {
-            if result.status == IngestStatus::Unchanged {
+        for ((record, result), domain_id) in records.iter().zip(&results).zip(source_domains) {
+            if result.status == IngestStatus::Unchanged || record.links.is_empty() {
+                continue;
+            }
+            if preserve_domains
+                && source_node(tx, &scope, &result.source_id)?.domain_id != domain_id
+            {
                 continue;
             }
             for link in &record.links {
@@ -278,19 +307,25 @@ impl Store {
                     .as_deref()
                     .unwrap_or(&record.connector);
                 let target = scoped_source(
-                    &tx,
+                    tx,
                     &scope,
                     connector,
                     &link.target.external_id,
                     device.as_deref(),
                 )?
                 .ok_or(Error::NotFound("Ingest link target not found"))?;
-                let target_node = source_node(&tx, &scope, &target.source.id)?;
+                let target_node = source_node(tx, &scope, &target.source.id)?;
                 if result.node_id == target_node.id || target_node.archived {
                     continue;
                 }
+                if preserve_domains
+                    && (target.source.domain_hint != domain_id
+                        || target_node.domain_id != domain_id)
+                {
+                    continue;
+                }
                 journal.domains.insert(target.source.domain_hint);
-                let before = edge_for_pair(&tx, &result.node_id, &target_node.id, &link.relation)?;
+                let before = edge_for_pair(tx, &result.node_id, &target_node.id, &link.relation)?;
                 if before.as_ref().is_some_and(|edge| {
                     edge.user_locked || edge.source_id.as_ref() != Some(&result.source_id)
                 }) {
@@ -312,8 +347,8 @@ impl Store {
                         .map(|edge| edge.created_at.clone())
                         .unwrap_or_else(|| time.clone()),
                 };
-                note_edge_domains(&tx, &scope, &edge, &mut journal)?;
-                save_edge(&tx, &edge)?;
+                note_edge_domains(tx, &scope, &edge, &mut journal)?;
+                save_edge(tx, &edge)?;
                 journal.record(
                     "ingest",
                     Entity::Edge,
@@ -329,7 +364,7 @@ impl Store {
         } else {
             let batch = id();
             journal.store(
-                &tx,
+                tx,
                 &batch,
                 client,
                 &time,
@@ -338,7 +373,6 @@ impl Store {
             )?;
             Some(batch)
         };
-        tx.commit()?;
         Ok(IngestBatch { results, batch_id })
     }
 }

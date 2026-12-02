@@ -2,6 +2,8 @@ import type {
   AccessEvent,
   Batch,
   Change,
+  Clarification,
+  ClarificationList,
   Client,
   ClientInput,
   ConnectorStatus,
@@ -18,6 +20,10 @@ import { buildSeed, addSynthetic, type Seed } from "./seed";
 
 type Row = Record<string, unknown>;
 type NodeSourceRow = { node_id: string; source_id: string };
+type Deferral = { revision: string; until: number | null };
+
+const CLARIFICATION_CONFIDENCE = 0.7;
+const SNOOZE_MS = 24 * 60 * 60 * 1000;
 
 const clone = <T>(v: T): T => (v === null || v === undefined ? v : JSON.parse(JSON.stringify(v)));
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -48,6 +54,7 @@ export class DemoHub implements Transport {
   previews = new Map<string, { ids: (string | undefined)[]; snapshot: [string, string, unknown][] }>();
   me: Client;
   latencyMs: number;
+  private deferrals = new Map<string, Deferral>();
   private lastScripted = 0;
   private scriptIdx = 0;
 
@@ -127,6 +134,10 @@ export class DemoHub implements Transport {
         return this.applyOps(this.ops(body), body?.preview_token as string | undefined);
       case method === "POST" && a === "batches" && c === "revert":
         return this.revert(b);
+      case method === "GET" && a === "clarifications" && !b:
+        return this.listClarifications(csv(q.get("domains")), num(q.get("limit"), 20, 100));
+      case method === "POST" && a === "clarifications" && !!b && p.length === 4 && (c === "defer" || c === "resolve"):
+        return this.answerClarification(b, c, body);
       case method === "GET" && a === "proposals":
         return { proposals: this.proposals };
       case method === "POST" && a === "proposals" && c === "apply": {
@@ -176,9 +187,15 @@ export class DemoHub implements Transport {
         setStatus(204);
         return null;
       }
-      case method === "GET" && a === "access" && b === "audit":
+      case method === "GET" && a === "access" && b === "audit": {
+        if (!this.me.is_admin) return fail("forbidden", "Administrator access required", 403);
         this.scriptedTraffic();
-        return { events: this.events.slice(0, num(q.get("limit"), 100, 500)) };
+        return {
+          events: this.events
+            .filter((event) => event.domains_accessed.every((domain) => this.me.allowed_domains.includes(domain)))
+            .slice(0, num(q.get("limit"), 100, 500)),
+        };
+      }
     }
     return fail("not_found", `No route for ${key}`, 404);
   }
@@ -271,6 +288,76 @@ export class DemoHub implements Transport {
       .filter((n) => (!d || n.domain_id === d) && at(n) >= from && at(n) <= to)
       .sort((a, b) => at(a) - at(b))
       .slice(0, num(q.get("limit"), 50, 500));
+  }
+
+  private requireAutoWriter() {
+    if (this.me.write_policy !== "auto_with_undo") fail("forbidden", "This client cannot apply changes", 403);
+  }
+
+  private clarification(node: GraphNode): Clarification | null {
+    const deferral = this.deferrals.get(node.id);
+    if (node.archived || node.user_locked || node.confidence >= CLARIFICATION_CONFIDENCE
+      || (deferral && (deferral.until === null || deferral.until > Date.now()))) return null;
+    return {
+      node_id: node.id,
+      title: node.title,
+      domain_id: node.domain_id,
+      revision: `${node.updated_at}/${deferral?.revision ?? ""}`,
+    };
+  }
+
+  private listClarifications(requested: string[] | undefined, limit: number): ClarificationList {
+    this.requireAutoWriter();
+    this.checkDomains(requested);
+    const grants = new Set(this.me.allowed_domains);
+    const imported = new Set<string>();
+    for (const { node_id, source_id } of this.nodeSources.values()) {
+      const source = this.sources.get(source_id);
+      if (source && grants.has(source.domain_hint)) imported.add(node_id);
+    }
+    const clarifications = this.visibleNodes()
+      .filter((node) => imported.has(node.id) && (!requested || requested.includes(node.domain_id)))
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id))
+      .flatMap((node) => this.clarification(node) ?? [])
+      .slice(0, limit);
+    return { clarifications, domains: clarifications.length ? this.domains.filter((domain) => grants.has(domain.id)) : [] };
+  }
+
+  private answerClarification(id: string, route: "defer" | "resolve", body: Row | undefined) {
+    this.requireAutoWriter();
+    const revision = body?.revision;
+    const action = body?.action;
+    const domain = body?.domain_id;
+    if (typeof revision !== "string" || (route === "defer" && action !== "skip" && action !== "snooze")
+      || (route === "resolve" && typeof domain !== "string")) {
+      return fail("invalid_request", "Invalid clarification answer", 400);
+    }
+    const node = this.nodes.get(id);
+    if (!node || !this.me.allowed_domains.includes(node.domain_id) || !this.sourcesOf(id).length) {
+      return fail("not_found", "Clarification not found", 404);
+    }
+    if (this.clarification(node)?.revision !== revision) {
+      return fail("conflict", "This clarification changed or is no longer pending", 409);
+    }
+    if (route === "defer") {
+      const until = action === "snooze" ? Date.now() + SNOOZE_MS : null;
+      this.deferrals.set(id, { revision: newId("defer"), until });
+      return { node_id: id, snoozed_until: until === null ? null : new Date(until).toISOString() };
+    }
+    if (typeof domain !== "string" || !this.me.allowed_domains.includes(domain)) {
+      return fail("forbidden", "Destination domain is outside the caller's grants", 403);
+    }
+    if (node.domain_id === domain) return this.runOps([{ op: "update_node", id }], "apply");
+    for (const edge of this.edges.values()) {
+      if (edge.from_node_id !== id && edge.to_node_id !== id) continue;
+      const other = this.nodes.get(edge.from_node_id === id ? edge.to_node_id : edge.from_node_id);
+      const source = edge.source_id && this.sources.get(edge.source_id);
+      if (!other || !this.me.allowed_domains.includes(other.domain_id)
+        || (source && !this.me.allowed_domains.includes(source.domain_hint))) {
+        return fail("forbidden", "Cannot move this item with the current grants", 403);
+      }
+    }
+    return this.runOps([{ op: "move_node_domain", id, domain_id: domain }], "apply");
   }
 
   // ── Writes ───────────────────────────────────────────────────────────────
@@ -500,13 +587,30 @@ export class DemoHub implements Transport {
     const d = data as Row;
     if (Array.isArray(d.nodes)) return (d.nodes as GraphNode[]).slice(0, 50).map((n) => n.id);
     if (Array.isArray(d.results)) return (d.results as SearchResult[]).map((r) => r.node.id);
+    if (Array.isArray(d.clarifications)) {
+      return d.clarifications.flatMap((question: unknown) =>
+        question && typeof question === "object" && "node_id" in question && typeof question.node_id === "string"
+          ? [question.node_id] : [],
+      );
+    }
+    if (typeof d.node_id === "string") return [d.node_id];
+    if (Array.isArray(d.changes)) {
+      return d.changes.flatMap((change: unknown) =>
+        change && typeof change === "object" && "entity" in change && change.entity === "node"
+          && "id" in change && typeof change.id === "string" ? [change.id] : [],
+      );
+    }
     if (d.node) return [(d.node as GraphNode).id];
     return [];
   }
 
   private log(method: string, url: URL, status: number, ids: string[]) {
-    const route = url.pathname.replace(/\/(n|a|g|m|p|f|e|b|cl|prop|src|syn)-[^/]+/g, "/{id}");
-    const domains = url.searchParams.get("domains")?.split(",") ?? (url.pathname.startsWith("/v1/access") ? [] : [...new Set(ids.map((i) => this.nodes.get(i)?.domain_id).filter(Boolean) as string[])]);
+    const clarification = url.pathname.startsWith("/v1/clarifications");
+    const route = clarification
+      ? url.pathname.replace(/^(\/v1\/clarifications\/)[^/]+/, "$1{id}")
+      : url.pathname.replace(/\/(n|a|g|m|p|f|e|b|cl|prop|src|syn)-[^/]+/g, "/{id}");
+    const domains = clarification ? [...this.me.allowed_domains]
+      : url.searchParams.get("domains")?.split(",") ?? (url.pathname.startsWith("/v1/access") ? [] : [...new Set(ids.map((i) => this.nodes.get(i)?.domain_id).filter(Boolean) as string[])]);
     this.events.unshift({
       id: newId("ev"),
       client_id: this.me.id,

@@ -1,136 +1,29 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { GraphNode } from "../../api/types";
+import { useEffect, useState } from "react";
 import { useStore } from "../../state/store";
 import { useNeighborhood } from "../../components/useNeighborhood";
 import { LinkList, linkRows, NodeMeta, SourceCard } from "../../components/NodeParts";
-import { ago, humanKey, kindLabel, propValue } from "../../lib/format";
+import { ago, humanKey, propValue } from "../../lib/format";
 
-const PAGE = 200;
-
+/** Center of the Tree view: the selected node as an editable document. */
 export function TreeView() {
-  const nodes = useStore((s) => s.nodes);
-  const domains = useStore((s) => s.domains);
-  const version = useStore((s) => s.graphVersion);
   const selectedId = useStore((s) => s.selectedId);
-  const select = useStore((s) => s.select);
-  const [filter, setFilter] = useState("");
-  const [open, setOpen] = useState<Set<string>>(() => new Set(domains.map((d) => d.id)));
-  const [shown, setShown] = useState<Record<string, number>>({});
-  const selRef = useRef<HTMLButtonElement | null>(null);
-
-  const groups = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    const byDomain = new Map<string, Map<string, GraphNode[]>>();
-    for (const n of nodes.values()) {
-      if (q && !n.title.toLowerCase().includes(q) && !n.kind.includes(q)) continue;
-      const kinds = byDomain.get(n.domain_id) ?? new Map<string, GraphNode[]>();
-      byDomain.set(n.domain_id, kinds);
-      const list = kinds.get(n.kind) ?? [];
-      kinds.set(n.kind, list);
-      list.push(n);
-    }
-    for (const kinds of byDomain.values()) for (const list of kinds.values()) list.sort((a, b) => a.title.localeCompare(b.title));
-    return byDomain;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [version, filter]);
-
-  // Reveal the selected node's branch.
-  useEffect(() => {
-    const n = selectedId ? nodes.get(selectedId) : null;
-    if (!n) return;
-    setOpen((o) => (o.has(n.domain_id) && o.has(`${n.domain_id}/${n.kind}`) ? o : new Set([...o, n.domain_id, `${n.domain_id}/${n.kind}`])));
-    const key = `${n.domain_id}/${n.kind}`;
-    const list = groups.get(n.domain_id)?.get(n.kind) ?? [];
-    const idx = list.findIndex((x) => x.id === n.id);
-    if (idx >= (shown[key] ?? PAGE)) setShown((s) => ({ ...s, [key]: idx + 50 }));
-    requestAnimationFrame(() => selRef.current?.scrollIntoView({ block: "nearest" }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId]);
-
-  const filtering = filter.trim().length > 0;
-  const toggle = (k: string) => setOpen((o) => {
-    const n = new Set(o);
-    if (n.has(k)) n.delete(k);
-    else n.add(k);
-    return n;
-  });
-
-  return (
-    <div className="tree-view">
-      <div className="tree-pane">
-        <div className="search">
-          <input className="field" placeholder="Filter by title or kind" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter tree" />
-        </div>
-        <div className="tree" role="tree" aria-label="Knowledge tree">
-          <ul>
-            {domains.map((d) => {
-              const kinds = groups.get(d.id);
-              const total = kinds ? [...kinds.values()].reduce((a, l) => a + l.length, 0) : 0;
-              if (filtering && !total) return null;
-              const dOpen = filtering || open.has(d.id);
-              return (
-                <li key={d.id} role="treeitem" aria-expanded={dOpen}>
-                  <button className="tree-row domain-row" aria-expanded={dOpen} onClick={() => toggle(d.id)}>
-                    <span className="caret">▶</span>
-                    <span className="dot" style={{ "--c": d.color } as React.CSSProperties} />
-                    <span className="label">{d.display_name}</span>
-                    <span className="n">{total.toLocaleString()}</span>
-                  </button>
-                  {dOpen && kinds && (
-                    <ul role="group">
-                      {[...kinds.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([kind, list]) => {
-                        const key = `${d.id}/${kind}`;
-                        const kOpen = filtering || open.has(key);
-                        const limit = shown[key] ?? PAGE;
-                        return (
-                          <li key={kind} role="treeitem" aria-expanded={kOpen}>
-                            <button className="tree-row kind-row" aria-expanded={kOpen} onClick={() => toggle(key)}>
-                              <span className="caret">▶</span>
-                              <span className="label">{kindLabel(kind)}</span>
-                              <span className="n">{list.length.toLocaleString()}</span>
-                            </button>
-                            {kOpen && (
-                              <ul role="group">
-                                {list.slice(0, limit).map((n) => (
-                                  <li key={n.id} role="treeitem" aria-selected={n.id === selectedId}>
-                                    <button ref={n.id === selectedId ? selRef : undefined} className="tree-row" aria-selected={n.id === selectedId} onClick={() => select(n.id)}>
-                                      <span className="caret" />
-                                      <span className="label">{n.title}</span>
-                                    </button>
-                                  </li>
-                                ))}
-                                {list.length > limit && (
-                                  <li>
-                                    <button className="tree-row" onClick={() => setShown((s) => ({ ...s, [key]: limit + PAGE }))}>
-                                      <span className="caret" />
-                                      <span className="label muted">Show {Math.min(PAGE, list.length - limit)} more</span>
-                                    </button>
-                                  </li>
-                                )}
-                              </ul>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
+  const exists = useStore((s) => (s.selectedId ? s.nodes.has(s.selectedId) : false));
+  if (!selectedId || !exists)
+    return (
+      <div className="doc-empty">
+        <p>Pick something in the explorer.</p>
+        <p className="muted">Titles, summaries and properties are editable here. Your edits lock those fields so a later sync won't overwrite them.</p>
       </div>
-      {selectedId && nodes.get(selectedId) ? <Document id={selectedId} /> : (
-        <div className="doc-empty">
-          <div>
-            <p style={{ fontSize: 17, color: "var(--ink-2)" }}>Pick something from the tree.</p>
-            <p>You can edit titles, summaries and properties here. Your edits lock those fields so sync won't overwrite them.</p>
-          </div>
-        </div>
-      )}
-      {selectedId && nodes.get(selectedId) ? <SidePane id={selectedId} /> : <div className="side-pane" />}
-    </div>
-  );
+    );
+  return <Document id={selectedId} />;
+}
+
+/** Right dock in the Tree view: backlinks, outgoing links and provenance. */
+export function TreeDock() {
+  const selectedId = useStore((s) => s.selectedId);
+  const exists = useStore((s) => (s.selectedId ? s.nodes.has(s.selectedId) : false));
+  if (!selectedId || !exists) return <aside className="dock empty"><p>Backlinks and sources appear here.</p></aside>;
+  return <SidePane id={selectedId} />;
 }
 
 function Document({ id }: { id: string }) {
@@ -273,20 +166,20 @@ function PropRow(p: {
 
 function SidePane({ id }: { id: string }) {
   const { data, error } = useNeighborhood(id);
-  if (error) return <div className="side-pane"><p className="form-error">{error}</p></div>;
-  if (!data) return <div className="side-pane"><p className="muted">Loading…</p></div>;
+  if (error) return <aside className="dock"><p className="form-error">{error}</p></aside>;
+  if (!data) return <aside className="dock"><p className="muted">Loading</p></aside>;
   const rows = linkRows(id, data.edges, data.nodes);
   const outgoing = rows.filter((r) => r.out);
   const backlinks = rows.filter((r) => !r.out);
   const crossDomain = rows.filter((r) => r.other.domain_id !== data.node.domain_id).length;
   return (
-    <aside className="side-pane">
-      <section>
-        <h3>Backlinks ({backlinks.length})</h3>
+    <aside className="dock side-pane">
+      <section className="dock-section">
+        <h3>Backlinks <span className="count">{backlinks.length}</span></h3>
         <LinkList rows={backlinks} />
       </section>
-      <section>
-        <h3>Links out ({outgoing.length})</h3>
+      <section className="dock-section">
+        <h3>Links out <span className="count">{outgoing.length}</span></h3>
         <LinkList rows={outgoing} />
         {crossDomain > 0 && (
           <p className="muted" style={{ fontSize: 12.5, marginTop: 8 }}>
@@ -294,8 +187,8 @@ function SidePane({ id }: { id: string }) {
           </p>
         )}
       </section>
-      <section>
-        <h3>Provenance ({data.sources.length})</h3>
+      <section className="dock-section">
+        <h3>Provenance <span className="count">{data.sources.length}</span></h3>
         {data.sources.length ? data.sources.map((s, i) => <SourceCard key={s.id} source={s} open={i === 0 && data.sources.length === 1} />) : <p className="muted" style={{ fontSize: 13.5 }}>Created by hand. No synced source.</p>}
       </section>
     </aside>

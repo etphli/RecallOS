@@ -1,16 +1,21 @@
 import { useEffect, useState } from "react";
 import { services, useStore, type View } from "./state/store";
 import { TopBar } from "./components/TopBar";
+import { StatusBar } from "./components/StatusBar";
+import { Explorer } from "./components/Explorer";
 import { HubPanel } from "./components/HubPanel";
 import { CommandPalette } from "./components/CommandPalette";
 import { Toasts } from "./components/Toasts";
-import { WebView } from "./views/web/WebView";
-import { TreeView } from "./views/tree/TreeView";
-import { ChatView } from "./views/chat/ChatView";
+import { StartupClarification } from "./components/StartupClarification";
+import { WebView, useWebStats } from "./views/web/WebView";
+import { Inspector } from "./views/web/Inspector";
+import { TreeView, TreeDock } from "./views/tree/TreeView";
+import { ChatSide, ChatView } from "./views/chat/ChatView";
 import { ConnectorsView } from "./views/connectors/ConnectorsView";
-import { AccessView } from "./views/access/AccessView";
+import { AccessDock, AccessView } from "./views/access/AccessView";
 
 const ORDER: View[] = ["web", "tree", "chat", "connectors", "access"];
+const WITH_EXPLORER = new Set<View>(["web", "tree", "chat"]);
 
 export function App() {
   const booted = useStore((s) => s.booted);
@@ -21,23 +26,22 @@ export function App() {
   const loadError = useStore((s) => s.loadError);
   const loading = useStore((s) => s.loading);
   const reloadGraph = useStore((s) => s.reloadGraph);
-  const setHubPanel = useStore((s) => s.setHubPanel);
+  const stats = useWebStats();
   const [needs, setNeeds] = useState(0);
 
   useEffect(() => {
     void boot();
   }, [boot]);
 
-  // Connectors needing attention, for the nav badge.
+  // Connectors needing attention, for the tab count.
   useEffect(() => {
     if (!booted) return;
     const load = () => services.hub.connectors().then((c) => setNeeds(c.filter((x) => x.status !== "connected").length), () => {});
     void load();
     const t = setInterval(load, 60000);
     return () => clearInterval(t);
-  }, [booted, mode]);
+  }, [booted, mode, view]);
 
-  // Poll the native connection indicator while live.
   useEffect(() => {
     if (mode !== "live") return;
     const t = setInterval(() => void useStore.getState().refreshConnection(), 30000);
@@ -59,50 +63,47 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const dock = view === "web" ? <Inspector /> : view === "tree" ? <TreeDock /> : view === "chat" ? <ChatSide /> : view === "access" ? <AccessDock /> : null;
+
   return (
     <div className="app">
       <TopBar attention={{ connectors: needs }} />
-      <div>
-        {mode === "demo" && booted && (
-          <div className="demo-banner" role="note">
-            <span>
-              <strong>Demo workspace.</strong> Everything here is sample data for a fictional Year 12 student. Edits stay in this window.
-            </span>
-            <button className="btn small" onClick={() => setHubPanel(true)}>Connect your hub</button>
-          </div>
-        )}
-        {mode === "live" && offline && (
-          <div className="demo-banner offline-banner" role="status">
-            <span><strong>Offline.</strong> Showing your last synced graph from this device's encrypted cache. Edits need the hub.</span>
-            <button className="btn small" onClick={() => reloadGraph()}>Retry</button>
-          </div>
-        )}
-      </div>
-      <main className="main">
+      {mode === "live" && offline && (
+        <div className="notice" role="status">
+          <span>The hub isn't reachable. You're seeing the last synced graph from this device's encrypted cache; edits need the hub.</span>
+          <button className="btn small" onClick={() => reloadGraph()}>Retry</button>
+        </div>
+      )}
+      <div className="workspace" data-view={view} data-rail={WITH_EXPLORER.has(view) || undefined} data-dock={!!dock || undefined}>
         {!booted ? (
-          <div className="loading">Opening your graph…</div>
+          <div className="loading">Opening your graph</div>
         ) : loadError && !loading ? (
           <div className="loading">
-            <div style={{ textAlign: "center" }}>
-              <p>Couldn't load the graph: {loadError}</p>
-              <button className="btn" onClick={() => reloadGraph()}>Try again</button>
-            </div>
+            <p>Couldn't load the graph: {loadError}</p>
+            <button className="btn" onClick={() => reloadGraph()}>Try again</button>
           </div>
         ) : (
           <>
-            <div className="view" style={{ overflow: "hidden", visibility: view === "web" ? "visible" : "hidden" }} aria-hidden={view !== "web"}>
-              <WebView />
-            </div>
-            {view === "tree" && <div className="view" style={{ overflow: "hidden" }}><TreeView /></div>}
-            {view === "chat" && <div className="view" style={{ overflow: "hidden" }}><ChatView /></div>}
-            {view === "connectors" && <ConnectorsView />}
-            {view === "access" && <AccessView />}
+            {WITH_EXPLORER.has(view) && <Explorer />}
+            <main className="main">
+              {/* The web stays mounted so its layout and camera survive tab switches. */}
+              <div className="pane" hidden={view !== "web"}>
+                <WebView />
+              </div>
+              {view === "tree" && <div className="pane scroll"><TreeView /></div>}
+              {view === "chat" && <div className="pane"><ChatView /></div>}
+              {view === "connectors" && <div className="pane scroll"><ConnectorsView /></div>}
+              {view === "access" && <div className="pane scroll"><AccessView /></div>}
+            </main>
+            {dock}
           </>
         )}
         <HubPanel />
-      </main>
+      </div>
+      <StatusBar fps={stats.fps} settling={stats.settling} />
       <CommandPalette />
       <Toasts />
+      <StartupClarification />
     </div>
   );
 }

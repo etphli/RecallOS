@@ -1,8 +1,8 @@
 use crate::{with_client, Authenticated, Hub, HubResult, Incoming, Outcome, Problem};
 use axum::http::{Method, StatusCode};
 use recallos_core::{
-    BatchInput, BatchStatus, ClientInput, ConnectorStatusInput, Domain, Error, IngestedRecord,
-    Search,
+    BatchInput, BatchStatus, ClarificationDefer, ClarificationResolution, ClientInput,
+    ConnectorStatusInput, ConnectorWorkerRequest, Domain, Error, IngestedRecord, Search,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -41,6 +41,17 @@ struct Window {
 #[derive(Deserialize)]
 struct Records {
     records: Vec<IngestedRecord>,
+}
+
+#[derive(Deserialize)]
+struct ConnectorControl {
+    device: String,
+}
+
+#[derive(Deserialize)]
+struct ConnectorSettings {
+    device: String,
+    domain_id: String,
 }
 
 fn csv(value: String) -> Vec<String> {
@@ -221,9 +232,78 @@ pub(crate) async fn dispatch(
             })
             .await
         }
+        (&Method::GET, Some("/v1/clarifications")) => {
+            let query: ListQuery = request.query()?;
+            with_client(hub, auth, move |db, client| {
+                let domains = query.domains.map(csv);
+                let clarifications =
+                    db.clarifications(client, domains.as_deref(), query.limit.unwrap_or(20))?;
+                let choices = if clarifications.is_empty() {
+                    vec![]
+                } else {
+                    db.domains(&client.allowed_domains)?
+                };
+                Ok(Outcome::json(json!({"clarifications":clarifications, "domains":choices}))?
+                    .domains(Some(client.allowed_domains.clone())))
+            })
+            .await
+        }
+        (&Method::POST, Some("/v1/clarifications/{id}/defer")) => {
+            let id = request.id()?;
+            let input: ClarificationDefer = request.json(SMALL_BODY).await?;
+            with_client(hub, auth, move |db, client| {
+                Ok(Outcome::json(db.defer_clarification(client, &id, input)?)?
+                    .domains(Some(client.allowed_domains.clone())))
+            })
+            .await
+        }
+        (&Method::POST, Some("/v1/clarifications/{id}/resolve")) => {
+            let id = request.id()?;
+            let input: ClarificationResolution = request.json(SMALL_BODY).await?;
+            with_client(hub, auth, move |db, client| {
+                Ok(
+                    Outcome::json(db.resolve_clarification(client, &id, input)?)?
+                        .domains(Some(client.allowed_domains.clone())),
+                )
+            })
+            .await
+        }
         (&Method::GET, Some("/v1/connectors")) => {
             with_client(hub, auth, |db, client| {
-                Outcome::json(json!({"connectors":db.connector_status(&client.allowed_domains)?}))
+                Outcome::json(json!({
+                    "connectors": db.connector_status(&client.allowed_domains)?,
+                    "workers": db.connector_workers(client)?,
+                }))
+            })
+            .await
+        }
+        (&Method::PUT, Some("/v1/connectors/{id}/settings")) => {
+            let id = request.id()?;
+            let input: ConnectorSettings = request.json(SMALL_BODY).await?;
+            with_client(hub, auth, move |db, client| {
+                Outcome::json(db.control_connector(
+                    client,
+                    &id,
+                    &input.device,
+                    Some(input.domain_id),
+                )?)
+            })
+            .await
+        }
+        (&Method::POST, Some("/v1/connectors/{id}/sync")) => {
+            let id = request.id()?;
+            let input: ConnectorControl = request.json(SMALL_BODY).await?;
+            with_client(hub, auth, move |db, client| {
+                Ok(Outcome::json(db.control_connector(client, &id, &input.device, None)?)?
+                    .status(StatusCode::ACCEPTED))
+            })
+            .await
+        }
+        (&Method::POST, Some("/v1/connectors/{id}/worker")) => {
+            let id = request.id()?;
+            let input: ConnectorWorkerRequest = request.json(SMALL_BODY).await?;
+            with_client(hub, auth, move |db, client| {
+                Outcome::json(db.connector_worker_action(client, id, input)?)
             })
             .await
         }

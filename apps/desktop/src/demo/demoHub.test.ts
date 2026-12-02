@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DemoHub } from "./demoHub";
 import { HubClient } from "../api/hub";
 import { HubError } from "../api/transport";
@@ -92,5 +92,57 @@ describe("demo hub follows docs/api.md semantics", () => {
     expect(token).toMatch(/^rcl_/);
     expect((await hub.clients()).some((c) => c.id === client.id)).toBe(true);
     expect(JSON.stringify(await hub.audit())).not.toContain(token);
+  });
+
+  it("answers only scoped uncertain imports and rejects a second answer", async () => {
+    const demo = new DemoHub({ synthetic: 10 });
+    const hub = new HubClient(demo);
+    const { clarifications } = await hub.clarifications();
+    expect(clarifications.map((q) => q.title)).toEqual(["Prototype review notes"]);
+    const [question] = clarifications;
+    const owner = demo.me;
+    demo.me = { ...owner, allowed_domains: ["projects"] };
+    expect(await hub.clarifications()).toEqual({ clarifications: [], domains: [] });
+    await expect(hub.resolveClarification(question, "projects")).rejects.toMatchObject({ code: "not_found" });
+    demo.me = { ...owner, allowed_domains: ["school"] };
+    expect((await hub.clarifications()).domains.map((d) => d.id)).toEqual(["school"]);
+    await expect(hub.resolveClarification(question, "projects")).rejects.toMatchObject({ code: "forbidden" });
+    demo.me = { ...owner, write_policy: "propose_only" };
+    await expect(hub.clarifications()).rejects.toMatchObject({ code: "forbidden" });
+    demo.me = owner;
+    const batch = await hub.resolveClarification(question, "projects");
+    expect((await hub.node(question.node_id)).node).toMatchObject({ domain_id: "projects", user_locked: true });
+    expect((await hub.clarifications()).clarifications).toEqual([]);
+    await expect(hub.deferClarification(question, "skip")).rejects.toMatchObject({ code: "conflict" });
+    const logged = (await hub.audit()).find((event) => event.tool_or_endpoint === "POST /v1/clarifications/{id}/resolve" && event.status === 200);
+    expect(logged?.returned_node_ids).toEqual([question.node_id]);
+    demo.me = { ...owner, allowed_domains: ["projects"] };
+    expect((await hub.audit()).some((event) => event.id === logged?.id)).toBe(false);
+    demo.me = owner;
+    await hub.revert(batch.batch_id);
+    expect((await hub.clarifications()).clarifications).toEqual([question]);
+  });
+
+  it("snoozes for a day and keeps the same import skipped after a revision changes", async () => {
+    const { demo, hub } = setup();
+    const time = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    try {
+      const [question] = (await hub.clarifications()).clarifications;
+      const deferral = await hub.deferClarification(question, "snooze");
+      expect(deferral.snoozed_until).toBe(new Date(Date.now() + 86_400_000).toISOString());
+      expect((await hub.clarifications()).clarifications).toEqual([]);
+      time.mockReturnValue(Date.now() + 86_400_000);
+      const [reopened] = (await hub.clarifications()).clarifications;
+      expect(reopened.revision).not.toBe(question.revision);
+      await expect(hub.deferClarification(question, "skip")).rejects.toMatchObject({ code: "conflict" });
+      await hub.deferClarification(reopened, "skip");
+      const node = demo.nodes.get(question.node_id);
+      if (!node) throw new Error("Missing demo import");
+      demo.nodes.set(node.id, { ...node, updated_at: new Date().toISOString() });
+      expect((await hub.clarifications()).clarifications).toEqual([]);
+      expect((await hub.node(node.id)).node.user_locked).toBe(false);
+    } finally {
+      time.mockRestore();
+    }
   });
 });

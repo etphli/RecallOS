@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import type { ConnectorStatus } from "../../api/types";
-import { isTauri, openExternal, watches, type Watcher } from "../../api/native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ConnectorOverview, ConnectorStatus, ConnectorWorker } from "../../api/types";
+import { isTauri, openPiViewer, watches, type Watcher } from "../../api/native";
 import { errText, services, useStore } from "../../state/store";
 import { ago } from "../../lib/format";
 
@@ -10,59 +10,73 @@ type Entry = { id: string; name: string; glyph: string; color: string; where: Wh
 const CATALOG: Entry[] = [
   { id: "organato", name: "Organato", glyph: "Or", color: "#4b6bdc", where: "pi", desc: "Subjects, assignments and attached task briefs.", auth: "API key", reauth: "key" },
   { id: "canvas", name: "Canvas", glyph: "Ca", color: "#c8463d", where: "pi", desc: "Courses, teachers, modules, assignments and grades.", auth: "API key", reauth: "key" },
-  { id: "outlook", name: "School Outlook", glyph: "Ol", color: "#1f6fc9", where: "pi", desc: "Mail, teachers' messages, calendar and attachments.", auth: "Browser session on the Pi", reauth: "microsoft" },
-  { id: "onenote", name: "School OneNote", glyph: "On", color: "#7b3fb8", where: "pi", desc: "Notebooks, sections and pages, including printouts.", auth: "Browser session on the Pi", reauth: "microsoft" },
+  { id: "outlook", name: "School Outlook", glyph: "Ol", color: "#1f6fc9", where: "pi", desc: "Mail, teachers' messages, calendar and attachments.", auth: "Approved Microsoft Graph access or an export from the Pi browser", reauth: "microsoft" },
+  { id: "onenote", name: "School OneNote", glyph: "On", color: "#7b3fb8", where: "pi", desc: "Notebooks, sections and pages, including printouts.", auth: "Approved Microsoft Graph access or an export from the Pi browser", reauth: "microsoft" },
   { id: "gdrive", name: "Google Drive", glyph: "Dr", color: "#2f9e5b", where: "pi", desc: "Docs, Sheets, Slides and PDFs with folder rules.", auth: "Google sign-in", reauth: "oauth" },
-  { id: "gmail", name: "Gmail", glyph: "Gm", color: "#d3473b", where: "pi", desc: "Personal threads unless a rule says otherwise.", auth: "Google sign-in", reauth: "oauth" },
-  { id: "gcal", name: "Google Calendar", glyph: "Ca", color: "#3b7bea", where: "pi", desc: "Events and the family calendar.", auth: "Google sign-in", reauth: "oauth" },
+  { id: "gmail", name: "Gmail", glyph: "Gm", color: "#d3473b", where: "pi", desc: "Email threads and message bodies.", auth: "Google sign-in", reauth: "oauth" },
+  { id: "gcal", name: "Google Calendar", glyph: "Ca", color: "#3b7bea", where: "pi", desc: "Events from your primary calendar.", auth: "Google sign-in", reauth: "oauth" },
   { id: "github", name: "GitHub", glyph: "Gh", color: "#3a3f55", where: "pi", desc: "Repositories, READMEs, releases, issues and PRs.", auth: "Token", reauth: "key" },
-  { id: "claude", name: "Claude", glyph: "Cl", color: "#8a6a4a", where: "pi", desc: "Conversation exports turned into project notes.", auth: "Export folder", reauth: "folder" },
-  { id: "breezer", name: "Breezer", glyph: "Br", color: "#2c4ea8", where: "pi", desc: "Bookmarks and saved research pages.", auth: "Opt-in from Breezer" },
+  { id: "claude", name: "Claude", glyph: "Cl", color: "#8a6a4a", where: "pi", desc: "Conversation exports turned into project notes.", auth: "Conversation export", reauth: "folder" },
+  { id: "breezer", name: "Breezer", glyph: "Br", color: "#2c4ea8", where: "pi", desc: "Bookmarks from an exported HTML file.", auth: "Bookmark export" },
   { id: "local_fs", name: "Files on this device", glyph: "Fi", color: "#46506f", where: "device", desc: "Watched folders on your Mac or Windows PC.", auth: "Folder access", reauth: "folder" },
 ];
 
-const STATUS_TEXT = { connected: "Syncing", needs_reauth: "Sign in again", error: "Error", none: "Not set up" } as const;
+const STATUS_TEXT = { connected: "Succeeded", needs_reauth: "Authorization needed", error: "Failed" } as const;
 const IGNORES = ["**/.git/**", "**/node_modules/**", "**/target/**", "**/build/**", "**/.next/**", "**/.DS_Store", "files over 2 MB"];
 
+type Instance =
+  | { kind: "worker"; worker: ConnectorWorker }
+  | { kind: "legacy"; status: ConnectorStatus }
+  | { kind: "unconfigured" };
+
 export function ConnectorsView() {
-  const domains = useStore((s) => s.domains);
   const mode = useStore((s) => s.mode);
-  const toast = useStore((s) => s.toast);
-  const [statuses, setStatuses] = useState<ConnectorStatus[] | null>(null);
+  const offline = useStore((s) => s.offline);
+  const hubUrl = useStore((s) => s.conn.url);
+  const clientId = useStore((s) => s.me?.id);
+  const [overview, setOverview] = useState<ConnectorOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [signIn, setSignIn] = useState<Entry | null>(null);
+  const requestVersion = useRef(0);
 
-  const load = () =>
-    services.hub.connectors().then(
-      (c) => {
-        setStatuses(c);
-        setError(null);
-      },
-      (e) => setError(errText(e)),
-    );
-  useEffect(() => {
-    void load();
-    const t = setInterval(load, 20000);
-    return () => clearInterval(t);
-  }, [mode]);
-
-  const byId = new Map((statuses ?? []).map((s) => [s.connector, s]));
-  const setDomain = async (entry: Entry, st: ConnectorStatus, domain_id: string) => {
+  const load = useCallback(async () => {
+    const version = ++requestVersion.current;
     try {
-      const next = await services.hub.putConnector(entry.id, { domain_id, status: st.status, message: st.message });
-      setStatuses((ss) => (ss ?? []).map((s) => (s.connector === entry.id ? next : s)));
-      toast(`${entry.name} now files new items under ${domains.find((d) => d.id === domain_id)?.display_name}`, "success");
+      const next = await services.hub.connectorOverview();
+      if (version !== requestVersion.current) return;
+      setOverview(next);
+      setError(null);
     } catch (e) {
-      toast(errText(e), "error");
+      if (version === requestVersion.current) setError(errText(e));
     }
-  };
+  }, []);
 
-  const groups: { where: Where; title: string; sub: string }[] = [
-    { where: "pi", title: "Runs on your Pi hub", sub: "Always on, even when your laptop is closed." },
-    { where: "device", title: "Runs on this device", sub: "Only while RecallOS is open or in the menu bar." },
+  useEffect(() => {
+    setOverview(null);
+    setError(null);
+    setOpen(null);
+    setSignIn(null);
+    void load();
+    const timer = setInterval(load, 5000);
+    return () => {
+      requestVersion.current += 1;
+      clearInterval(timer);
+    };
+  }, [load, mode, hubUrl, clientId]);
+
+  const groups: { where: Where; title: string }[] = [
+    { where: "pi", title: "Network sources and exports" },
+    { where: "device", title: "Files" },
   ];
-  const attention = (statuses ?? []).filter((s) => s.status !== "connected").length;
+  const stale = offline || !!error;
+  const instances = (entry: Entry): Instance[] => {
+    const workers = (overview?.workers ?? []).filter((worker) => worker.connector === entry.id);
+    const legacy = (overview?.connectors ?? []).filter((status) => status.connector === entry.id);
+    if (workers.length > 0) return workers.map((worker) => ({ kind: "worker", worker }));
+    if (legacy.length > 0) return legacy.map((status) => ({ kind: "legacy", status }));
+    return [{ kind: "unconfigured" }];
+  };
 
   return (
     <div className="view">
@@ -70,86 +84,148 @@ export function ConnectorsView() {
         <div className="page-head">
           <div className="grow">
             <h1>Connectors</h1>
-            <p>
-              Where RecallOS learns from. Each source files new items into a default domain; edits you make in Chat or Tree stay locked when the
-              source syncs again.
-            </p>
+            <p>Choose where each worker files new items. Previously imported items keep their domain.</p>
           </div>
-          <span className="muted">{statuses ? (attention ? `${attention} need${attention === 1 ? "s" : ""} attention` : "All sources healthy") : ""}</span>
         </div>
-        {error && <p className="form-error">Couldn't load connector status: {error}</p>}
+        {mode === "demo" && <p className="muted">Sample activity. Connect a hub to manage its workers.</p>}
+        {stale && <p className="form-error" role="status">{error ?? "Hub offline. Showing cached connector activity."}</p>}
         {groups.map((g) => (
           <section key={g.where}>
-            <div className="group-title">
-              <h2>{g.title}</h2>
-              <span>{g.sub}</span>
-            </div>
+            <div className="group-title"><h2>{g.title}</h2></div>
             <div className="conn-list">
-              {CATALOG.filter((c) => c.where === g.where).map((entry) => {
-                const st = byId.get(entry.id);
-                const s = st?.status ?? "none";
-                const isOpen = open === entry.id;
+              {CATALOG.filter((entry) => entry.where === g.where).flatMap((entry) => instances(entry).map((instance) => {
+                const id = instance.kind === "worker" ? instance.worker.device
+                  : instance.kind === "legacy" ? instance.status.domain_id : "";
+                const key = `${entry.id}/${instance.kind}/${id}`;
                 return (
-                  <ConnectorRow key={entry.id} entry={entry} st={st} s={s} open={isOpen} onToggle={() => setOpen(isOpen ? null : entry.id)} onSignIn={() => setSignIn(entry)} onDomain={(d) => st && setDomain(entry, st, d)} />
+                  <ConnectorRow
+                    key={key} entry={entry} instance={instance}
+                    setupState={overview ? "No worker reported" : stale ? "Status unavailable" : "Checking…"}
+                    readOnly={stale || mode !== "live"} open={open === key}
+                    onToggle={() => setOpen(open === key ? null : key)}
+                    onSignIn={() => setSignIn(entry)} refresh={load}
+                  />
                 );
-              })}
+              }))}
             </div>
           </section>
         ))}
       </div>
-      {signIn && <SignInModal entry={signIn} status={byId.get(signIn.id)} onClose={() => setSignIn(null)} onDone={load} />}
+      {signIn && <SignInModal entry={signIn} onClose={() => setSignIn(null)} />}
     </div>
   );
 }
 
-function ConnectorRow(p: { entry: Entry; st?: ConnectorStatus; s: keyof typeof STATUS_TEXT; open: boolean; onToggle: () => void; onSignIn: () => void; onDomain: (d: string) => void }) {
+function ConnectorRow({ entry, instance, setupState, readOnly, open, onToggle, onSignIn, refresh }: {
+  entry: Entry;
+  instance: Instance;
+  setupState: string;
+  readOnly: boolean;
+  open: boolean;
+  onToggle: () => void;
+  onSignIn: () => void;
+  refresh: () => Promise<void>;
+}) {
   const domains = useStore((s) => s.domains);
-  const { entry, st, s } = p;
+  const toast = useStore((s) => s.toast);
+  const [busy, setBusy] = useState(false);
+  const worker = instance.kind === "worker" ? instance.worker : undefined;
+  const legacy = instance.kind === "legacy" ? instance.status : undefined;
+  const last = worker?.last_run;
+  const state = last?.status ?? legacy?.status;
+  const domainName = (id: string) => domains.find((domain) => domain.id === id)?.display_name ?? id;
+  const canManage = !!worker?.available_domains.length && !readOnly;
+  const queuedOrRunning = worker?.activity === "queued" || worker?.activity === "running";
+  const activity = worker && !worker.worker_authorized ? "Worker permissions needed"
+    : worker?.activity === "running" ? "Running"
+    : worker?.activity === "queued" ? "Queued"
+    : worker?.activity === "expired" ? "Sync request expired"
+    : worker?.continuous ? worker.online ? "Online" : "Worker offline"
+    : worker ? "One-time import" : legacy ? "Status report" : setupState;
+  const tone = worker?.continuous && !worker.online ? "none" : state ?? "none";
+
+  const update = async (domain?: string) => {
+    if (!worker || busy) return;
+    setBusy(true);
+    try {
+      if (domain !== undefined) {
+        await services.hub.setConnectorDomain(worker, domain);
+        toast(`Default for new items saved to ${domainName(domain)}`, "success");
+      } else {
+        await services.hub.requestConnectorSync(worker);
+        toast(`Sync queued for ${worker.device}`);
+      }
+    } catch (e) {
+      toast(errText(e), "error");
+    } finally {
+      await refresh();
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <div className="conn-row">
         <div className="conn-glyph" style={{ "--g": entry.color } as React.CSSProperties} aria-hidden="true">{entry.glyph}</div>
         <div>
           <div className="conn-name">{entry.name}</div>
-          <div className="conn-desc">{entry.desc}</div>
+          <div className="conn-desc">{worker?.device ?? entry.desc}</div>
         </div>
         <div>
-          <span className="status" data-s={s}><span className="dot" />{STATUS_TEXT[s]}</span>
-          {st && <div className="conn-msg">{st.message ? `${st.message}. ` : ""}Updated {ago(st.updated_at)}</div>}
-          {!st && <div className="conn-msg">{entry.auth}</div>}
+          <span className="status" data-s={tone}><span className="dot" />{activity}</span>
+          {last && <div className="conn-msg" title={new Date(last.finished_at).toLocaleString()}>Last run {ago(last.finished_at)}. {STATUS_TEXT[last.status]}.</div>}
+          {last?.message && <div className="conn-msg">{last.message}</div>}
+          {worker && !last && <div className="conn-msg">No completed run yet</div>}
+          {legacy && <div className="conn-msg">{STATUS_TEXT[legacy.status]}. Reported {ago(legacy.updated_at)}.{legacy.message ? ` ${legacy.message}` : ""}</div>}
         </div>
         <div>
-          {st ? (
-            <select className="field" value={st.domain_id} onChange={(e) => p.onDomain(e.target.value)} aria-label={`Default domain for ${entry.name}`}>
-              {domains.map((d) => <option key={d.id} value={d.id}>Files to {d.display_name}</option>)}
+          {worker ? (
+            <select className="field" value={worker.domain_id} disabled={busy || !canManage || worker.activity === "running"}
+              onChange={(e) => void update(e.target.value)} aria-label={`Default domain for ${entry.name}, ${worker.device}`}>
+              {[...new Set([worker.domain_id, ...worker.available_domains])].map((domain) => (
+                <option key={domain} value={domain} disabled={!worker.available_domains.includes(domain)}>{domainName(domain)}</option>
+              ))}
             </select>
-          ) : <span className="muted" style={{ fontSize: 13 }}>No domain yet</span>}
+          ) : legacy && <span className="muted">{domainName(legacy.domain_id)}</span>}
         </div>
         <div className="conn-actions">
-          {s === "needs_reauth" && entry.reauth === "microsoft" && <button className="btn primary" onClick={p.onSignIn}>Sign in to School Microsoft</button>}
-          {s !== "needs_reauth" && entry.reauth === "microsoft" && st && <button className="btn" onClick={p.onSignIn}>Session</button>}
-          <button className="btn ghost" onClick={p.onToggle} aria-expanded={p.open}>{p.open ? "Hide" : "Details"}</button>
+          {worker?.continuous && <button className="btn" disabled={busy || !canManage || !worker.online || queuedOrRunning}
+            onClick={() => void update()}>Sync now</button>}
+          {entry.reauth === "microsoft" && <button className="btn" onClick={onSignIn}>
+            {state === "connected" && worker?.continuous ? "Pi browser" : "Sign in to School Microsoft"}
+          </button>}
+          <button className="btn ghost" onClick={onToggle} aria-expanded={open}>{open ? "Hide" : "Details"}</button>
         </div>
       </div>
-      {p.open && <ConnectorDetail entry={entry} st={st} />}
+      {open && <ConnectorDetail entry={entry} instance={instance} />}
     </>
   );
 }
 
-function ConnectorDetail({ entry, st }: { entry: Entry; st?: ConnectorStatus }) {
+function ConnectorDetail({ entry, instance }: { entry: Entry; instance: Instance }) {
+  const worker = instance.kind === "worker" ? instance.worker : undefined;
   return (
     <div className="conn-detail">
       <div className="grid">
         <div>
           <h4>How it connects</h4>
-          <p style={{ margin: 0 }}>{entry.auth}. {entry.where === "pi" ? "Credentials are encrypted on the Pi and never sent to this device." : "Files are read here and uploaded to your hub."}</p>
-          {st?.status === "error" && <p className="form-error" style={{ marginTop: 8 }}>{st.message ?? "The last sync failed."} Fix this on the hub, then the next sync clears the error.</p>}
-          {!st && <p className="muted" style={{ marginTop: 8 }}>Set this source up on your hub. It appears here once it reports a status.</p>}
+          <p style={{ margin: 0 }}>{entry.auth}. {entry.reauth === "microsoft"
+            ? "The Pi browser keeps its session in an encrypted vault when locked. Graph and hub tokens may be stored in private files."
+            : entry.where === "pi"
+              ? "Worker credentials may be stored in private token files. Use encrypted storage for protection at rest."
+              : "Files are read by the device that runs the watcher and uploaded to your hub."}</p>
+          {instance.kind === "legacy" && <p className="muted">This report has no worker ID. Upgrade the worker to manage it here.</p>}
+          {worker && !worker.available_domains.length && <p className="muted">Changing settings and requesting a sync require a hub administrator with write access and matching domain grants.</p>}
+          {worker && !worker.worker_authorized && <p className="muted">Check the worker token’s write permission and domain grants.</p>}
+          {worker?.continuous && !worker.online && <p className="muted">Start the worker or restore its hub connection to use Sync now.</p>}
+          {worker && !worker.continuous && <p className="muted">Run the worker again to import an updated file.</p>}
+          {instance.kind === "unconfigured" && entry.where === "pi" && <p className="muted">Set up a worker for this source on your Pi or another trusted host. Its device ID appears here after it checks in.</p>}
         </div>
         {entry.id === "local_fs" ? <Watchers /> : (
           <div>
             <h4>What it reads</h4>
             <p style={{ margin: 0 }}>{entry.desc}</p>
+            {entry.id === "gdrive" && <p className="muted">Drive folder rules take priority over the default domain for new items.</p>}
           </div>
         )}
       </div>
@@ -163,28 +239,44 @@ function Watchers() {
   const toast = useStore((s) => s.toast);
   const native = isTauri() && mode === "live";
   const [list, setList] = useState<Watcher[]>(() =>
-    native ? [] : [
-      { id: "w1", path: "~/Documents/School", domainId: "school", maxBytes: 2 << 20, lastError: null },
-      { id: "w2", path: "~/code", domainId: "projects", maxBytes: 2 << 20, lastError: null },
-    ],
+    mode === "demo" ? [
+      { id: "w1", path: "~/Documents/School", domainId: "school", maxBytes: 2 << 20, lastError: null, persistent: false },
+      { id: "w2", path: "~/code", domainId: "projects", maxBytes: 2 << 20, lastError: null, persistent: true },
+    ] : [],
   );
   const [domain, setDomain] = useState(domains[0]?.id ?? "school");
+  const [persistent, setPersistent] = useState(false);
+  const [watchError, setWatchError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (native) watches.list().then(setList, (e) => toast(errText(e), "error"));
-  }, [native, toast]);
+    if (!native) return;
+    let mounted = true;
+    const refresh = () => watches.list().then(
+      (next) => {
+        if (mounted) {
+          setList(next);
+          setWatchError(null);
+        }
+      },
+      (e) => { if (mounted) setWatchError(errText(e)); },
+    );
+    void refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => {
+      mounted = false;
+      clearInterval(timer);
+    };
+  }, [native]);
 
   const add = async () => {
-    if (!native) return toast("Folder watching runs in the desktop app once a hub is connected.");
     try {
-      const w = await watches.start(domain);
-      if (w) setList((l) => [...l, w]);
+      const w = await watches.start(domain, { persistent });
+      if (w) setList((l) => [...l.filter((watch) => watch.id !== w.id), w]);
     } catch (e) {
       toast(errText(e), "error");
     }
   };
   const stop = async (id: string) => {
-    if (!native) return setList((l) => l.filter((w) => w.id !== id));
     try {
       await watches.stop(id);
       setList((l) => l.filter((w) => w.id !== id));
@@ -196,12 +288,15 @@ function Watchers() {
   return (
     <div>
       <h4>Watched folders</h4>
+      {watchError && <p className="form-error">{watchError}</p>}
+      {!native && <p className="muted">Folder watching runs in the connected desktop app.</p>}
       {list.length === 0 && <p className="muted" style={{ margin: "0 0 8px" }}>No folders yet.</p>}
       {list.map((w) => (
         <div className="watch-row" key={w.id}>
           <span className="p mono" title={w.path}>{w.path}</span>
           <span className="chip">{domains.find((d) => d.id === w.domainId)?.display_name ?? w.domainId}</span>
-          <button className="btn small ghost" onClick={() => stop(w.id)}>Stop</button>
+          <span className="muted">{w.persistent ? "Resumes after relaunch" : "Until quit"}</span>
+          <button className="btn small ghost" disabled={!native} onClick={() => stop(w.id)}>Stop</button>
           {w.lastError && <span className="form-error" style={{ margin: 0 }}>{w.lastError}</span>}
         </div>
       ))}
@@ -209,8 +304,12 @@ function Watchers() {
         <select className="field" style={{ width: "auto" }} value={domain} onChange={(e) => setDomain(e.target.value)} aria-label="Domain for new folder">
           {domains.map((d) => <option key={d.id} value={d.id}>{d.display_name}</option>)}
         </select>
-        <button className="btn small" onClick={add}>Choose folder…</button>
+        <button className="btn small" disabled={!native || !domains.length} onClick={add}>Choose folder…</button>
       </div>
+      {native && <label className="inline" style={{ marginTop: 8 }}>
+        <input type="checkbox" checked={persistent} onChange={(e) => setPersistent(e.target.checked)} />
+        Sync existing files and continue after relaunch
+      </label>}
       <h4 style={{ marginTop: 14 }}>Always skipped</h4>
       <div className="globs">{IGNORES.map((g) => <span className="chip mono" key={g}>{g}</span>)}</div>
     </div>
@@ -229,14 +328,11 @@ const remember = (k: string, v?: string) => {
 };
 
 /** docs/pi-interactive.md#desktop-connectors-contract: SSH tunnel + isolated Chromium on the Pi. */
-function SignInModal({ entry, status, onClose, onDone }: { entry: Entry; status?: ConnectorStatus; onClose: () => void; onDone: () => void }) {
-  const mode = useStore((s) => s.mode);
+function SignInModal({ entry, onClose }: { entry: Entry; onClose: () => void }) {
   const toast = useStore((s) => s.toast);
   const [user, setUser] = useState(() => remember("piUser"));
   const [host, setHost] = useState(() => remember("piHost"));
   const [port, setPort] = useState(() => remember("piLocalPort") || String(PI_PORT));
-  const [checking, setChecking] = useState(false);
-  const [lastCheck, setLastCheck] = useState<string | null>(null);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -244,10 +340,13 @@ function SignInModal({ entry, status, onClose, onDone }: { entry: Entry; status?
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
 
-  const localPort = /^\d{2,5}$/.test(port) ? port : String(PI_PORT);
-  const command = `ssh -t -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:${localPort}:127.0.0.1:${PI_PORT} ${user.trim() || "PI_USER"}@${host.trim() || "PI_TAILSCALE_HOST"} ~/.local/bin/recallos-pi-interactive open`;
+  const validPort = /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535;
+  const localPort = validPort ? String(Number(port)) : String(PI_PORT);
+  const username = /^[a-zA-Z0-9_][a-zA-Z0-9_-]*$/.test(user.trim()) ? user.trim() : "";
+  const hostname = /^(?:[a-zA-Z0-9][a-zA-Z0-9.-]*|[a-fA-F0-9]*:[a-fA-F0-9:]+)$/.test(host.trim()) ? host.trim() : "";
+  const command = `ssh -t -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:${localPort}:127.0.0.1:${PI_PORT} ${username || "PI_USER"}@${hostname || "PI_TAILSCALE_HOST"} '~/.local/bin/recallos-pi-interactive open'`;
   const viewer = `http://127.0.0.1:${localPort}/vnc.html`;
-  const ready = !!user.trim() && !!host.trim();
+  const ready = !!username && !!hostname && validPort;
 
   const copy = (text: string, what: string) =>
     navigator.clipboard.writeText(text).then(
@@ -255,23 +354,15 @@ function SignInModal({ entry, status, onClose, onDone }: { entry: Entry; status?
       () => toast("Couldn't reach the clipboard. Select the text and copy it.", "error"),
     );
 
-  const check = async () => {
-    setChecking(true);
+  const openViewer = async () => {
+    if (!isTauri()) {
+      window.open(viewer, "_blank", "noopener");
+      return;
+    }
     try {
-      if (mode === "demo" && status) {
-        // Demo only: stands in for the Pi's next successful import reporting back.
-        await services.hub.putConnector(entry.id, { domain_id: status.domain_id, status: "connected", message: "Imported after sign-in" });
-      }
-      const now = (await services.hub.connectors()).find((c) => c.connector === entry.id);
-      if (now?.status === "connected") {
-        toast(`${entry.name} imported successfully`, "success");
-        onDone();
-        onClose();
-      } else setLastCheck(now?.message ? `Still waiting: ${now.message}` : "No successful import yet. The status changes after the next Outlook or OneNote request works.");
+      await openPiViewer();
     } catch (e) {
       toast(errText(e), "error");
-    } finally {
-      setChecking(false);
     }
   };
 
@@ -280,8 +371,8 @@ function SignInModal({ entry, status, onClose, onDone }: { entry: Entry; status?
       <div className="modal wide" role="dialog" aria-modal="true" aria-labelledby="signin-title">
         <h2 id="signin-title">Sign in to School Microsoft</h2>
         <p className="muted" style={{ margin: 0 }}>
-          Your school blocks third-party apps, so Outlook and OneNote are read by a private browser on your Pi. You sign in there yourself; your
-          password and MFA never pass through RecallOS.
+          Use the Pi browser to sign in and export files your school permits. Install the optional Pi interactive workspace first.
+          If your school approves Microsoft Graph, use the worker’s delegated OAuth setup for scheduled sync.
         </p>
         <div className="inline" style={{ marginTop: 16 }}>
           <div className="form-row" style={{ flex: 1, minWidth: 140, margin: 0 }}>
@@ -308,21 +399,26 @@ function SignInModal({ entry, status, onClose, onDone }: { entry: Entry; status?
           <li>
             With the tunnel running, open the browser workspace and enter the viewer code.
             <div className="inline" style={{ marginTop: 8 }}>
-              <button className="btn" disabled={!ready} onClick={() => openExternal(viewer)}>Open browser workspace</button>
-              <button className="btn ghost small" onClick={() => copy(viewer, "Address")}>Copy address</button>
+              {localPort === String(PI_PORT) ? (
+                <button className="btn" disabled={!ready} onClick={openViewer}>Open browser workspace</button>
+              ) : (
+                <button className="btn" disabled={!ready} onClick={() => copy(viewer, "Viewer address")}>Copy viewer address</button>
+              )}
               <span className="mono muted" style={{ fontSize: 12.5 }}>{viewer}</span>
             </div>
           </li>
-          <li>Sign in with your school account and finish MFA in that browser. Press Ctrl+C in Terminal when you're done to lock the workspace.</li>
+          <li>Sign in and finish MFA. Download {entry.id === "outlook" ? "an approved EML message or ICS calendar file" : "an approved OneNote export, such as a searchable PDF"} to the workspace’s Downloads folder.</li>
+          <li>
+            Keep the tunnel open and run <code>~/.local/bin/recallos-pi-interactive import CONFIG.json 'download filename'</code> in a second
+            SSH session. The worker reports the import result here. Press Ctrl+C in the original terminal when you’re done to lock the vault.
+          </li>
         </ol>
         <p className="muted" style={{ fontSize: 13 }}>
-          If port {PI_PORT} is busy on this computer, change the local port. The Pi side stays {PI_PORT}. Use the same steps whenever Microsoft
-          asks you to sign in again.
+          Use the same steps when Microsoft asks you to sign in again. If port {PI_PORT} is busy on this computer, change the local port and open
+          the new viewer address in your browser.
         </p>
-        {lastCheck && <p className="form-error">{lastCheck}</p>}
         <div className="actions">
           <button className="btn ghost" onClick={onClose}>Close</button>
-          <button className="btn primary" onClick={check} disabled={checking}>{checking ? "Checking…" : "Check sync status"}</button>
         </div>
       </div>
     </div>

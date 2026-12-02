@@ -9,7 +9,7 @@ const TABS: { id: View; label: string }[] = [
   { id: "access", label: "AI & Access" },
 ];
 
-const STATUS_TEXT: Record<string, string> = { demo: "Demo workspace", online: "Hub online", offline: "Cached offline", disconnected: "Hub disconnected" };
+const STATUS_TEXT: Record<string, string> = { demo: "Sample workspace", online: "Hub online", offline: "Offline, cached", disconnected: "Hub disconnected" };
 
 export function TopBar({ attention }: { attention: { connectors: number } }) {
   const view = useStore((s) => s.view);
@@ -24,27 +24,28 @@ export function TopBar({ attention }: { attention: { connectors: number } }) {
   const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 
   return (
-    <header className="topbar">
+    <header className="titlebar">
       <div className="brand">
-        <img src={mark} alt="" />
+        <img src={mark} alt="" width={18} height={18} />
         <span>RecallOS</span>
       </div>
-      <nav className="nav" aria-label="Views">
+      <nav className="tabs" aria-label="Views">
         {TABS.map((t, i) => (
-          <button key={t.id} aria-current={view === t.id ? "page" : undefined} onClick={() => setView(t.id)} title={`${t.label} (${mac ? "⌘" : "Ctrl+"}${i + 1})`}>
+          <button key={t.id} aria-current={view === t.id ? "page" : undefined} onClick={() => setView(t.id)} title={`${t.label}  ${mac ? "⌘" : "Ctrl+"}${i + 1}`}>
             {t.label}
-            {t.id === "chat" && streaming && view !== "chat" && <span className="live-dot" aria-label="Chat is working" />}
-            {t.id === "connectors" && attention.connectors > 0 && <span className="badge" aria-label={`${attention.connectors} need attention`}>{attention.connectors}</span>}
+            {t.id === "chat" && streaming && view !== "chat" && <span className="tab-live" aria-label="Chat is working" />}
+            {t.id === "connectors" && attention.connectors > 0 && <span className="tab-count" aria-label={`${attention.connectors} need attention`}>{attention.connectors}</span>}
           </button>
         ))}
       </nav>
       <div className="spacer" />
       <button className="search-trigger" onClick={() => setPalette(true)}>
-        <span>Search your graph</span>
-        <span className="kbd">{mac ? "⌘K" : "Ctrl K"}</span>
+        <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="m10.5 10.5 3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
+        <span>Search</span>
+        <kbd>{mac ? "⌘K" : "Ctrl K"}</kbd>
       </button>
       <button className="conn" data-status={status} onClick={() => setHubPanel(!hubOpen)} aria-expanded={hubOpen}>
-        <span className="dot" />
+        <span className="conn-dot" />
         {STATUS_TEXT[status] ?? status}
       </button>
     </header>

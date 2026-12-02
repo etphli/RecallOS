@@ -59,8 +59,14 @@ impl Hub {
             .route("/v1/proposals/{id}/apply", any(request))
             .route("/v1/proposals/{id}/reject", any(request))
             .route("/v1/ingest", any(request))
+            .route("/v1/clarifications", any(request))
+            .route("/v1/clarifications/{id}/defer", any(request))
+            .route("/v1/clarifications/{id}/resolve", any(request))
             .route("/v1/connectors", any(request))
             .route("/v1/connectors/{id}", any(request))
+            .route("/v1/connectors/{id}/worker", any(request))
+            .route("/v1/connectors/{id}/settings", any(request))
+            .route("/v1/connectors/{id}/sync", any(request))
             .route("/v1/access/me", any(request))
             .route("/v1/access/clients", any(request))
             .route("/v1/access/clients/{id}", any(request))
@@ -373,6 +379,11 @@ impl Outcome {
                 note_node(node, &mut ids);
             }
             if let Some(id) = result.get("node_id").and_then(Value::as_str) {
+                ids.insert(id.to_owned());
+            }
+        }
+        for question in items(body, "clarifications").chain(std::iter::once(body)) {
+            if let Some(id) = question.get("node_id").and_then(Value::as_str) {
                 ids.insert(id.to_owned());
             }
         }

@@ -1,9 +1,14 @@
 import type {
   AccessEvent,
   Batch,
+  Clarification,
+  ClarificationDeferral,
+  ClarificationList,
   Client,
   ClientInput,
+  ConnectorOverview,
   ConnectorStatus,
+  ConnectorWorker,
   Domain,
   Edge,
   GraphNode,
@@ -77,6 +82,25 @@ export class HubClient {
   revert(batchId: string) {
     return this.call<Batch>("POST", `/v1/batches/${seg(batchId)}/revert`);
   }
+  clarifications(opts: { limit?: number; domains?: string[] } = {}) {
+    return this.call<ClarificationList>("GET", `/v1/clarifications${qs({
+      limit: opts.limit,
+      domains: opts.domains?.join(","),
+    })}`);
+  }
+  deferClarification(question: Clarification, action: ClarificationDeferral) {
+    return this.call<{ node_id: string; snoozed_until: string | null }>(
+      "POST",
+      `/v1/clarifications/${seg(question.node_id)}/defer`,
+      { revision: question.revision, action },
+    );
+  }
+  resolveClarification(question: Clarification, domain_id: string) {
+    return this.call<Batch>("POST", `/v1/clarifications/${seg(question.node_id)}/resolve`, {
+      revision: question.revision,
+      domain_id,
+    });
+  }
   async proposals() {
     return (await this.call<{ proposals: Proposal[] }>("GET", "/v1/proposals")).proposals;
   }
@@ -87,10 +111,22 @@ export class HubClient {
     return this.call<void>("POST", `/v1/proposals/${seg(id)}/reject`);
   }
   async connectors() {
-    return (await this.call<{ connectors: ConnectorStatus[] }>("GET", "/v1/connectors")).connectors;
+    return (await this.connectorOverview()).connectors;
   }
-  putConnector(connector: string, status: Omit<ConnectorStatus, "connector" | "updated_at">) {
-    return this.call<ConnectorStatus>("PUT", `/v1/connectors/${seg(connector)}`, status);
+  async connectorOverview(): Promise<ConnectorOverview> {
+    const result = await this.call<{ connectors: ConnectorStatus[]; workers?: ConnectorWorker[] }>("GET", "/v1/connectors");
+    return { connectors: result.connectors, workers: result.workers ?? [] };
+  }
+  setConnectorDomain(worker: ConnectorWorker, domainId: string) {
+    return this.call<ConnectorWorker>("PUT", `/v1/connectors/${seg(worker.connector)}/settings`, {
+      device: worker.device,
+      domain_id: domainId,
+    });
+  }
+  requestConnectorSync(worker: ConnectorWorker) {
+    return this.call<ConnectorWorker>("POST", `/v1/connectors/${seg(worker.connector)}/sync`, {
+      device: worker.device,
+    });
   }
   async clients() {
     return (await this.call<{ clients: Client[] }>("GET", "/v1/access/clients")).clients;

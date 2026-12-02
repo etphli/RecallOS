@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -39,25 +40,96 @@ def check_mcp(binary, origin, token, school_id):
     assert replies[4].get("error") or replies[4]["result"].get("isError")
 
 
-def check_worker(binary, directory, origin, token, call):
-    root = Path(directory) / "documents"
+def check_worker(binary, directory, origin, token, call, restart):
+    directory = Path(directory)
+    root = directory / "documents"
     root.mkdir()
-    (root / "journal.md").write_text("Synthetic integration fixture", encoding="utf-8")
-    token_file = Path(directory) / "worker-token"
+    old_file = root / "journal.md"
+    old_file.write_text("Synthetic integration fixture", encoding="utf-8")
+    token_file = directory / "worker-token"
     token_file.touch(mode=0o600)
     token_file.write_text(token)
-    config = Path(directory) / "worker.json"
-    config.write_text(json.dumps({
-        "hub": origin, "hub_token_file": str(token_file), "domain": "projects",
-        "device": "fixture", "state_dir": str(Path(directory) / "worker-state"),
-        "source": {"type": "local_fs", "root": str(root), "root_id": "sample-docs"},
-    }))
+
+    def config(device, source):
+        path = directory / (device + ".json")
+        path.write_text(json.dumps({
+            "hub": origin, "hub_token_file": str(token_file), "domain": "projects",
+            "device": device, "state_dir": str(directory / (device + "-state")),
+            "source": source,
+        }))
+        return [binary, "run", str(path)]
+
+    def worker(device):
+        return next((row for row in call("GET", "/v1/connectors")["workers"]
+                     if row["device"] == device), None)
+
+    def wait_for(device, check):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            row = worker(device)
+            if row and check(row):
+                return row
+            time.sleep(0.1)
+        raise AssertionError(f"Worker {device} did not reach the expected state: {worker(device)}")
+
+    file_worker = config("fixture", {"type": "local_fs", "root": str(root), "root_id": "sample-docs"})
     for _ in range(2):
-        subprocess.run([binary, "run", str(config), "--once"], check=True, timeout=20)
+        subprocess.run(file_worker + ["--once"], check=True, timeout=20)
     graph = call("GET", "/v1/graph?domains=projects")
     assert len(graph["nodes"]) == 1, graph
-    node = call("GET", "/v1/nodes/" + graph["nodes"][0]["id"])
-    assert "Synthetic integration fixture" in node["sources"][0]["raw_text"]
+    old_id = graph["nodes"][0]["id"]
+    assert worker("fixture")["last_run"]["status"] == "connected"
+    call("POST", "/v1/connectors/local_fs/sync", {"device": "fixture"}, expected=409)
+    settings = "/v1/connectors/local_fs/settings"
+    call("PUT", settings, {"device": "fixture", "domain_id": "personal"}, token=token, expected=403)
+    call("PUT", settings, {"device": "fixture", "domain_id": "school"}, expected=403)
+    call("PUT", settings, {"device": "fixture", "domain_id": "personal"})
+    old_file.write_text("Updated synthetic integration fixture", encoding="utf-8")
+    (root / "new.md").write_text("New synthetic integration fixture", encoding="utf-8")
+    subprocess.run(file_worker + ["--once"], check=True, timeout=20)
+    original = call("GET", "/v1/nodes/" + old_id)
+    assert original["node"]["domain_id"] == "projects"
+    assert original["sources"][0]["domain_hint"] == "projects"
+    assert original["sources"][0]["raw_text"] == "Updated synthetic integration fixture"
+    personal = call("GET", "/v1/graph?domains=personal")["nodes"]
+    assert any(node["title"] == "new.md" for node in personal)
+    assert all(node["id"] != old_id for node in personal)
+
+    note = directory / "note.md"
+    note.write_text("# Scheduled fixture", encoding="utf-8")
+    other = directory / "other.md"
+    other.write_text("# Other instance", encoding="utf-8")
+    subprocess.run(config("notes-once", {"type": "onenote_export", "path": str(other)}) + ["--once"],
+                   check=True, timeout=20)
+    single_run = worker("notes-once")["last_run"]
+    continuous = subprocess.Popen(config("notes-service", {"type": "onenote_export", "path": str(note)}))
+    try:
+        row = wait_for("notes-service", lambda w: w["online"] and w["last_run"])
+        assert row["last_run"]["status"] == "connected"
+        run_at = row["last_run"]["finished_at"]
+        request = "/v1/connectors/onenote/sync"
+        target = {"device": "notes-service"}
+        call("POST", request, target, token=token, expected=403)
+        continuous.send_signal(signal.SIGSTOP)
+        try:
+            assert call("POST", request, target, expected=202)["activity"] == "queued"
+            call("POST", request, target, expected=409)
+            restart()
+            assert worker("notes-service")["activity"] == "queued"
+        finally:
+            continuous.send_signal(signal.SIGCONT)
+        row = wait_for("notes-service", lambda w: w["last_run"]["finished_at"] != run_at)
+        assert row["last_run"]["status"] == "connected" and row["activity"] == "idle"
+        assert worker("notes-once")["last_run"] == single_run
+
+        note.unlink()
+        call("POST", request, target, expected=202)
+        row = wait_for("notes-service", lambda w: w["last_run"]["status"] == "error")
+        assert row["last_run"]["message"] and row["activity"] == "idle"
+    finally:
+        continuous.terminate()
+        continuous.wait(timeout=5)
+
 
 
 def run(binary, directory):
@@ -107,6 +179,12 @@ def run(binary, directory):
         proc.wait(timeout=5)
 
     proc = start()
+
+    def restart():
+        nonlocal proc
+        stop(proc)
+        proc = start()
+
     try:
         client = call("POST", "/v1/access/clients", {
             "name": "school reader", "allowed_domains": ["school"], "write_policy": "none",
@@ -136,11 +214,12 @@ def run(binary, directory):
         assert call("GET", f"/v1/nodes/{school}")["node"]["title"] == "school notebook"
         assert call("GET", "/v1/access/audit")["events"]
         worker = call("POST", "/v1/access/clients", {
-            "name": "fixture-worker", "allowed_domains": ["projects"],
+            "name": "fixture-worker", "allowed_domains": ["projects", "personal"],
             "write_policy": "auto_with_undo"
         }, expected=201)
         check_worker(str(Path(binary).with_name("recallos-pi-browser-bridge")),
-                     directory, origin, worker["token"], call)
+                     directory, origin, worker["token"], call, restart)
+        assert call("GET", "/v1/connectors", token=reader)["workers"] == []
         rev = call("DELETE", "/v1/access/clients/" + client["client"]["id"], expected=204)
         assert rev is None
         call("GET", "/v1/graph", token=reader, expected=401)
@@ -149,7 +228,7 @@ def run(binary, directory):
 
     proc = start()
     try:
-        assert len(call("GET", "/v1/graph")["nodes"]) == 3
+        assert len(call("GET", "/v1/graph")["nodes"]) == 6
         call("GET", "/v1/graph", token=reader, expected=401)
     finally:
         stop(proc)
@@ -158,4 +237,4 @@ def run(binary, directory):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="recallos-smoke-") as directory:
         run(os.path.abspath(sys.argv[1]), directory)
-    print("Hub smoke passed including domain grants, ingest, preview, undo, revocation and restart.")
+    print("Hub smoke passed, including scoped ingest, connector routing, manual sync and restart.")

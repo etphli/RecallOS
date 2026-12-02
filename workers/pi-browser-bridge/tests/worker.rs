@@ -7,7 +7,7 @@ use axum::{
     Json, Router,
     extract::State,
     http::{HeaderMap, StatusCode},
-    routing::{get, post, put},
+    routing::post,
 };
 use serde_json::{Value, json};
 
@@ -21,45 +21,36 @@ struct Observed {
 
 type Shared = Arc<Mutex<Observed>>;
 
-async fn probe(State(state): State<Shared>, headers: HeaderMap) -> Json<Value> {
-    assert_eq!(headers["authorization"], "Bearer fixture-hub-token");
-    let domain = if state.lock().unwrap().deny {
-        "personal"
-    } else {
-        "school"
-    };
-    Json(json!({"allowed_domains":[domain],"write_policy":"auto_with_undo"}))
-}
-
-async fn ingest(
+async fn worker(
     State(state): State<Shared>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     assert_eq!(headers["authorization"], "Bearer fixture-hub-token");
-    let records = body["records"].as_array().unwrap();
     let mut observed = state.lock().unwrap();
-    observed.batches.push(records.clone());
-    if std::mem::take(&mut observed.reject_once) {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":{"message":"fixture failure"}})),
-        );
-    }
-    let results = records
-        .iter()
-        .map(|record| {
-            json!({
+    let result = match body["action"].as_str() {
+        Some("poll") if observed.deny => return (StatusCode::FORBIDDEN, Json(json!({}))),
+        Some("poll") => json!({"domain_id":"school","run_id":"run"}),
+        Some("ingest") => {
+            assert_eq!(body["run_id"], "run");
+            let records = body["records"].as_array().unwrap();
+            observed.batches.push(records.clone());
+            if std::mem::take(&mut observed.reject_once) {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+            }
+            let results = records.iter().map(|record| json!({
                 "source_id": record["external_id"], "node_id": "fixture-node", "status": "created"
-            })
-        })
-        .collect::<Vec<_>>();
-    (StatusCode::OK, Json(json!({ "results": results })))
-}
-
-async fn status(State(state): State<Shared>, Json(body): Json<Value>) -> Json<Value> {
-    state.lock().unwrap().statuses.push(body.clone());
-    Json(body)
+            })).collect::<Vec<_>>();
+            json!({ "results": results })
+        }
+        Some("finish") => {
+            assert_eq!(body["run_id"], "run");
+            observed.statuses.push(body);
+            json!({"acknowledged": true})
+        }
+        _ => panic!("unexpected worker request"),
+    };
+    (StatusCode::OK, Json(result))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -69,9 +60,7 @@ async fn posts_export_records_with_stable_keys_and_reports_hub_rejection() {
         ..Default::default()
     }));
     let app = Router::new()
-        .route("/v1/access/me", get(probe))
-        .route("/v1/ingest", post(ingest))
-        .route("/v1/connectors/onenote", put(status))
+        .route("/v1/connectors/onenote/worker", post(worker))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
