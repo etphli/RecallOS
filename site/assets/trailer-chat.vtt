@@ -1,0 +1,53 @@
+WEBVTT
+
+00:00:00.013 --> 00:00:03.486
+Each AI app sees only what you grant.
+School, Personal and Projects are switched on per app.
+[The AI & Access grid: rows for claude, study-buddy, t3-code and others, with a switch per domain. study-buddy can read School only.]
+
+00:00:03.536 --> 00:00:04.965
+Every request is logged as it happens.
+Which app, which tool, which domain.
+[The live access log: requests from t3-code, breezer and claude, each with its domain and what was returned.]
+
+00:00:05.015 --> 00:00:08.376
+Ask for more, and the hub refuses.
+study-buddy tried to read Personal. Blocked and logged.
+[A new row lands in the live access log in red: study-buddy, status 403, Personal, blocked: no grant for this domain.]
+
+00:00:08.426 --> 00:00:11.615
+When Claude wants to edit, it asks.
+Its change is held as a proposal, not written.
+[A log row: claude called recall_write_fact, status 202. Proposed a change to 1 node, waiting for review.]
+
+00:00:11.665 --> 00:00:15.150
+You see exactly what would change.
+Cold War source analysis: not started becomes researching.
+[The review queue: claude proposes changing the working status of Cold War source analysis from not_started to researching.]
+
+00:00:15.200 --> 00:00:17.556
+Then you apply it.
+Or reject it. Either way, it was your call.
+[Apply is pressed. The queue empties: nothing pending.]
+
+00:00:17.606 --> 00:00:22.263
+Ask for an edit in plain words.
+[The chat box. Typed: set status of Depth study: projectile motion to drafting.]
+
+00:00:22.313 --> 00:00:25.498
+Preview it before anything is written.
+Nothing has changed yet.
+[A graph edit card marked Preview for Depth study: projectile motion. Sync lock goes from Unlocked to Locked and status is set to drafting.]
+
+00:00:25.548 --> 00:00:27.964
+Apply it as one batch.
+[The card turns Applied: applied as one batch. Undo restores the exact previous state.]
+
+00:00:28.014 --> 00:00:30.779
+Or take it back, exactly.
+[Undo is pressed. The card reads Undone: the graph is back to how it was.]
+
+00:00:30.829 --> 00:00:34.583
+RecallOS
+Nothing changes without you.
+[End card with the RecallOS mark. Sample workspace for a fictional student.]
