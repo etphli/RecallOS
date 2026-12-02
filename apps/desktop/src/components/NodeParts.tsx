@@ -1,3 +1,4 @@
+import { isTauri, openSourceUrl } from "../api/native";
 import { useState } from "react";
 import type { Domain, Edge, GraphNode, Source } from "../api/types";
 import { domainColor, useStore } from "../state/store";
@@ -107,7 +108,11 @@ export function SourceCard({ source, open: initial = false }: { source: Source; 
         <span className="when">{ago(source.synced_at)}</span>
       </div>
       {source.raw_uri && (
-        <div className="where mono">{link ? <a href={link} target="_blank" rel="noreferrer">{source.raw_uri}</a> : source.raw_uri.replace(/^device:\/\/[^/]+/, "")}</div>
+        <div className="where mono">{link ? <a href={link} target="_blank" rel="noreferrer" onClick={(event) => {
+          if (!isTauri()) return;
+          event.preventDefault();
+          void openSourceUrl(link).catch(() => useStore.getState().toast("Couldn’t open the source in your browser.", "error"));
+        }}>{source.raw_uri}</a> : source.raw_uri.replace(/^device:\/\/[^/]+/, "")}</div>
       )}
       {source.raw_text && (
         <>

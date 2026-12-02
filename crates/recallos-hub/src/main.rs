@@ -72,6 +72,11 @@ enum ClientCommand {
         #[arg(long)]
         id: String,
     },
+    /// Replace a local client's bearer token and print the replacement once as JSON.
+    Rotate {
+        #[arg(long)]
+        id: String,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -124,6 +129,12 @@ async fn run(args: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             command: ClientCommand::Revoke { id },
         } => {
             db.revoke_local_client(&id)?;
+        }
+        Command::Client {
+            command: ClientCommand::Rotate { id },
+        } => {
+            let issued = db.rotate_local_client(&id)?;
+            println!("{}", serde_json::to_string(&issued)?);
         }
         Command::Serve {
             bind,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AccessEvent, Client, ClientInput, WritePolicy } from "../../api/types";
 import { domainColor, errText, services, useStore } from "../../state/store";
 import { ago } from "../../lib/format";
@@ -18,6 +18,7 @@ export function AccessView() {
   const [clients, setClients] = useState<Client[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [issued, setIssued] = useState<{ name: string; token: string } | null>(null);
+  const [rotationTarget, setRotationTarget] = useState<Client | null>(null);
 
   const load = () =>
     services.hub.clients().then(
@@ -117,7 +118,21 @@ export function AccessView() {
                           {POLICIES.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
                         </select>
                       </td>
-                      <td>{!locked && <button className="btn small ghost danger" onClick={() => remove(c)}>Revoke</button>}</td>
+                      <td>
+                        {!locked && (
+                          <div className="client-actions">
+                            <button
+                              className="btn small ghost"
+                              aria-label={`Rotate token for ${c.name}`}
+                              onClick={(event) => {
+                                event.currentTarget.focus();
+                                setRotationTarget(c);
+                              }}
+                            >Rotate token</button>
+                            <button className="btn small ghost danger" onClick={() => remove(c)}>Revoke</button>
+                          </div>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
@@ -139,10 +154,103 @@ export function AccessView() {
               </div>
             )}
             {me?.is_admin && <NewDomain onCreated={() => reloadGraph()} />}
+            {rotationTarget && <RotateClient client={rotationTarget} onClose={() => setRotationTarget(null)} />}
           </div>
         </div>
       </div>
     </div>
+  );
+}
+
+type Rotation =
+  | { kind: "confirm"; error?: string }
+  | { kind: "rotating" }
+  | { kind: "issued"; token: string };
+
+function RotateClient({ client, onClose }: { client: Client; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const copy = useRef<HTMLButtonElement>(null);
+  const [rotation, setRotation] = useState<Rotation>({ kind: "confirm" });
+  const [copyStatus, setCopyStatus] = useState("");
+  const busy = rotation.kind === "rotating";
+
+  useLayoutEffect(() => {
+    if (dialog.current && !dialog.current.open) {
+      dialog.current.showModal();
+      cancel.current?.focus();
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (rotation.kind === "issued") copy.current?.focus();
+  }, [rotation.kind]);
+
+  function dismiss() {
+    if (busy) return;
+    dialog.current?.close();
+    onClose();
+  }
+
+  async function rotate() {
+    if (rotation.kind !== "confirm") return;
+    setRotation({ kind: "rotating" });
+    try {
+      const { token } = await services.hub.rotateClient(client.id);
+      setRotation({ kind: "issued", token });
+    } catch (error) {
+      setRotation({ kind: "confirm", error: errText(error) });
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="modal credential-dialog"
+      aria-labelledby="rotate-title"
+      aria-describedby="rotate-description"
+      onCancel={(event) => {
+        event.preventDefault();
+        dismiss();
+      }}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      {rotation.kind === "issued" ? (
+        <>
+          <h2 id="rotate-title">New token for {client.name}</h2>
+          <p id="rotate-description">Copy this token before closing. Replace the token in {client.name} to restore its access.</p>
+          <div className="token-box">
+            <code>{rotation.token}</code>
+            <button
+              ref={copy}
+              className="btn small"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(rotation.token);
+                  setCopyStatus("Token copied");
+                } catch {
+                  setCopyStatus("Couldn't copy the token. Select it and copy it manually.");
+                }
+              }}
+            >Copy token</button>
+          </div>
+          {copyStatus && <p role="status">{copyStatus}</p>}
+          <div className="actions">
+            <button className="btn primary" onClick={dismiss}>Done</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <h2 id="rotate-title">Rotate token for {client.name}?</h2>
+          <p id="rotate-description">The current token stops working immediately. {client.name} keeps its permissions and access history.</p>
+          {rotation.kind === "confirm" && rotation.error && <p className="form-error" role="alert">{rotation.error}</p>}
+          <div className="actions">
+            <button ref={cancel} className="btn" aria-disabled={busy} onClick={dismiss}>Cancel</button>
+            <button className="btn danger" aria-disabled={busy} onClick={rotate}>{busy ? "Rotating…" : "Rotate token"}</button>
+          </div>
+        </>
+      )}
+    </dialog>
   );
 }
 

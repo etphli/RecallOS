@@ -14,6 +14,8 @@ sudo -u recallos /usr/local/lib/recallos/recallos-hub \
 
 Enter the address and token in the desktop app. Use AI & Access to issue a separate limited token for each external app. The Pi stores its database in `/var/lib/recallos`. The service starts at boot. To inspect its status, run `systemctl status recallos-hub`.
 
+Text search uses a built-in SQLite word-vector index on the hub. Connector imports update it automatically. The index uses no model download, external service, or additional search credentials. The first start after upgrading to database schema 5 backfills the index from existing search rows. The backfill time and index size grow with the number of indexed passages.
+
 ### Connect over SSH
 
 When Tailscale HTTPS Serve is unavailable, use SSH forwarding to reach the same loopback listener. In a terminal on the desktop, run:

@@ -137,6 +137,10 @@ pub(crate) fn save_source(db: &Connection, stored: &StoredSource) -> Result<()> 
 
 pub(crate) fn refresh_fts(db: &Connection, node_id: &str) -> Result<()> {
     db.execute(
+        "DELETE FROM local_search_v1 WHERE rowid IN (SELECT rowid FROM fts_rows WHERE node_id = ?1)",
+        [node_id],
+    )?;
+    db.execute(
         "DELETE FROM chunks_fts WHERE rowid IN (SELECT rowid FROM fts_rows WHERE node_id = ?1)",
         [node_id],
     )?;
@@ -155,6 +159,12 @@ pub(crate) fn refresh_fts(db: &Connection, node_id: &str) -> Result<()> {
          SELECT r.rowid,n.id,r.source_id,n.domain_id,n.title || ' ' || coalesce(s.raw_text,n.summary)
          FROM fts_rows r JOIN nodes n ON n.id=r.node_id
          LEFT JOIN sources s ON s.id=r.source_id WHERE r.node_id=?1",
+        [node_id],
+    )?;
+    db.execute(
+        "INSERT INTO local_search_v1 (rowid, terms)
+         SELECT rowid, local_terms_v1(substr(content,1,4096)) FROM chunks_fts
+         WHERE rowid IN (SELECT rowid FROM fts_rows WHERE node_id = ?1)",
         [node_id],
     )?;
     Ok(())

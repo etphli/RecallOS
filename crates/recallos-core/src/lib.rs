@@ -2,6 +2,7 @@ mod access;
 mod clarification;
 mod connector;
 mod ingest;
+mod local_search;
 mod model;
 mod mutation;
 mod read;
@@ -55,10 +56,11 @@ impl Store {
         db.execute_batch(
             "PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON; PRAGMA journal_mode = WAL;",
         )?;
+        local_search::register_functions(&db)?;
 
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 4 {
+        if version > 5 {
             return Err(Error::Invalid("Database schema is newer than this hub"));
         }
         if version == 0 {
@@ -72,7 +74,10 @@ impl Store {
         }
         if version < 4 {
             tx.execute_batch(include_str!("migration_4.sql"))?;
-            tx.pragma_update(None, "user_version", 4)?;
+        }
+        if version < 5 {
+            tx.execute_batch(include_str!("migration_5.sql"))?;
+            tx.pragma_update(None, "user_version", 5)?;
         }
         tx.commit()?;
 
@@ -157,6 +162,53 @@ fn validate_weight(weight: f64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_five_backfills_unchanged_sources_and_preserves_client_vectors() {
+        let mut old = Store::in_memory().unwrap();
+        let owner = old
+            .issue_local_client("owner".into(), None, WritePolicy::AutoWithUndo, true)
+            .unwrap()
+            .client;
+        let records: Vec<IngestedRecord> = serde_json::from_value(serde_json::json!([
+            {"connector":"fixture","external_id":"a","domain_id":"school","kind":"note",
+             "title":"Transport log","content_hash":"a","raw_text":"car"},
+            {"connector":"fixture","external_id":"b","domain_id":"school","kind":"note",
+             "title":"Cycling log","content_hash":"b","raw_text":"bike","embedding":[1.0,0.0]}
+        ]))
+        .unwrap();
+        let added = old.ingest(&owner, &records).unwrap();
+        old.db
+            .execute_batch("DROP TABLE local_search_v1; PRAGMA user_version = 4;")
+            .unwrap();
+        let mut upgraded = Store::initialize(old.db).unwrap();
+        assert!(upgraded
+            .ingest(&owner, &records)
+            .unwrap()
+            .batch_id
+            .is_none());
+        for (search, expected) in [
+            (
+                Search {
+                    query: "automobile".into(),
+                    ..Search::default()
+                },
+                &added.results[0],
+            ),
+            (
+                Search {
+                    embedding: Some(vec![1.0, 0.0]),
+                    ..Search::default()
+                },
+                &added.results[1],
+            ),
+        ] {
+            let results = upgraded.search(&owner.allowed_domains, &search).unwrap();
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].node.id, expected.node_id);
+            assert_eq!(results[0].sources[0].id, expected.source_id);
+        }
+    }
 
     #[test]
     fn sqlite_rejects_changes_to_audit_rows() {

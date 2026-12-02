@@ -166,7 +166,8 @@ impl<'a> Route<'a> {
                 | ["clarifications", _, "defer" | "resolve"]
                 | ["connectors", _, "sync"]
                 | ["proposals", _, "apply" | "reject"]
-                | ["access", "clients"],
+                | ["access", "clients"]
+                | ["access", "clients", _, "rotate"],
             )
             | (
                 &Method::PUT,
@@ -196,6 +197,9 @@ impl<'a> Route<'a> {
             && self.path != "/v1/search"
             && self.path != "/v1/batches/preview"
             && !(path.starts_with("/v1/clarifications/") && path.ends_with("/defer"))
+            && !(self.method == Method::POST
+                && path.starts_with("/v1/access/clients/")
+                && path.ends_with("/rotate"))
     }
 }
 
@@ -355,6 +359,13 @@ mod tests {
                 .cacheable
         );
         assert!(!Route::parse("GET", "/v1/access/clients").unwrap().cacheable);
+        let rotation = "/v1/access/clients/test-client/rotate";
+        let route = Route::parse("POST", rotation).unwrap();
+        assert!(!route.cacheable);
+        assert!(!route.changes_graph_or_grants());
+        for method in ["GET", "PUT", "DELETE"] {
+            assert!(Route::parse(method, rotation).is_err());
+        }
         assert!(!Route::parse("GET", "/v1/clarifications").unwrap().cacheable);
         let resolve = Route::parse("POST", "/v1/clarifications/test-node/resolve").unwrap();
         assert!(!resolve.cacheable);
@@ -380,8 +391,16 @@ mod tests {
         }
         assert!(Route::parse("POST", "/v1/ingest").is_err());
         assert!(Route::parse("POST", "/v1/connectors/onenote/worker").is_err());
-        assert!(!Route::parse("POST", "/v1/connectors/onenote/sync").unwrap().cacheable);
-        assert!(!Route::parse("PUT", "/v1/connectors/onenote/settings").unwrap().cacheable);
+        assert!(
+            !Route::parse("POST", "/v1/connectors/onenote/sync")
+                .unwrap()
+                .cacheable
+        );
+        assert!(
+            !Route::parse("PUT", "/v1/connectors/onenote/settings")
+                .unwrap()
+                .cacheable
+        );
         assert!(Route::parse("POST", "/v1/chat/stream").is_err());
     }
 }

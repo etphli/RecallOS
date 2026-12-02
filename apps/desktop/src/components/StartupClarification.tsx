@@ -3,6 +3,8 @@ import type { HubClient } from "../api/hub";
 import { HubError } from "../api/transport";
 import type { Clarification, ClarificationDeferral, Domain } from "../api/types";
 import { services, useStore } from "../state/store";
+import { connectorName } from "./NodeParts";
+import { useNeighborhood } from "./useNeighborhood";
 import "./startupClarification.css";
 
 type Prompt = { hub: HubClient; question: Clarification; domains: Domain[] };
@@ -131,10 +133,14 @@ function QuestionCard({ question, domains, busy, error, onAnswer }: {
   onAnswer: (answer: Answer) => Promise<void>;
 }) {
   const [domain, setDomain] = useState(question.domain_id);
+  const { data } = useNeighborhood(question.node_id);
+  const source = data?.sources[0];
+  const excerpt = source?.raw_text.replace(/\s+/g, " ").trim().slice(0, 120);
   const selection = domains.some((choice) => choice.id === domain) ? domain : question.domain_id;
 
   return (
     <aside className="startup-clarification" aria-labelledby="startup-clarification-heading">
+      <div className="clarification-context">
       <h2 id="startup-clarification-heading">Where should this import go?</h2>
       <button
         type="button"
@@ -143,6 +149,8 @@ function QuestionCard({ question, domains, busy, error, onAnswer }: {
         title="View the import and its sources"
         onClick={() => useStore.getState().select(question.node_id, { view: "tree" })}
       >{question.title}</button>
+      {source && <p className="clarification-source"><strong>{connectorName(source.connector)}</strong>{excerpt && <> · {excerpt}</>}</p>}
+      </div>
       <form onSubmit={(event) => {
         event.preventDefault();
         void onAnswer({ kind: "resolve", domain: selection });

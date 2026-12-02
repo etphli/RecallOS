@@ -79,6 +79,21 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool> {
 }
 
 #[tauri::command]
+async fn open_source_url(url: String) -> Result<()> {
+    let url = reqwest::Url::parse(&url)
+        .ok()
+        .filter(|url| {
+            matches!(url.scheme(), "https" | "http")
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+        .ok_or_else(|| Error::new("source_url", "This source does not have a web address."))?;
+    open::that_detached(url.as_str())
+        .map_err(|_| Error::new("source_url", "Could not open the source in your browser."))
+}
+
+#[tauri::command]
 async fn open_pi_viewer() -> Result<()> {
     open::that_detached("http://127.0.0.1:16081/vnc.html").map_err(|_| {
         Error::new(
@@ -140,6 +155,7 @@ fn main() {
             chat::stream_chat,
             chat::cancel_chat,
             open_pi_viewer,
+            open_source_url,
         ])
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;

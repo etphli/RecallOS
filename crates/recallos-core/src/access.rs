@@ -90,6 +90,23 @@ fn hash_token(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.as_bytes()))
 }
 
+fn new_token() -> String {
+    format!(
+        "rcl_{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+fn replace_token(db: &Connection, client: Client) -> Result<IssuedClient> {
+    let token = new_token();
+    db.execute(
+        "UPDATE api_clients SET token_hash=?1 WHERE id=?2",
+        params![hash_token(&token), client.id],
+    )?;
+    Ok(IssuedClient { client, token })
+}
+
 fn validate_domains(db: &Connection, domains: &[String]) -> Result<()> {
     let mut check = db.prepare("SELECT 1 FROM domains WHERE id=?1")?;
     for domain in domains {
@@ -230,11 +247,7 @@ impl Store {
         require_text(&input.name, 160, "Invalid client name")?;
         input.allowed_domains.sort();
         input.allowed_domains.dedup();
-        let token = format!(
-            "rcl_{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
+        let token = new_token();
         let client = Client {
             id: id(),
             name: input.name,
@@ -311,6 +324,30 @@ impl Store {
         tx.execute("DELETE FROM api_clients WHERE id=?1", [client_id])?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn rotate_client(&mut self, admin: &Client, client_id: &str) -> Result<IssuedClient> {
+        admin.require_admin()?;
+        let tx = self.transaction()?;
+        let client = manageable(&tx, admin, client_id)?;
+        let issued = replace_token(&tx, client)?;
+        tx.commit()?;
+        Ok(issued)
+    }
+
+    pub fn rotate_local_client(&mut self, client_id: &str) -> Result<IssuedClient> {
+        let tx = self.transaction()?;
+        let client = tx
+            .query_row(
+                &format!("SELECT {CLIENT_COLUMNS} FROM api_clients WHERE id=?1"),
+                [client_id],
+                client_row,
+            )
+            .optional()?
+            .ok_or(Error::NotFound("Client not found"))?;
+        let issued = replace_token(&tx, client)?;
+        tx.commit()?;
+        Ok(issued)
     }
 
     pub fn revoke_local_client(&mut self, client_id: &str) -> Result<()> {

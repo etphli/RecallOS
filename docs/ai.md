@@ -28,7 +28,7 @@ Run `recallos-mcp http` for Streamable HTTP at `http://127.0.0.1:8766/mcp`. Set 
 | `recall_timeline` | `GET /v1/timeline` |
 | `recall_write_fact` | `POST /v1/batches` with one `create_node` operation |
 
-The hub returns a permission error for a read-only token, a proposal ID for `propose_only`, and an audited batch ID for `auto_with_undo`. Search returns hub citations and accepts an optional vector from the index's embedding model for hybrid ranking. Name lookups with multiple plausible matches return candidate IDs.
+The hub returns a permission error for a read-only token, a proposal ID for `propose_only`, and an audited batch ID for `auto_with_undo`. Search returns hub citations and uses local hybrid ranking with plain text. Clients that ingest their own embeddings can supply a query vector from the same embedding model. Name lookups with multiple plausible matches return candidate IDs. [Search API](api.md#local-search-ranking)
 
 ## Configure Codex on the hub
 

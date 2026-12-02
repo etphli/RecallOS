@@ -93,6 +93,14 @@ try {
   const prompt = ".startup-clarification";
   await page.waitForSelector(prompt);
   assert.match(await page.$eval(prompt, el => el.innerText), /Field survey notes/);
+  await page.waitForFunction(() => document.querySelector(".clarification-source")?.textContent?.includes("Field survey notes"));
+  const clearance = await page.evaluate(() => {
+    const prompt = document.querySelector(".startup-clarification").getBoundingClientRect();
+    const fit = document.querySelector(".web-tools").getBoundingClientRect();
+    const status = document.querySelector(".statusbar").getBoundingClientRect();
+    return fit.bottom <= prompt.top && prompt.bottom <= status.top + 1;
+  });
+  assert.ok(clearance, "Question must leave graph and status controls unobstructed");
   await mkdir("smoke-output", { recursive: true });
   await page.screenshot({ path: "smoke-output/live-clarification.png" });
   await page.click('button[aria-label="Open Field survey notes in Tree"]');

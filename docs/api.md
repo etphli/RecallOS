@@ -17,7 +17,17 @@ Errors have the shape `{"error":{"code":"forbidden","message":"..."}}`. Codes ar
 | GET /v1/profile | `domain` | `{"nodes":Node[]}` |
 | GET /v1/timeline | `domain,from_iso,to_iso,limit` (default 50, max 500) | `{"nodes":Node[]}` |
 
-Search accepts plain text. POST can supply a vector from the same embedding model as the ingested records. The hub combines lexical and cosine rankings when both are available. Empty queries without a vector return recent matching nodes. Graph, search, and timeline exclude archived nodes. Archived nodes can still be opened by ID. Neighborhoods include the root and are bounded to 500 nodes. They return up to 12 source excerpts of 16,384 characters each for the root. Search returns up to three source excerpts of 1,024 characters each per result. An edge is visible only when both endpoints are visible. Source visibility uses the source's domain, including after a node moves. Timeline uses `properties.due_at`, `properties.dueAt`, `properties.dueDateLocal`, `properties.start_at`, `properties.date`, or the node's `updated_at`, in that order.
+Plain-text search combines SQLite prefix matches with the hub's built-in sparse vector ranking. Exact titles come first, followed by other prefix matches and related-only hits. Empty queries without a vector return recent matching nodes. See [Local search ranking](#local-search-ranking).
+
+POST also accepts a client-supplied `embedding`. In this mode the hub fuses the existing lexical rank with cosine rank over client-supplied source embeddings of matching length. The built-in sparse vectors belong to a separate index. Use the same embedding model or feature space for both client ingestion and query vectors. The API has no model identifier to distinguish client models of the same dimension.
+
+Graph, search, and timeline exclude archived nodes. Archived nodes can still be opened by ID. Neighborhoods include the root and are bounded to 500 nodes. They return up to 12 source excerpts of 16,384 characters each for the root. Search returns up to three source excerpts of 1,024 characters each per result. An edge is visible only when both endpoints are visible. Source visibility uses the source's domain, including after a node moves. Timeline uses `properties.due_at`, `properties.dueAt`, `properties.dueDateLocal`, `properties.start_at`, `properties.date`, or the node's `updated_at`, in that order.
+
+### Local search ranking
+
+The hub builds binary word vectors from node titles, summaries, and eligible source text as part of its normal SQLite indexing transaction. It lowercases words, removes common English stop words, and maps a small, built-in list of English synonyms to shared terms. Related matches depend on those shared terms. For example, a search for `automobile` can find a source that says `car`.
+
+Each indexed passage contributes up to 128 distinct terms from its first 4,096 characters. The query contributes up to 32 distinct terms. Both skip words longer than 48 characters. SQLite uses an inverted index to find matching passages and scores up to 512 eligible rows in descending index row ID order. Each node takes its best passage cosine score. The hub combines up to 100 nodes from each ranking using reciprocal rank fusion within the text-match priorities above. The returned score is a ranking score.
 
 ```ts
 type Domain = { id: string; display_name: string; color: string; default_ai_readable: boolean }

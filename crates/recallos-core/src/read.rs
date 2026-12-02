@@ -1,6 +1,6 @@
 use crate::{
     access::Scope,
-    encode, normalize_embedding,
+    encode, local_search, normalize_embedding,
     storage::{
         edge_row, node_row, source_row, EDGE_COLUMNS, ENDPOINTS, NODE_COLUMNS, SOURCE_COLUMNS,
     },
@@ -80,15 +80,53 @@ fn ranked_nodes(
     scope: &Scope,
     kinds: &str,
     limit: usize,
+    exact_title: Option<&str>,
 ) -> Result<Vec<Node>> {
     let mut statement = db.prepare_cached(&format!(
         "WITH candidates AS MATERIALIZED ({candidates_sql})
          SELECT {NODE_COLUMNS} FROM candidates c JOIN nodes n ON n.id=c.node_id
          WHERE n.domain_id IN (SELECT value FROM json_each(?2)) AND NOT n.archived
          AND (?3 = '[]' OR n.kind IN (SELECT value FROM json_each(?3)))
-         GROUP BY n.id ORDER BY MAX(c.score) DESC,n.id LIMIT ?4"
+         GROUP BY n.id
+         ORDER BY coalesce(n.title = ?5 COLLATE NOCASE,0) DESC,MAX(c.score) DESC,n.id LIMIT ?4"
     ))?;
-    let rows = statement.query_map(params![query, scope.json, kinds, limit], node_row)?;
+    let rows = statement.query_map(
+        params![query, scope.json, kinds, limit, exact_title],
+        node_row,
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn locally_ranked_nodes(
+    db: &Connection,
+    text: &str,
+    scope: &Scope,
+    kinds: &str,
+) -> Result<Vec<Node>> {
+    let (query, term_count) = local_search::query(text);
+    if term_count == 0 {
+        return Ok(Vec::new());
+    }
+    let mut statement = db.prepare_cached(&format!(
+        "WITH candidates AS MATERIALIZED (
+            SELECT n.id AS node_id, highlight(local_search_v1,0,'[',']') AS matched_terms
+            FROM local_search_v1
+            CROSS JOIN fts_rows r ON r.rowid=local_search_v1.rowid
+            CROSS JOIN nodes n ON n.id=r.node_id
+            LEFT JOIN sources s ON s.id=r.source_id
+            WHERE local_search_v1 MATCH ?1
+              AND n.domain_id IN (SELECT value FROM json_each(?3)) AND NOT n.archived
+              AND (?4 = '[]' OR n.kind IN (SELECT value FROM json_each(?4)))
+              AND (r.source_id IS NULL OR s.domain_hint=n.domain_id)
+            ORDER BY local_search_v1.rowid DESC LIMIT 512
+         ), ranked AS (
+            SELECT node_id, MAX(local_cosine_v1(?2,matched_terms)) AS cosine
+            FROM candidates GROUP BY node_id ORDER BY cosine DESC,node_id LIMIT 100
+         )
+         SELECT {NODE_COLUMNS} FROM ranked JOIN nodes n ON n.id=ranked.node_id
+         ORDER BY ranked.cosine DESC,n.id"
+    ))?;
+    let rows = statement.query_map(params![query, term_count, scope.json, kinds], node_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -179,6 +217,7 @@ impl Store {
         }
 
         let kinds = encode(&input.kinds)?;
+        let exact_title = input.embedding.is_none().then(|| input.query.trim());
         let mut ranked = HashMap::<String, (Node, f64)>::new();
         if !query.is_empty() {
             let lexical = ranked_nodes(
@@ -186,9 +225,13 @@ impl Store {
                 "SELECT node_id, length(highlight(chunks_fts,3,'[[[',']]]')) - length(content) AS score
                  FROM chunks_fts
                  WHERE chunks_fts MATCH ?1 AND domain_id IN (SELECT value FROM json_each(?2))",
-                &query, &scope, &kinds, limit,
+                &query, &scope, &kinds, if exact_title.is_some() { 100 } else { limit }, exact_title,
             )?;
-            add_ranking(&mut ranked, lexical);
+            add_ranking(&mut ranked, lexical, |node| match exact_title {
+                Some(title) if node.title.eq_ignore_ascii_case(title) => 2.0,
+                Some(_) => 1.0,
+                None => 0.0,
+            });
         }
         if let Some(embedding) = &input.embedding {
             let embedding = encode(&normalize_embedding(embedding)?)?;
@@ -202,8 +245,12 @@ impl Store {
                 &scope,
                 &kinds,
                 limit,
+                None,
             )?;
-            add_ranking(&mut ranked, semantic);
+            add_ranking(&mut ranked, semantic, |_| 0.0);
+        } else {
+            let local = locally_ranked_nodes(&self.db, &input.query, &scope, &kinds)?;
+            add_ranking(&mut ranked, local, |_| 0.0);
         }
 
         let mut ranked: Vec<_> = ranked.into_values().collect();
@@ -276,10 +323,15 @@ impl Store {
     }
 }
 
-fn add_ranking(ranked: &mut HashMap<String, (Node, f64)>, nodes: Vec<Node>) {
+fn add_ranking(
+    ranked: &mut HashMap<String, (Node, f64)>,
+    nodes: Vec<Node>,
+    boost: impl Fn(&Node) -> f64,
+) {
     for (index, node) in nodes.into_iter().enumerate() {
+        let score = boost(&node) + 1.0 / (60.0 + index as f64 + 1.0);
         let entry = ranked.entry(node.id.clone()).or_insert((node, 0.0));
-        entry.1 += 1.0 / (60.0 + index as f64 + 1.0);
+        entry.1 += score;
     }
 }
 

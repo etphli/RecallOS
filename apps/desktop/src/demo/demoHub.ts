@@ -170,7 +170,7 @@ export class DemoHub implements Transport {
       }
       case method === "GET" && a === "access" && b === "me":
         return this.me;
-      case method === "GET" && a === "access" && b === "clients":
+      case method === "GET" && a === "access" && b === "clients" && p.length === 3:
         return { clients: this.clients };
       case method === "POST" && a === "access" && b === "clients" && p.length === 3: {
         const input = this.clientInput(body);

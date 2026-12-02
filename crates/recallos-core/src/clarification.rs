@@ -170,11 +170,7 @@ mod tests {
 
     #[test]
     fn finds_imports_in_a_v2_database_and_reopens_expired_snoozes() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(include_str!("schema.sql")).unwrap();
-        db.execute_batch(include_str!("migration_2.sql")).unwrap();
-        db.pragma_update(None, "user_version", 2).unwrap();
-        let mut old = Store { db };
+        let mut old = Store::in_memory().unwrap();
         let client = old
             .issue_local_client("desktop".into(), None, WritePolicy::AutoWithUndo, true)
             .unwrap()
@@ -186,6 +182,14 @@ mod tests {
         .unwrap();
         let batch = old.ingest(&client, &[record]).unwrap();
         let id = &batch.results[0].node_id;
+        old.db
+            .execute_batch(
+                "DROP TABLE local_search_v1;
+                 DROP TABLE connector_workers;
+                 DROP TABLE clarification_deferrals;
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
         let mut store = Store::initialize(old.db).unwrap();
         let initial = store
             .clarifications(&client, None, 1)

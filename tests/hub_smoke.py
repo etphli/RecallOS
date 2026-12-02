@@ -26,6 +26,7 @@ def check_mcp(binary, origin, token, school_id):
         request(4, "tools/call", {"name": "recall_write_fact", "arguments": {
             "title": "Unauthorized note", "domain": "school", "kind": "note", "summary": "fixture"
         }}),
+        request(5, "tools/call", {"name": "recall_search", "arguments": {"query": "bursary"}}),
     ]
     output = subprocess.run([binary, "stdio"], env=env, check=True, text=True,
                             input="".join(json.dumps(m) + "\n" for m in messages),
@@ -38,6 +39,9 @@ def check_mcp(binary, origin, token, school_id):
     search = json.dumps(replies[3]["result"])
     assert school_id in search and "personal notebook" not in search
     assert replies[4].get("error") or replies[4]["result"].get("isError")
+    related = replies[5]["result"]["structuredContent"]["results"]
+    assert [row["node"]["id"] for row in related] == [school_id], related
+    assert related[0]["sources"][0]["raw_text"] == "Review scholarship eligibility"
 
 
 def check_worker(binary, directory, origin, token, call, restart):
@@ -45,7 +49,7 @@ def check_worker(binary, directory, origin, token, call, restart):
     root = directory / "documents"
     root.mkdir()
     old_file = root / "journal.md"
-    old_file.write_text("Synthetic integration fixture", encoding="utf-8")
+    old_file.write_text("Replace the car battery before winter.", encoding="utf-8")
     token_file = directory / "worker-token"
     token_file.touch(mode=0o600)
     token_file.write_text(token)
@@ -78,6 +82,11 @@ def check_worker(binary, directory, origin, token, call, restart):
     graph = call("GET", "/v1/graph?domains=projects")
     assert len(graph["nodes"]) == 1, graph
     old_id = graph["nodes"][0]["id"]
+    related = call("GET", "/v1/search?q=automobile&domains=projects&kinds=file", token=token)["results"]
+    assert [row["node"]["id"] for row in related] == [old_id], related
+    evidence = related[0]["sources"][0]
+    assert evidence["connector"] == "local_fs" and evidence["raw_uri"].endswith("/journal.md")
+    assert evidence["raw_text"] == "Replace the car battery before winter."
     assert worker("fixture")["last_run"]["status"] == "connected"
     call("POST", "/v1/connectors/local_fs/sync", {"device": "fixture"}, expected=409)
     settings = "/v1/connectors/local_fs/settings"
@@ -91,6 +100,7 @@ def check_worker(binary, directory, origin, token, call, restart):
     assert original["node"]["domain_id"] == "projects"
     assert original["sources"][0]["domain_hint"] == "projects"
     assert original["sources"][0]["raw_text"] == "Updated synthetic integration fixture"
+    assert call("GET", "/v1/search?q=automobile&domains=projects", token=token)["results"] == []
     personal = call("GET", "/v1/graph?domains=personal")["nodes"]
     assert any(node["title"] == "new.md" for node in personal)
     assert all(node["id"] != old_id for node in personal)
@@ -193,7 +203,7 @@ def run(binary, directory):
         records = [{
             "connector": "fixture", "external_id": domain, "domain_id": domain,
             "content_hash": domain, "kind": "note", "title": domain + " notebook",
-            "summary": "Seed text", "raw_text": domain + " provenance",
+            "summary": "Seed text", "raw_text": "Review scholarship eligibility",
         } for domain in ["school", "personal"]]
         results = call("POST", "/v1/ingest", {"records": records})["results"]
         school, personal = [r["node_id"] for r in results]
@@ -203,6 +213,8 @@ def run(binary, directory):
         call("GET", "/v1/graph?domains=personal", token=reader, expected=403)
         got = call("GET", "/v1/graph", token=reader)
         assert [n["id"] for n in got["nodes"]] == [school]
+        related = call("POST", "/v1/search", {"query": "bursary"}, reader)["results"]
+        assert [row["node"]["id"] for row in related] == [school], related
         check_mcp(str(Path(binary).with_name("recallos-mcp")), origin, reader, school)
         op = {"operations": [{"op": "update_node", "id": school, "title": "My title"}]}
         call("POST", "/v1/batches", op, reader, 403)
@@ -229,6 +241,8 @@ def run(binary, directory):
     proc = start()
     try:
         assert len(call("GET", "/v1/graph")["nodes"]) == 6
+        persisted = call("GET", "/v1/search?q=bursary&domains=school")["results"]
+        assert [row["node"]["id"] for row in persisted] == [school], persisted
         call("GET", "/v1/graph", token=reader, expected=401)
     finally:
         stop(proc)
@@ -237,4 +251,4 @@ def run(binary, directory):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="recallos-smoke-") as directory:
         run(os.path.abspath(sys.argv[1]), directory)
-    print("Hub smoke passed, including scoped ingest, connector routing, manual sync and restart.")
+    print("Hub smoke passed, including related REST and MCP searches, connector ingest, and restart.")
