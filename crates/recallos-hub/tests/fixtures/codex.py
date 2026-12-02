@@ -19,11 +19,15 @@ def notification(method, **params):
 
 def app_server():
     probe_config = next((arg for arg in sys.argv if "base_url=" in arg), None)
+    model = None
     for line in sys.stdin:
         request = json.loads(line)
         if "id" not in request:
             continue
         method = request["method"]
+        params = request["params"]
+        if method == "thread/start":
+            model = params["model"]
         result = {
             "initialize": {},
             "thread/start": {"thread": {"id": "thread"}},
@@ -32,15 +36,16 @@ def app_server():
         emit({"id": request["id"], "result": result})
         if method != "turn/start":
             continue
-        params = request["params"]
         if probe_config:
             base = re.search(r'base_url="([^"]+)"', probe_config)[1]
             payload = {
-                "model": "fixture", "tools": [],
+                "model": model, "tools": [],
                 "text": {"format": {
                     "type": "json_schema", "strict": True, "schema": params["outputSchema"],
                 }},
             }
+            if "serviceTierForTurn" in params:
+                payload["service_tier"] = params["serviceTierForTurn"]
             with urllib.request.urlopen(urllib.request.Request(
                 base + "/responses", json.dumps(payload).encode(),
                 {"Content-Type": "application/json"},
@@ -49,9 +54,12 @@ def app_server():
             continue
 
         context = json.loads(params["input"][0]["text"])
-        if context["message"] in ("Propose updates", "Draft for this file"):
+        if context["message"] == "Verify Fast options":
+            assert model == "fixture-fast"
+            assert params["serviceTierForTurn"] == "priority"
+        if context["message"] in ("Propose updates", "Verify Fast options", "Draft for this file"):
             assert context["document"] == {"name": "notes.md", "text": "Selected contents"}
-        if context["message"] == "Propose updates":
+        if context["message"] in ("Propose updates", "Verify Fast options"):
             assert context["allowed_domains"] == ["school"]
             assert [node["title"] for node in context["nodes"]] == ["School note"]
             assert len(context["sources"]) == 1
@@ -99,6 +107,12 @@ def app_server():
 if sys.argv[1:3] == ["features", "list"]:
     print("shell_tool true\nplugins true\nview_image true")
 elif sys.argv[1:4] == ["debug", "models", "--bundled"]:
-    emit({"models": [{"slug": "fixture", "visibility": "list", "supported_in_api": True}]})
+    emit({"models": [
+        {"slug": "fixture", "display_name": "Fixture", "priority": 1,
+         "visibility": "list", "supported_in_api": True},
+        {"slug": "fixture-fast", "display_name": "Fixture Fast", "priority": 2,
+         "visibility": "list", "supported_in_api": True,
+         "service_tiers": [{"id": "priority", "name": "Fast"}]},
+    ]})
 elif sys.argv[1] == "app-server":
     app_server()
