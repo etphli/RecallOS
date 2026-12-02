@@ -1,0 +1,316 @@
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+use recallos_connectors::{
+    ConnectorSync, MAX_FILE_BYTES, Scope,
+    canvas::Canvas,
+    files::LocalFiles,
+    github::GitHub,
+    google::{Google, GoogleService},
+    imports::{ExportImport, ImportFormat},
+    microsoft::{GraphService, MicrosoftGraph},
+    organato::Organato,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{Result, oauth::OAuthProvider};
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub hub: String,
+    pub hub_token_file: PathBuf,
+    pub domain: String,
+    pub device: String,
+    pub state_dir: PathBuf,
+    #[serde(default = "poll_interval")]
+    pub interval_seconds: u64,
+    pub source: Source,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Source {
+    Organato {
+        base: String,
+        token_file: PathBuf,
+    },
+    Canvas {
+        base: String,
+        token_file: PathBuf,
+    },
+    Github {
+        token_file: PathBuf,
+    },
+    Gdrive {
+        credential: Credential,
+        #[serde(default)]
+        folder_domains: BTreeMap<String, String>,
+    },
+    Gmail {
+        credential: Credential,
+    },
+    Gcal {
+        credential: Credential,
+    },
+    OutlookGraph {
+        credential: Credential,
+    },
+    OnenoteGraph {
+        credential: Credential,
+    },
+    OutlookExport {
+        path: PathBuf,
+        import_id: Option<String>,
+    },
+    OnenoteExport {
+        path: PathBuf,
+        import_id: Option<String>,
+    },
+    Claude {
+        path: PathBuf,
+        import_id: Option<String>,
+    },
+    Breezer {
+        path: PathBuf,
+    },
+    LocalFs {
+        root: PathBuf,
+        root_id: String,
+        #[serde(default = "file_limit")]
+        max_file_bytes: usize,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Credential {
+    AccessToken {
+        token_file: PathBuf,
+    },
+    OAuth {
+        client_id: String,
+        #[serde(default)]
+        client_secret_file: Option<PathBuf>,
+        #[serde(default)]
+        tenant: Option<String>,
+        refresh_token_file: PathBuf,
+    },
+}
+
+impl Config {
+    pub fn read(path: &Path) -> Result<Self> {
+        let raw = read_small(path)?;
+        let config: Self = serde_json::from_str(&raw).map_err(|_| "Invalid worker config JSON")?;
+        for id in [&config.domain, &config.device] {
+            if id.is_empty()
+                || id.len() > 100
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            {
+                return Err("Domain and device must be stable IDs using letters, digits, hyphens or underscores".into());
+            }
+        }
+        if config.interval_seconds < 30 {
+            return Err("The polling interval must be at least 30 seconds".into());
+        }
+        Ok(config)
+    }
+
+    pub fn scope(&self) -> Scope {
+        Scope {
+            domain: self.domain.clone(),
+            device: self.device.clone(),
+        }
+    }
+}
+
+impl Source {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Organato { .. } => "organato",
+            Self::Canvas { .. } => "canvas",
+            Self::Github { .. } => "github",
+            Self::Gdrive { .. } => "gdrive",
+            Self::Gmail { .. } => "gmail",
+            Self::Gcal { .. } => "gcal",
+            Self::OutlookGraph { .. } | Self::OutlookExport { .. } => "outlook",
+            Self::OnenoteGraph { .. } | Self::OnenoteExport { .. } => "onenote",
+            Self::Claude { .. } => "claude",
+            Self::Breezer { .. } => "breezer",
+            Self::LocalFs { .. } => "local_fs",
+        }
+    }
+
+    pub fn oauth(&self) -> Option<(OAuthProvider, &Credential)> {
+        match self {
+            Self::Gdrive { credential, .. } => {
+                Some((OAuthProvider::Google(GoogleService::Drive), credential))
+            }
+            Self::Gmail { credential } => {
+                Some((OAuthProvider::Google(GoogleService::Gmail), credential))
+            }
+            Self::Gcal { credential } => {
+                Some((OAuthProvider::Google(GoogleService::Calendar), credential))
+            }
+            Self::OutlookGraph { credential } => {
+                Some((OAuthProvider::Graph(GraphService::Outlook), credential))
+            }
+            Self::OnenoteGraph { credential } => {
+                Some((OAuthProvider::Graph(GraphService::OneNote), credential))
+            }
+            _ => None,
+        }
+    }
+
+    pub async fn connector(&self, scope: Scope) -> Result<Box<dyn ConnectorSync>> {
+        if let Some((provider, credential)) = self.oauth() {
+            let token = provider.access_token(credential).await?;
+            return match provider {
+                OAuthProvider::Google(service) => {
+                    let folders = match self {
+                        Self::Gdrive { folder_domains, .. } => folder_domains.clone(),
+                        _ => BTreeMap::new(),
+                    };
+                    Ok(Box::new(Google::new(service, token, scope, folders)?))
+                }
+                OAuthProvider::Graph(service) => {
+                    Ok(Box::new(MicrosoftGraph::new(service, token, scope)?))
+                }
+            };
+        }
+        let connector: Box<dyn ConnectorSync> = match self {
+            Self::Organato { base, token_file } => {
+                Box::new(Organato::new(base, secret(token_file)?, scope)?)
+            }
+            Self::Canvas { base, token_file } => {
+                Box::new(Canvas::new(base, secret(token_file)?, scope)?)
+            }
+            Self::Github { token_file } => Box::new(GitHub::new(secret(token_file)?, scope)?),
+            Self::LocalFs {
+                root,
+                root_id,
+                max_file_bytes,
+            } => Box::new(LocalFiles::new(
+                root.clone(),
+                root_id.clone(),
+                scope,
+                *max_file_bytes,
+            )?),
+            Self::OutlookExport { path, import_id } => Box::new(export(
+                ImportFormat::Outlook,
+                path,
+                import_id.clone(),
+                scope,
+            )),
+            Self::OnenoteExport { path, import_id } => Box::new(export(
+                ImportFormat::OneNote,
+                path,
+                import_id.clone(),
+                scope,
+            )),
+            Self::Claude { path, import_id } => {
+                Box::new(export(ImportFormat::Claude, path, import_id.clone(), scope))
+            }
+            Self::Breezer { path } => Box::new(export(ImportFormat::Breezer, path, None, scope)),
+            _ => return Err("Unsupported connector configuration".into()),
+        };
+        Ok(connector)
+    }
+}
+
+fn export(
+    format: ImportFormat,
+    path: &Path,
+    import_id: Option<String>,
+    scope: Scope,
+) -> ExportImport {
+    ExportImport {
+        format,
+        path: path.to_owned(),
+        import_id,
+        scope,
+    }
+}
+
+fn file_limit() -> usize {
+    MAX_FILE_BYTES
+}
+fn poll_interval() -> u64 {
+    900
+}
+
+pub fn secret(path: &Path) -> Result<String> {
+    let secret = read_small(path).map_err(|_| "Credential file is missing or unreadable")?;
+    let secret = secret.trim();
+    if secret.is_empty() || secret.chars().any(char::is_control) {
+        return Err("Credential file contains an invalid value".into());
+    }
+    Ok(secret.to_owned())
+}
+
+pub fn read_small(path: &Path) -> Result<String> {
+    let mut content = String::new();
+    File::open(path)?
+        .take(64 * 1024 + 1)
+        .read_to_string(&mut content)?;
+    if content.len() > 64 * 1024 {
+        return Err("Config, state, or credential file exceeds 64 KiB".into());
+    }
+    Ok(content)
+}
+
+pub fn write_private(path: &Path, value: &[u8]) -> Result<()> {
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(value)?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist(path)
+        .map_err(|_| "Could not replace private file")?;
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+pub struct State {
+    path: PathBuf,
+    _lock: File,
+}
+
+impl State {
+    pub fn open(config: &Config) -> Result<Self> {
+        fs::create_dir_all(&config.state_dir)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(config.state_dir.join("worker.lock"))?;
+        lock.try_lock()
+            .map_err(|_| "Another worker is using this state directory")?;
+        let path = config.state_dir.join("cursor");
+        Ok(Self { path, _lock: lock })
+    }
+
+    pub fn cursor(&self, key: &str) -> Result<Option<String>> {
+        if !self.path.try_exists()? {
+            return Ok(None);
+        }
+        let raw = read_small(&self.path)?;
+        let (saved_key, cursor) = raw.split_once('\n').ok_or("Invalid worker state")?;
+        Ok((saved_key == key).then(|| cursor.to_owned()))
+    }
+
+    pub fn save(&self, key: &str, cursor: &str) -> Result<()> {
+        write_private(&self.path, format!("{key}\n{cursor}").as_bytes())
+    }
+}

@@ -1,0 +1,474 @@
+use std::{collections::BTreeMap, fs, io::Write};
+
+use axum::{Router, body::Body, extract::Request, response::Response};
+use recallos_connectors::{
+    ConnectorSync, Error, MAX_FILE_BYTES, Scope,
+    canvas::Canvas,
+    files::LocalFiles,
+    github::GitHub,
+    google::{Google, GoogleService},
+    imports::{ImportFormat, import},
+    microsoft::{GraphService, MicrosoftGraph},
+    organato::Organato,
+};
+use serde_json::{Value, json};
+
+fn scope() -> Scope {
+    Scope {
+        domain: "school".into(),
+        device: "fixture".into(),
+    }
+}
+
+fn json_response(data: Value) -> Response {
+    Response::builder()
+        .header("content-type", "application/json")
+        .body(Body::from(data.to_string()))
+        .unwrap()
+}
+
+async fn serve(
+    handler: impl Fn(String, String) -> Response + Send + Sync + Clone + 'static,
+) -> String {
+    let app = Router::new().fallback(move |req: Request| {
+        let handler = handler.clone();
+        async move {
+            assert_eq!(req.headers()["authorization"], "Bearer sample-token");
+            handler(
+                req.uri().path().to_owned(),
+                req.uri().query().unwrap_or_default().to_owned(),
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{address}")
+}
+
+#[tokio::test]
+async fn organato_follows_cursor_preserves_versions_and_reads_capped_briefs() {
+    let base = serve(|path, query| match path.as_str() {
+        "/api/v1/subjects" => json_response(json!({"subjects":[{"id":"s1","displayName":"Fictional subject","active":true}]})),
+        "/api/v1/items" if query == "limit=200&archived=false" => json_response(json!({
+            "items": [{
+                "id":"w1","kind":"work","displayName":"Fixture assignment","subjectId":"s1",
+                "dueAt":"2035-05-21T10:00:00Z","dueDateLocal":"2035-05-21","workingStatus":"in_progress",
+                "version":7,"notesMarkdown":"# Notes",
+                "attachments":[
+                    {"id":"a1","label":"Instructions","url":"kv://briefs/a1","linkType":"brief"},
+                    {"id":"a2","label":"Over limit","url":"kv://briefs/a2","linkType":"brief"},
+                    {"id":"a3","label":"External","url":"https://example.invalid/brief","linkType":"brief"}
+                ]
+            }], "nextCursor":"next + /"
+        })),
+        "/api/v1/items" if query == "limit=200&archived=false&cursor=next+%2B+%2F" => json_response(json!({
+            "items":[{"id":"t1","kind":"todo","displayName":"Synthetic event","dueDateLocal":"2035-05-22","calendarEnabled":true,"version":1}],"nextCursor":null
+        })),
+        "/api/v1/attachments/a1/file" => Response::builder().header("content-type","text/plain; charset=utf-8")
+            .body(Body::from("Test instructions")).unwrap(),
+        "/api/v1/attachments/a2/file" => {
+            Response::builder().header("content-type","text/plain")
+                .body(Body::from(vec![b'x'; MAX_FILE_BYTES + 1])).unwrap()
+        },
+        _ => panic!("Unexpected Organato request {path}?{query}"),
+    }).await;
+    let connector =
+        Organato::new(&format!("{base}/api/v1/"), "sample-token".into(), scope()).unwrap();
+    let sync = connector.sync(None).await.unwrap();
+    assert_eq!(sync.warnings, 1);
+    assert_eq!(
+        sync.records
+            .iter()
+            .map(|r| r.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["subject", "assignment", "file", "todo", "event"]
+    );
+    assert_eq!(sync.records[1].properties["version"], 7);
+    assert_eq!(sync.records[1].properties["dueDateLocal"], "2035-05-21");
+    assert_eq!(sync.records[2].raw_text, "Test instructions");
+    assert_eq!(sync.records[2].links[0].target.external_id, "item:w1");
+    assert_eq!(sync.records, connector.sync(None).await.unwrap().records);
+}
+
+#[tokio::test]
+async fn canvas_maps_staff_modules_submission_rubric_and_grade_snapshots() {
+    let base = serve(|path, query| match path.as_str() {
+        "/api/v1/courses" if !query.contains("page=2") => {
+            let mut response = json_response(json!([]));
+            response.headers_mut().insert("link", "</api/v1/courses?page=2>; rel=\"next\"".parse().unwrap());
+            response
+        }
+        "/api/v1/courses" => json_response(json!([{"id":7,"name":"Fixture course","enrollments":[{"computed_current_score":86}]}])),
+        "/api/v1/courses/7/users" if query.contains("enrollment_type%5B%5D=teacher") =>
+            json_response(json!([{"id":3,"name":"Example teacher","enrollments":[{"type":"TeacherEnrollment"}]}])),
+        "/api/v1/courses/7/modules" => json_response(json!([{"id":4,"name":"Fixture module"}])),
+        "/api/v1/courses/7/modules/4/items" => json_response(json!([{"id":5,"title":"Module note","type":"Page"}])),
+        "/api/v1/announcements" => json_response(json!([{"id":1,"title":"Fixture announcement","message":"<p>Read &amp; reply</p>"}])),
+        "/api/v1/courses/7/assignments" if query.contains("include%5B%5D=submission") =>
+            json_response(json!([{"id":2,"name":"Fixture assignment","description":"<p>Example rubric</p>","rubric":[{"points":3}],
+                "submission":{"body":"<p>Synthetic work</p>","score":3,"grade":"A","graded_at":"2035-12-10T00:00:00Z"}}])),
+        _ => panic!("Unexpected Canvas request {path}?{query}"),
+    }).await;
+    let connector = Canvas::new(&base, "sample-token".into(), scope()).unwrap();
+    let records = connector.sync(None).await.unwrap().records;
+    assert!(
+        records
+            .iter()
+            .any(|r| r.kind == "teacher" && r.links[0].relation == "TEACHES")
+    );
+    assert!(
+        records
+            .iter()
+            .any(|r| r.kind == "assignment" && r.properties["rubric"][0]["points"] == 3)
+    );
+    assert!(
+        records
+            .iter()
+            .any(|r| r.kind == "note" && r.raw_text.contains("Synthetic work"))
+    );
+    assert_eq!(records.iter().filter(|r| r.kind == "grade").count(), 4);
+    assert_eq!(records, connector.sync(None).await.unwrap().records);
+}
+
+#[tokio::test]
+async fn canvas_refuses_to_forward_token_to_other_origins_or_follow_redirects() {
+    let base = serve(|_, _| {
+        let mut response = json_response(json!([]));
+        response.headers_mut().insert(
+            "link",
+            "<https://example.invalid/api/v1/courses?page=2>; rel=\"next\""
+                .parse()
+                .unwrap(),
+        );
+        response
+    })
+    .await;
+    let connector = Canvas::new(&base, "sample-token".into(), scope()).unwrap();
+    assert!(matches!(connector.sync(None).await, Err(Error::Format)));
+    let redirected = serve(|_, _| {
+        Response::builder()
+            .status(302)
+            .header("location", "https://example.invalid")
+            .body(Body::empty())
+            .unwrap()
+    })
+    .await;
+    let connector = Canvas::new(&redirected, "sample-token".into(), scope()).unwrap();
+    assert!(matches!(connector.sync(None).await, Err(Error::Http(302))));
+}
+
+#[tokio::test]
+async fn discovery_and_changes_map_google_folder_domains() {
+    let file = json!({"id":"f1","name":"Synthetic document","mimeType":"application/vnd.google-apps.document","parents":["nested"]});
+    let base = serve(move |path, query| match path.as_str() {
+        "/drive/v3/changes/startPageToken" => {
+            json_response(json!({"startPageToken":"starting-cursor"}))
+        }
+        "/drive/v3/files" => json_response(json!({"files":[file]})),
+        "/drive/v3/files/nested" => json_response(json!({"parents":["school-folder"]})),
+        "/drive/v3/files/f1/export" if query == "mimeType=text%2Fmarkdown" => {
+            Response::new(Body::from("# Fixture"))
+        }
+        "/drive/v3/changes" if query.contains("pageToken=starting-cursor") => {
+            json_response(json!({
+                "newStartPageToken":"new-cursor","changes":[{"fileId":"f1","file":file}]
+            }))
+        }
+        "/drive/v3/changes" => Response::builder().status(410).body(Body::empty()).unwrap(),
+        _ => panic!("Unexpected Drive request {path}?{query}"),
+    })
+    .await;
+    let google = Google::with_base(
+        GoogleService::Drive,
+        &format!("{base}/drive/v3"),
+        "sample-token".into(),
+        scope(),
+        BTreeMap::from([("school-folder".into(), "projects".into())]),
+    )
+    .unwrap();
+    let initial = google.sync(None).await.unwrap();
+    assert_eq!(initial.records[0].domain_id, "projects");
+    assert_eq!(initial.records[0].raw_text, "# Fixture");
+    let delta = google.sync(initial.next_cursor.as_deref()).await.unwrap();
+    assert_eq!(delta.records, initial.records);
+    assert_eq!(delta.next_cursor.as_deref(), Some("new-cursor"));
+    assert_eq!(
+        google.sync(Some("expired")).await.unwrap().next_cursor,
+        initial.next_cursor
+    );
+}
+
+#[tokio::test]
+async fn github_gets_readmes_releases_issues_and_prs_via_supported_api() {
+    let base = serve(|path, _| json_response(match path.as_str() {
+        "/user/repos" => json!([{"id":1,"full_name":"sample/demo","description":"Fixture repo"}]),
+        "/repos/sample/demo/readme" => json!({"content":"IyBEZW1v\n", "html_url":"https://example.invalid/readme"}),
+        "/repos/sample/demo/releases" => json!([{"id":5,"tag_name":"v0.1","body":"Fixture release"}]),
+        "/repos/sample/demo/issues" => json!([{"id":2,"title":"Fixture issue"},{"id":3,"title":"Fixture PR","pull_request":{}}]),
+        _ => panic!("Unexpected GitHub request {path}"),
+    })).await;
+    let source = GitHub::with_base(&base, "sample-token".into(), scope()).unwrap();
+    let result = source.sync(None).await.unwrap();
+    assert_eq!(result.records[1].raw_text, "# Demo");
+    assert_eq!(
+        result
+            .records
+            .iter()
+            .map(|r| r.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["project", "note", "release", "issue", "pull_request"]
+    );
+}
+
+#[tokio::test]
+async fn graph_imports_notes_through_delegated_api_and_surfaces_expired_tokens() {
+    let base = serve(|path, _| match path.as_str() {
+        "/v1.0/me/onenote/notebooks" => json_response(json!({"value":[{"id":"n1","displayName":"Notebook fixture"}]})),
+        "/v1.0/me/onenote/sectionGroups" => json_response(json!({"value":[
+            {"id":"nested","displayName":"Nested group","parentSectionGroup":{"id":"g1"}},
+            {"id":"g1","displayName":"Group fixture","parentNotebook":{"id":"n1"}}
+        ]})),
+        "/v1.0/me/onenote/sections" => json_response(json!({"value":[{"id":"s1","displayName":"Section fixture","parentSectionGroup":{"id":"nested"}}]})),
+        "/v1.0/me/onenote/pages" => json_response(json!({"value":[{"id":"p1","title":"Fixture page","parentSection":{"id":"s1"}}]})),
+        "/v1.0/me/onenote/pages/p1/content" => Response::new(Body::from(concat!(
+            "<p>Page content</p>",
+            r#"<object data="/v1.0/me/onenote/resources/r1/$value" data-attachment="fixture.txt"></object>"#,
+            r#"<object data="https://example.invalid/v1.0/me/onenote/resources/r2/$value" data-attachment="ignored.txt"></object>"#
+        ))),
+        "/v1.0/me/onenote/resources/r1/$value" => Response::new(Body::from("Page resource")),
+        "/v1.0/me/messages" => Response::builder().status(401).body(Body::empty()).unwrap(),
+        _ => panic!("Unexpected Graph request {path}"),
+    }).await;
+    let url = format!("{base}/v1.0");
+    let onenote =
+        MicrosoftGraph::with_base(&url, GraphService::OneNote, "sample-token".into(), scope())
+            .unwrap();
+    let records = onenote.sync(None).await.unwrap().records;
+    assert_eq!(records.len(), 6);
+    assert!(records[4].raw_text.contains("Page content"));
+    assert_eq!(records[5].raw_text, "Page resource");
+    for pair in records.windows(2) {
+        assert_eq!(pair[1].links[0].target.external_id, pair[0].external_id);
+    }
+    let outlook =
+        MicrosoftGraph::with_base(&url, GraphService::Outlook, "sample-token".into(), scope())
+            .unwrap();
+    assert!(matches!(outlook.sync(None).await, Err(Error::Http(401))));
+}
+
+#[tokio::test]
+async fn local_folder_watches_changes_and_extracts_text_files_and_docx() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("selected");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join("node_modules")).unwrap();
+    fs::write(root.join("node_modules/ignored.md"), "not imported").unwrap();
+    fs::write(dir.path().join("outside.md"), "not imported").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.path().join("outside.md"), root.join("linked.md")).unwrap();
+    let docx = fs::File::create(root.join("fixture.docx")).unwrap();
+    let mut zip = zip::ZipWriter::new(docx);
+    zip.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Fixture &amp; text</w:t></w:r></w:p></w:body></w:document>"#).unwrap();
+    zip.finish().unwrap();
+    let source = LocalFiles::new(root.clone(), "root".into(), scope(), 8192).unwrap();
+    let (send, mut recv) = tokio::sync::mpsc::channel(1);
+    let _watcher = source.watch(send).unwrap();
+    let initial = source.sync(None).await.unwrap().records;
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].raw_text, "Fixture & text\n");
+
+    fs::write(root.join("fixture.md"), "First version").unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), recv.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let previous = source.sync(None).await.unwrap().records;
+    fs::write(root.join("fixture.md"), "Second version").unwrap();
+    let updated = source.sync(None).await.unwrap().records;
+    assert_eq!(previous[1].external_id, updated[1].external_id);
+    assert_ne!(previous[1].content_hash, updated[1].content_hash);
+}
+
+#[test]
+fn manual_exports_use_stable_keys_and_preserve_provenance() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fixture.eml");
+    fs::write(&path, concat!(
+        "From: Fixture Sender <sender@example.invalid>\r\nTo: reader@example.invalid\r\nSubject: Fixture lesson\r\nMessage-ID: <synthetic@example.invalid>\r\n",
+        "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=fixture\r\n\r\n",
+        "--fixture\r\nContent-Type: text/plain\r\n\r\nLesson body\r\n",
+        "--fixture\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=notes.txt\r\n\r\nAttached notes\r\n--fixture--\r\n",
+    )).unwrap();
+    let records = import(ImportFormat::Outlook, &path, None, &scope())
+        .unwrap()
+        .records;
+    assert!(records[0].raw_text.contains("Lesson body"));
+    assert!(records[1].raw_text.contains("Attached notes"));
+    assert_eq!(
+        records[1].links[0].target.external_id,
+        records[0].external_id
+    );
+    let renamed = dir.path().join("renamed.eml");
+    fs::rename(path, &renamed).unwrap();
+    assert_eq!(
+        import(ImportFormat::Outlook, &renamed, None, &scope())
+            .unwrap()
+            .records,
+        records
+    );
+
+    let path = dir.path().join("fixture.ics");
+    fs::write(&path, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:fixture\r\nSUMMARY:Fixture meeting\r\nDTSTART:20350125T020000Z\r\nDESCRIPTION:Line one\\nLine two\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n").unwrap();
+    let result = import(ImportFormat::Outlook, &path, None, &scope()).unwrap();
+    assert_eq!(
+        result.records[0].properties["start_at"],
+        "2035-01-25T02:00:00Z"
+    );
+    assert_eq!(result.records[0].raw_text, "Line one\nLine two");
+
+    let path = dir.path().join("conversations.json");
+    fs::write(&path, r#"[{"uuid":"c1","name":"Fixture chat","chat_messages":[{"sender":"human","content":[{"type":"text","text":"Question"}]}]}]"#).unwrap();
+    let result = import(ImportFormat::Claude, &path, None, &scope()).unwrap();
+    assert_eq!(result.records[0].external_id, "c1");
+    assert!(result.records[0].raw_text.contains("Question"));
+
+    let path = dir.path().join("fixture.html");
+    fs::write(&path, r#"<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><DT><A HREF="https://example.invalid/page">Fixture &amp; notes</A><DT><A HREF="javascript:void(0)">Ignored</A></DL>"#).unwrap();
+    let result = import(ImportFormat::Breezer, &path, None, &scope()).unwrap();
+    assert_eq!(result.records.len(), 1);
+    assert_eq!(result.records[0].title, "Fixture & notes");
+
+    let path = dir.path().join("fixture.md");
+    fs::write(&path, "# Manual OneNote page").unwrap();
+    let result = import(ImportFormat::OneNote, &path, Some("page-1"), &scope()).unwrap();
+    assert_eq!(result.records[0].external_id, "export:page-1");
+    assert_eq!(result.records[0].raw_text, "# Manual OneNote page");
+}
+
+#[tokio::test]
+async fn google_gmail_and_calendar_decode_bodies_and_keep_sync_tokens() {
+    let base = serve(|path, query| match path.as_str() {
+        "/gmail/v1/users/me/threads" => json_response(json!({"threads":[{"id":"t1"}]})),
+        "/gmail/v1/users/me/threads/t1" if query == "format=full" => json_response(json!({
+            "id":"t1","messages":[{
+                "id":"m1","payload":{"mimeType":"multipart/alternative",
+                "headers":[{"name":"Subject","value":"Fixture subject"},{"name":"From","value":"fixture@example.invalid"}],
+                "parts":[{"mimeType":"text/html","body":{"data":"PHA-SFRNTDwvcD4"}},{"mimeType":"text/plain","body":{"data":"UGxhaW4gZml4dHVyZQ"}}]}
+            }]
+        })),
+        "/calendar/v3/calendars/primary/events" if query.contains("syncToken=original") =>
+            json_response(json!({"items":[{"id":"deleted","status":"cancelled"}],"nextSyncToken":"incremental"})),
+        "/calendar/v3/calendars/primary/events" => json_response(json!({
+            "items":[{"id":"e1","summary":"All-day fixture","description":"<p>Calendar text</p>","start":{"date":"2035-05-21"}}],
+            "nextSyncToken":"original"
+        })),
+        _ => panic!("Unexpected Google request {path}?{query}"),
+    }).await;
+    let gmail = Google::with_base(
+        GoogleService::Gmail,
+        &format!("{base}/gmail/v1"),
+        "sample-token".into(),
+        scope(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let result = gmail.sync(None).await.unwrap();
+    assert_eq!(result.records[0].title, "Fixture subject");
+    assert!(result.records[0].raw_text.contains("Plain fixture"));
+    assert_eq!(
+        result.records[0].properties["messages"][0]["from"],
+        "fixture@example.invalid"
+    );
+
+    let calendar = Google::with_base(
+        GoogleService::Calendar,
+        &format!("{base}/calendar/v3"),
+        "sample-token".into(),
+        scope(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let result = calendar.sync(None).await.unwrap();
+    assert_eq!(result.records[0].properties["start_at"], "2035-05-21");
+    assert!(result.records[0].raw_text.contains("Calendar text"));
+    let incremental = calendar.sync(result.next_cursor.as_deref()).await.unwrap();
+    assert!(incremental.records.is_empty());
+    assert_eq!(incremental.next_cursor.as_deref(), Some("incremental"));
+}
+
+#[tokio::test]
+async fn graph_outlook_reads_mail_events_and_file_attachments() {
+    let base = serve(|path, _| match path.as_str() {
+        "/v1.0/me/messages" => json_response(json!({"value":[{
+            "id":"m1","subject":"Fixture mail", "body":{"contentType":"html","content":"<p>Mail fixture</p>"},
+            "hasAttachments":true, "conversationId":"conversation-fixture"
+        }]})),
+        "/v1.0/me/messages/m1/attachments" => json_response(json!({"value":[{
+            "@odata.type":"#microsoft.graph.fileAttachment","id":"a1","name":"brief.txt","size":18,"contentType":"text/plain"
+        }]})),
+        "/v1.0/me/messages/m1/attachments/a1/$value" => Response::new(Body::from("Fixture attachment")),
+        "/v1.0/me/events" => json_response(json!({"value":[{
+            "id":"e1","subject":"Fixture event","start":{"dateTime":"2035-05-30T12:00:00","timeZone":"UTC"}
+        }]})),
+        _ => panic!("Unexpected Graph request {path}"),
+    }).await;
+    let outlook = MicrosoftGraph::with_base(
+        &format!("{base}/v1.0"),
+        GraphService::Outlook,
+        "sample-token".into(),
+        scope(),
+    )
+    .unwrap();
+    let records = outlook.sync(None).await.unwrap().records;
+    assert_eq!(
+        records[0].properties["conversationId"],
+        "conversation-fixture"
+    );
+    assert!(records[0].raw_text.contains("Mail fixture"));
+    assert_eq!(records[1].raw_text, "Fixture attachment");
+    assert_eq!(
+        records[1].links[0].target.external_id,
+        records[0].external_id
+    );
+    assert_eq!(records[2].properties["start_at"], "2035-05-30T12:00:00Z");
+}
+
+#[test]
+fn onenote_pdf_export_extracts_the_searchable_text_layer() {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        {
+            let stream = "BT /F1 12 Tf 20 200 Td (Fixture page text) Tj ET\n";
+            format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len())
+        },
+    ];
+    let mut pdf = "%PDF-1.4\n".to_owned();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+    }
+    let pos = pdf.len();
+    pdf.push_str("xref\n0 6\n0000000000 65535 f \n");
+    for offset in offsets {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{pos}\n%%EOF\n"
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fixture.pdf");
+    fs::write(&path, pdf).unwrap();
+    let result = import(ImportFormat::OneNote, &path, None, &scope()).unwrap();
+    assert!(result.records[0].raw_text.contains("Fixture page text"));
+}

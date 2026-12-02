@@ -1,0 +1,22 @@
+[Unit]
+Description=RecallOS connector %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=recallos
+Group=recallos
+ExecStart=/usr/local/bin/recallos-pi-browser-bridge run /etc/recallos/connectors/%i.json
+Restart=on-failure
+RestartSec=30
+UMask=0077
+StateDirectory=recallos-%i
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

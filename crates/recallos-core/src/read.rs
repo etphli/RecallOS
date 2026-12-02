@@ -1,0 +1,279 @@
+use crate::{
+    access::Scope, encode, normalize_embedding,
+    storage::{edge_row, node_row, source_row, EDGE_COLUMNS, ENDPOINTS, NODE_COLUMNS, SOURCE_COLUMNS},
+    Edge, Error, Graph, Neighborhood, Node, Result, Search, SearchResult, Source, Store,
+};
+use chrono::{DateTime, NaiveDate};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
+
+pub(crate) fn find_node(db: &Connection, scope: &Scope, id: &str) -> Result<Node> {
+    db.query_row(
+        &format!("SELECT {NODE_COLUMNS} FROM nodes n WHERE n.id=?1
+         AND n.domain_id IN (SELECT value FROM json_each(?2))"),
+        params![id, scope.json], node_row,
+    )
+    .optional()?
+    .ok_or(Error::NotFound("Node not found"))
+}
+
+pub(crate) fn visible_sources(
+    db: &Connection, scope: &Scope, id: &str, excerpt: bool,
+) -> Result<Vec<Source>> {
+    let columns = if excerpt {
+        SOURCE_COLUMNS.replace("s.raw_text", "substr(s.raw_text,1,1024)")
+    } else {
+        SOURCE_COLUMNS.to_owned()
+    };
+    let mut statement = db.prepare_cached(&format!(
+        "SELECT {columns} FROM node_sources ns JOIN nodes n ON n.id=ns.node_id
+         JOIN sources s ON s.id=ns.source_id WHERE n.id=?1
+         AND n.domain_id IN (SELECT value FROM json_each(?2))
+         AND s.domain_hint IN (SELECT value FROM json_each(?2))
+         ORDER BY s.synced_at DESC,s.id LIMIT ?3"
+    ))?;
+    let rows = statement.query_map(params![id, scope.json, if excerpt { 3 } else { 100 }], source_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn edges_between(db: &Connection, scope: &Scope, nodes: &[Node]) -> Result<Vec<Edge>> {
+    let ids = encode(&nodes.iter().map(|node| &node.id).collect::<Vec<_>>())?;
+    let columns = EDGE_COLUMNS.replace("e.source_id", "s.id");
+    let mut statement = db.prepare_cached(&format!(
+        "SELECT {columns} FROM edges e {ENDPOINTS}
+         LEFT JOIN sources s ON s.id=e.source_id AND s.domain_hint IN (SELECT value FROM json_each(?1))
+         WHERE a.domain_id IN (SELECT value FROM json_each(?1))
+           AND b.domain_id IN (SELECT value FROM json_each(?1))
+           AND a.id IN (SELECT value FROM json_each(?2))
+           AND b.id IN (SELECT value FROM json_each(?2))
+         ORDER BY e.id"
+    ))?;
+    let rows = statement.query_map(params![scope.json, ids], edge_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn recent(
+    db: &Connection, scope: &Scope, kinds: &[String], limit: usize,
+) -> Result<Vec<Node>> {
+    let mut statement = db.prepare_cached(&format!(
+        "SELECT {NODE_COLUMNS} FROM nodes n
+         WHERE n.domain_id IN (SELECT value FROM json_each(?1)) AND NOT n.archived
+         AND (?2 = '[]' OR n.kind IN (SELECT value FROM json_each(?2)))
+         ORDER BY n.updated_at DESC,n.id DESC LIMIT ?3"
+    ))?;
+    let rows = statement.query_map(params![scope.json, encode(&kinds)?, limit], node_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn ranked_nodes(
+    db: &Connection, candidates_sql: &str, query: &str, scope: &Scope, kinds: &str, limit: usize,
+) -> Result<Vec<Node>> {
+    let mut statement = db.prepare_cached(&format!(
+        "WITH candidates AS MATERIALIZED ({candidates_sql})
+         SELECT {NODE_COLUMNS} FROM candidates c JOIN nodes n ON n.id=c.node_id
+         WHERE n.domain_id IN (SELECT value FROM json_each(?2)) AND NOT n.archived
+         AND (?3 = '[]' OR n.kind IN (SELECT value FROM json_each(?3)))
+         GROUP BY n.id ORDER BY MAX(c.score) DESC,n.id LIMIT ?4"
+    ))?;
+    let rows = statement.query_map(params![query, scope.json, kinds, limit], node_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn fts_query(query: &str) -> String {
+    query.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|token| !token.is_empty())
+        .take(32)
+        .map(|token| format!("\"{token}\"*"))
+        .collect::<Vec<_>>().join(" OR ")
+}
+
+impl Store {
+    pub fn graph(
+        &self, grants: &[String], domains: Option<&[String]>, kinds: &[String], limit: usize,
+    ) -> Result<Graph> {
+        let scope = Scope::select(grants, domains)?;
+        let nodes = recent(&self.db, &scope, kinds, limit.clamp(1,10_000))?;
+        let edges = edges_between(&self.db, &scope, &nodes)?;
+        Ok(Graph { nodes, edges })
+    }
+
+    pub fn neighborhood(&self, grants: &[String], id: &str, depth: usize) -> Result<Neighborhood> {
+        let scope = Scope::select(grants, None)?;
+        let node = find_node(&self.db, &scope, id)?;
+        let mut nodes = vec![node.clone()];
+        let mut visited = HashSet::from([node.id.clone()]);
+        let mut frontier = vec![node.id.clone()];
+        let mut statement = self.db.prepare_cached(&format!(
+            "WITH scoped_edges AS (
+                 SELECT a.id AS a_id,b.id AS b_id FROM edges e {ENDPOINTS}
+                 WHERE a.domain_id IN (SELECT value FROM json_each(?1))
+                   AND b.domain_id IN (SELECT value FROM json_each(?1))
+             ), neighbors AS (
+                 SELECT a_id AS id FROM scoped_edges WHERE b_id IN (SELECT value FROM json_each(?2))
+                 UNION SELECT b_id FROM scoped_edges WHERE a_id IN (SELECT value FROM json_each(?2))
+             )
+             SELECT {NODE_COLUMNS} FROM neighbors k JOIN nodes n ON n.id=k.id
+             WHERE n.domain_id IN (SELECT value FROM json_each(?1))
+               AND n.id NOT IN (SELECT value FROM json_each(?3)) AND NOT n.archived
+             ORDER BY n.id LIMIT ?4"
+        ))?;
+        for _ in 0..depth.min(3) {
+            let rows = statement.query_map(
+                params![scope.json, encode(&frontier)?, encode(&visited)?, 500 - nodes.len()],
+                node_row,
+            )?;
+            let next = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            if next.is_empty() { break; }
+            frontier = next.iter().map(|node| node.id.clone()).collect();
+            visited.extend(frontier.iter().cloned());
+            nodes.extend(next);
+        }
+        let edges = edges_between(&self.db, &scope, &nodes)?;
+        let sources = visible_sources(&self.db, &scope, id, false)?;
+        Ok(Neighborhood { node, nodes, edges, sources })
+    }
+
+    pub fn search(&self, grants: &[String], input: &Search) -> Result<Vec<SearchResult>> {
+        let scope = Scope::select(grants, input.domains.as_deref())?;
+        let limit = input.limit.unwrap_or(20).clamp(1,100);
+        if input.query.len() > 4096 {
+            return Err(Error::Invalid("Query exceeds 4096 bytes"));
+        }
+        let query = fts_query(&input.query);
+        if query.is_empty() && input.embedding.is_none() {
+            return recent(&self.db, &scope, &input.kinds, limit)?.into_iter()
+                .map(|node| self.search_result(&scope, node, 0.0)).collect();
+        }
+
+        let kinds = encode(&input.kinds)?;
+        let mut ranked = HashMap::<String, (Node, f64)>::new();
+        if !query.is_empty() {
+            let lexical = ranked_nodes(
+                &self.db,
+                "SELECT node_id, length(highlight(chunks_fts,3,'[[[',']]]')) - length(content) AS score
+                 FROM chunks_fts
+                 WHERE chunks_fts MATCH ?1 AND domain_id IN (SELECT value FROM json_each(?2))",
+                &query, &scope, &kinds, limit,
+            )?;
+            add_ranking(&mut ranked, lexical);
+        }
+        if let Some(embedding) = &input.embedding {
+            let embedding = encode(&normalize_embedding(embedding)?)?;
+            let semantic = ranked_nodes(
+                &self.db,
+                "SELECT n.id AS node_id, embedding_cosine(v.embedding_json,?1) AS score
+                 FROM chunks_vec v JOIN node_sources ns ON ns.source_id=v.source_id
+                 JOIN nodes n ON n.id=ns.node_id AND n.domain_id=v.domain_id
+                 WHERE v.domain_id IN (SELECT value FROM json_each(?2)) AND score IS NOT NULL",
+                &embedding, &scope, &kinds, limit,
+            )?;
+            add_ranking(&mut ranked, semantic);
+        }
+
+        let mut ranked: Vec<_> = ranked.into_values().collect();
+        ranked.sort_by(|(a_node, a_score),(b_node,b_score)| {
+            b_score.total_cmp(a_score).then_with(|| a_node.id.cmp(&b_node.id))
+        });
+        ranked.into_iter().take(limit)
+            .map(|(node, score)| self.search_result(&scope, node, score)).collect()
+    }
+
+    fn search_result(&self, scope: &Scope, node: Node, score: f64) -> Result<SearchResult> {
+        let sources = visible_sources(&self.db, scope, &node.id, true)?;
+        Ok(SearchResult { node, score, sources })
+    }
+
+    pub fn profile(&self, grants: &[String], domain: Option<&str>) -> Result<Vec<Node>> {
+        let requested = domain.map(|domain| vec![domain.to_owned()]);
+        let scope = Scope::select(grants, requested.as_deref())?;
+        recent(&self.db, &scope, &["profile_digest".to_owned()], 100)
+    }
+
+    pub fn timeline(
+        &self, grants: &[String], domain: Option<&str>, from_iso: Option<&str>, to_iso: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Node>> {
+        for bound in [from_iso,to_iso].into_iter().flatten() {
+            if DateTime::parse_from_rfc3339(bound).is_err()
+                && NaiveDate::parse_from_str(bound, "%Y-%m-%d").is_err()
+            {
+                return Err(Error::Invalid("Timeline bounds must be RFC 3339 timestamps or dates"));
+            }
+        }
+        let requested = domain.map(|domain| vec![domain.to_owned()]);
+        let scope = Scope::select(grants, requested.as_deref())?;
+        let mut statement = self.db.prepare_cached(&format!(
+            "SELECT {NODE_COLUMNS}, coalesce(
+               julianday(json_extract(n.properties_json,'$.due_at')),
+               julianday(json_extract(n.properties_json,'$.dueAt')),
+               julianday(json_extract(n.properties_json,'$.dueDateLocal')),
+               julianday(json_extract(n.properties_json,'$.start_at')),
+               julianday(json_extract(n.properties_json,'$.date')),
+               julianday(n.updated_at)) AS event_date
+             FROM nodes n WHERE n.domain_id IN (SELECT value FROM json_each(?1)) AND NOT n.archived
+               AND (?2 IS NULL OR event_date >= julianday(?2))
+               AND (?3 IS NULL OR event_date <= julianday(?3))
+             ORDER BY event_date DESC,n.id LIMIT ?4"
+        ))?;
+        let rows = statement.query_map(
+            params![scope.json,from_iso,to_iso,limit.clamp(1,500)], node_row,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+fn add_ranking(ranked: &mut HashMap<String, (Node, f64)>, nodes: Vec<Node>) {
+    for (index, node) in nodes.into_iter().enumerate() {
+        let entry = ranked.entry(node.id.clone()).or_insert((node,0.0));
+        entry.1 += 1.0 / (60.0 + index as f64 + 1.0);
+    }
+}
+
+impl Store {
+    pub fn context_sources(&self, grants: &[String], nodes: &[String]) -> Result<Vec<Source>> {
+        let scope = Scope::select(grants, None)?;
+        let mut sources = Vec::new();
+        let mut seen = HashSet::new();
+        for node in nodes.iter().take(30) {
+            for source in visible_sources(&self.db, &scope, node, true)? {
+                if seen.insert(source.id.clone()) { sources.push(source); }
+            }
+        }
+        Ok(sources)
+    }
+
+    pub fn pending_background_sources(&self, client: &crate::Client, domain: &str) -> Result<Vec<Source>> {
+        client.require_auto_writer()?;
+        let requested = [domain.to_owned()];
+        let scope = Scope::select(&client.allowed_domains,Some(&requested))?;
+        let columns = SOURCE_COLUMNS.replace("s.raw_text", "substr(s.raw_text,1,4096)");
+        let mut statement = self.db.prepare_cached(&format!(
+            "SELECT {columns} FROM sources s LEFT JOIN codex_sources j ON j.source_id=s.id
+             WHERE s.domain_hint IN (SELECT value FROM json_each(?1))
+               AND (j.synced_at IS NULL OR j.synced_at <> s.synced_at)
+               AND EXISTS (SELECT 1 FROM node_sources ns JOIN nodes n ON n.id=ns.node_id
+                           WHERE ns.source_id=s.id AND n.domain_id=s.domain_hint AND NOT n.archived)
+             ORDER BY s.synced_at,s.id LIMIT 5"
+        ))?;
+        let rows = statement.query_map([scope.json], source_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn profile_is_current(&self, client: &crate::Client, domain: &str, hash: &str) -> Result<bool> {
+        client.require_auto_writer()?;
+        let requested = [domain.to_owned()];
+        let scope = Scope::select(&client.allowed_domains,Some(&requested))?;
+        Ok(self.db.prepare_cached(
+            "SELECT 1 FROM codex_profiles WHERE domain_id IN (SELECT value FROM json_each(?1)) AND context_hash=?2"
+        )?.exists(params![scope.json,hash])?)
+    }
+}
+
+impl Store {
+    pub fn context_graph(&self, grants: &[String], node_ids: &[String]) -> Result<Graph> {
+        let scope = Scope::select(grants,None)?;
+        let nodes = node_ids.iter().map(|id| find_node(&self.db,&scope,id)).collect::<Result<Vec<_>>>()?;
+        let edges = edges_between(&self.db,&scope,&nodes)?;
+        Ok(Graph { nodes, edges })
+    }
+}

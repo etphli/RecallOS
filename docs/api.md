@@ -1,0 +1,113 @@
+# RecallOS hub API
+
+Use `/v1` and send `Authorization: Bearer <token>` on every request except `GET /health`. JSON uses snake_case. IDs are strings and timestamps are UTC RFC 3339 strings. Requests with JSON bodies use `Content-Type: application/json`. List filters `domains` and `kinds` take comma-separated values. Absent domain filters use the token's domain grants. Explicit filters containing an ungranted domain return 403. An object outside the caller's scope returns 404, including on mutation.
+
+Errors have the shape `{"error":{"code":"forbidden","message":"..."}}`. Codes are `invalid_request` (400), `unauthorized` (401), `forbidden` (403), `not_found` (404), `conflict` (409), `body_too_large` (413), and `internal` (500). Bearer tokens are secret and appear only when issued.
+
+## Graph reads
+
+| Method and path | Query | Response |
+| --- | --- | --- |
+| GET /health | | `{"status":"ok"}` |
+| GET /v1/domains | | `{"domains":Domain[]}` |
+| GET /v1/graph | `domains,kinds,limit` (default 5000, max 10000) | `{"nodes":Node[],"edges":Edge[]}` |
+| GET /v1/search | `q,domains,kinds,limit` (default 20, max 100) | `{"results":SearchResult[]}` |
+| POST /v1/search | JSON `{"query":"...", "domains":["school"], "kinds":["note"], "limit":20, "embedding":[0.1,0.2]}` | `{"results":SearchResult[]}` |
+| GET /v1/nodes/{id} | `depth` (default 1, max 3) | `{"node":Node,"nodes":Node[],"edges":Edge[],"sources":Source[]}` |
+| GET /v1/profile | `domain` | `{"nodes":Node[]}` |
+| GET /v1/timeline | `domain,from_iso,to_iso,limit` (default 50, max 500) | `{"nodes":Node[]}` |
+
+Search accepts plain text. POST can supply a vector from the same embedding model as the ingested records. The hub combines lexical and cosine rankings when both are available. Empty queries without a vector return recent matching nodes. Graph, search, and timeline exclude archived nodes. Archived nodes can still be opened by ID. Neighborhoods include the root, are bounded to 500 nodes, and return provenance for the root. An edge is visible only when both endpoints are visible. Source visibility uses the source's domain, including after a node moves. Timeline uses `properties.due_at`, `properties.dueAt`, `properties.dueDateLocal`, `properties.start_at`, `properties.date`, or the node's `updated_at`, in that order.
+
+```ts
+type Domain = { id: string; display_name: string; color: string; default_ai_readable: boolean }
+type Node = {
+  id: string; domain_id: string; kind: string; title: string; summary: string
+  properties: Record<string, unknown>; confidence: number; user_locked: boolean
+  archived: boolean; created_at: string; updated_at: string
+}
+type Edge = {
+  id: string; from_node_id: string; to_node_id: string; relation: string
+  weight: number; user_locked: boolean; source_id: string | null; created_at: string
+}
+type Source = {
+  id: string; connector: string; external_id: string; device_id: string | null
+  domain_hint: string; content_hash: string; raw_uri: string | null
+  raw_text: string; metadata: Record<string, unknown>; synced_at: string
+}
+type SearchResult = { node: Node; score: number; sources: Source[] }
+```
+
+## Edits, previews, and undo
+
+`POST /v1/batches/preview` and `POST /v1/batches` accept `{"operations":Operation[]}`. Each batch accepts 1 to 100 operations. Preview runs the same validation and rolls back its transaction. Apply returns the committed diff. To apply exactly the previewed edit, send the returned `preview_token` alongside `operations`. The hub returns 409 if the affected state changed and keeps server-generated IDs stable for that preview. Direct writes without a preview token are also supported.
+
+```ts
+type Operation =
+  | { op: "create_node"; id?: string; domain_id: string; kind: string; title: string; summary?: string; properties?: Record<string, unknown>; confidence?: number }
+  | { op: "update_node"; id: string; kind?: string; title?: string; summary?: string; properties?: Record<string, unknown>; confidence?: number }
+  | { op: "move_node_domain"; id: string; domain_id: string }
+  | { op: "merge_nodes"; source_id: string; target_id: string }
+  | { op: "link_nodes"; id?: string; from_node_id: string; to_node_id: string; relation: string; weight?: number }
+  | { op: "unlink_nodes"; id: string }
+  | { op: "archive_node"; id: string }
+
+type Change = { entity: "node" | "edge" | "node_source"; id: string; before: object | null; after: object | null }
+type Batch = { batch_id: string; changes: Change[]; status: "preview" | "applied" | "proposed"; preview_token?: string; proposal_id?: string }
+```
+
+Updates merge property keys, and manual node/edge edits lock the affected rows. A merge requires both nodes in the same domain. Merging archives the source node and transfers its links and provenance. A domain move requires grants for the old and new domains and any domains touched by incident edges. An edit batch is atomic.
+
+`POST /v1/batches/{batch_id}/revert` returns a new applied `Batch`. Undo rejects a previously reverted batch or a batch whose affected rows changed afterward. Undo is recorded in the journal.
+
+Write policies are `none` (403), `propose_only` (stores a proposal on apply and returns 202), and `auto_with_undo` (applies). Both write policies can preview. Auto writers can undo their own batches within their current scope. Administrators can undo any batch within their own scope.
+
+`GET /v1/proposals` returns `{"proposals":Proposal[]}` for an administrator's scope or a writer's own pending proposals within scope. A proposal has `id,client_id,operations,changes,created_at`. Administrators use `POST /v1/proposals/{id}/apply` (returns the batch) and `POST /v1/proposals/{id}/reject` (204). Reviewing a stale proposal returns 409 on apply.
+
+## Ingestion and connectors
+
+`POST /v1/ingest` requires `auto_with_undo` and accepts `{"records":IngestedRecord[]}`. All records are validated and committed together. The hub identifies records by connector, external ID, and device ID. The same content hash and domain give an unchanged result. Sync updates source evidence and skips changes to locked nodes. To reclassify a source, the caller must have grants for both domains.
+
+```ts
+type SourceRef = { external_id: string; connector?: string; device_id?: string | null }
+type IngestedRecord = {
+  connector: string; external_id: string; device_id?: string | null
+  domain_id: string; content_hash: string; raw_uri?: string | null; raw_text?: string
+  metadata?: Record<string, unknown>; kind: string; title: string; summary?: string
+  properties?: Record<string, unknown>; confidence?: number; embedding?: number[]
+  links?: { target: SourceRef; relation: string; weight?: number }[]
+}
+type IngestResult = { source_id: string; node_id: string; status: "created" | "updated" | "unchanged" }
+```
+
+A successful response is `{"results":IngestResult[]}`. Link targets resolve by source identity, including records in the same batch. The omitted connector and device ID inherit from the current record. An unresolved reference returns 404. Resolve and submit dependent records together when linking newly synced items.
+
+`GET /v1/connectors` returns `{"connectors":ConnectorStatus[]}` in the caller's scope. `PUT /v1/connectors/{connector}` requires an auto writer, accepts `ConnectorStatus` with the `connector` field omitted, and returns the stored status. A status has `connector,domain_id,status,updated_at,message`; omit `updated_at` on write and omit or send null for `message`. Supported statuses are `connected`, `needs_reauth`, and `error`. Keep credentials out of status messages.
+
+## Access administration
+
+`GET /v1/access/me` returns the authenticated `Client`. Administrators can manage non-administrator clients whose full grants are covered by their own. The administrative role is assigned locally.
+
+```ts
+type Client = {
+  id: string; name: string; allowed_domains: string[]
+  write_policy: "none" | "propose_only" | "auto_with_undo"
+  is_admin: boolean; last_seen_at: string | null
+}
+type ClientInput = { name: string; allowed_domains: string[]; write_policy: Client["write_policy"] }
+type AccessEvent = {
+  id: string; client_id: string; tool_or_endpoint: string; query_summary: string
+  domains_accessed: string[]; returned_node_ids: string[]; timestamp: string; status: number
+}
+```
+
+| Method and path | Request | Response |
+| --- | --- | --- |
+| GET /v1/access/clients | | `{"clients":Client[]}` |
+| POST /v1/access/clients | `ClientInput` | `{"client":Client,"token":"..."}` (201) |
+| PUT /v1/access/clients/{id} | `ClientInput` | `Client` |
+| DELETE /v1/access/clients/{id} | | 204 |
+| GET /v1/access/audit | optional `?limit=100` (max 500) | `{"events":AccessEvent[]}` |
+| POST /v1/domains | `Domain` | `Domain` (201) |
+
+Audit returns recent authenticated requests visible to the administrator. Poll this endpoint for the access log view. The audit stores route metadata and IDs while keeping tokens, request bodies, and query text out of the log. Custom domains created over HTTP are added to the creating administrator's grants.

@@ -1,0 +1,46 @@
+name: Raspberry Pi
+on:
+  workflow_call:
+  push:
+    branches: [build/recallos]
+    paths: ['crates/**', 'workers/**', 'deploy/pi/**', 'Cargo.*', '.github/workflows/pi.yml']
+permissions:
+  contents: read
+jobs:
+  pi:
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-unknown-linux-gnu
+            compiler: aarch64-linux-gnu
+            emulator: qemu-aarch64
+          - target: armv7-unknown-linux-gnueabihf
+            compiler: arm-linux-gnueabihf
+            emulator: qemu-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: sudo apt-get update && sudo apt-get install -y gcc-${{ matrix.compiler }} g++-${{ matrix.compiler }} qemu-user
+      - run: cargo build --locked --release --workspace --target ${{ matrix.target }}
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+      - name: Execute each ARM binary
+        run: |
+          for program in recallos-hub recallos-mcp recallos-pi-browser-bridge; do
+            ${{ matrix.emulator }} -L /usr/${{ matrix.compiler }} target/${{ matrix.target }}/release/"$program" --help
+          done
+      - name: Package Pi services
+        run: |
+          mkdir pi
+          find target/${{ matrix.target }}/release -maxdepth 1 -name 'recallos-*' -type f -executable -exec cp {} pi/ \;
+          cp -R deploy/pi/. pi/
+          cp workers/pi-browser-bridge/systemd/*.service pi/
+          tar -C pi -czf recallos-${{ matrix.target }}.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-${{ matrix.target }}
+          path: recallos-*.tar.gz
