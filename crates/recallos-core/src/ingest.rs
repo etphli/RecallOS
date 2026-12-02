@@ -130,21 +130,27 @@ fn validate_records(records: &[IngestedRecord]) -> Result<Vec<Option<Vec<f64>>>>
         .collect()
 }
 
-fn is_degraded_pdf_retry(existing: &Source, record: &IngestedRecord) -> bool {
-    if record.connector != "onenote" {
-        return false;
+enum RetainedPdf {
+    SameFile,
+    UnknownFile,
+}
+
+fn retain_pdf_on_partial_import(existing: &Source, record: &IngestedRecord) -> Option<RetainedPdf> {
+    let incoming = record.metadata.get("pdf_ocr")?;
+    if record.connector != "onenote" || incoming["complete"].as_bool() != Some(false) {
+        return None;
     }
-    let (Some(previous), Some(incoming)) = (
-        existing.metadata.get("pdf_ocr"),
-        record.metadata.get("pdf_ocr"),
-    ) else {
-        return false;
-    };
-    previous["complete"].as_bool() == Some(true)
-        && incoming["complete"].as_bool() == Some(false)
-        && previous["input_sha256"]
-            .as_str()
-            .is_some_and(|hash| incoming["input_sha256"].as_str() == Some(hash))
+    let incoming_hash = incoming["input_sha256"].as_str()?;
+    let previous = existing
+        .metadata
+        .get("pdf_ocr")
+        .unwrap_or(&serde_json::Value::Null);
+    if let Some(previous_hash) = previous["input_sha256"].as_str() {
+        return (previous_hash == incoming_hash && previous["complete"].as_bool() == Some(true))
+            .then_some(RetainedPdf::SameFile);
+    }
+    // A legacy import has no file fingerprint to compare against.
+    (!existing.raw_text.trim().is_empty()).then_some(RetainedPdf::UnknownFile)
 }
 
 impl Store {
@@ -192,14 +198,23 @@ impl Store {
             };
             source_domains.push(domain_id.clone());
             if let (Some(existing), Some(node)) = (&existing, &before) {
+                let retained_pdf = if preserve_domains {
+                    retain_pdf_on_partial_import(&existing.source, record)
+                } else {
+                    None
+                };
                 if &existing.source.domain_hint == domain_id
                     && (existing.source.content_hash == record.content_hash
-                        || (preserve_domains && is_degraded_pdf_retry(&existing.source, record)))
+                        || retained_pdf.is_some())
                 {
                     results.push(IngestResult {
                         source_id: existing.source.id.clone(),
                         node_id: node.id.clone(),
                         status: IngestStatus::Unchanged,
+                        pdf_replacement_deferred: matches!(
+                            retained_pdf,
+                            Some(RetainedPdf::UnknownFile)
+                        ),
                     });
                     continue;
                 }
@@ -305,6 +320,7 @@ impl Store {
                 } else {
                     IngestStatus::Created
                 },
+                pdf_replacement_deferred: false,
             });
         }
 

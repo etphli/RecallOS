@@ -211,25 +211,32 @@ async fn sync(
                 "No records were importable".into(),
             ));
         }
-        ingest(hub, config, run_id, &synced.records)
-            .await
-            .map_err(|error| {
+        let pdf_replacement_deferred = ingest(hub, config, run_id, &synced.records).await.map_err(
+            |error| {
                 (
                     "error",
                     "The hub could not accept the sync batch. Check worker permissions and logs.",
                     error,
                 )
-            })?;
+            },
+        )?;
         if let Some(cursor) = &synced.next_cursor {
             state
                 .save(state_key, cursor)
                 .map_err(|error| ("error", "Could not save the worker cursor.", error))?;
         }
-        Ok::<_, Failure>((
-            synced.records.len(),
-            synced.warnings,
-            synced.warning_message,
-        ))
+        let warning = if pdf_replacement_deferred {
+            let partial = synced
+                .warning_message
+                .as_deref()
+                .unwrap_or("Partial PDF import.");
+            Some(format!(
+                "{partial} RecallOS kept the existing text because it could not identify the previously imported file. Reimport with working OCR to replace it."
+            ))
+        } else {
+            synced.warning_message
+        };
+        Ok::<_, Failure>((synced.records.len(), synced.warnings, warning))
     };
     let result = tokio::time::timeout(Duration::from_secs(300), run)
         .await
@@ -302,7 +309,7 @@ async fn ingest(
     config: &Config,
     run_id: &str,
     records: &[IngestedRecord],
-) -> Result<()> {
+) -> Result<bool> {
     // Preflight every record before making a write so a local size error doesn't partially commit.
     let sizes: Vec<usize> = records
         .iter()
@@ -312,6 +319,7 @@ async fn ingest(
         return Err("A projected record exceeds the hub batch byte limit".into());
     }
     let mut start = 0;
+    let mut pdf_replacement_deferred = false;
     while start < records.len() {
         let mut total = 16;
         let mut end = start;
@@ -331,7 +339,7 @@ async fn ingest(
             }),
         )
         .await?;
-        let acknowledged = result["results"].as_array().is_some_and(|results| {
+        let Some(results) = result["results"].as_array().filter(|results| {
             results.len() == end - start
                 && results.iter().all(|result| {
                     result["source_id"].is_string()
@@ -341,11 +349,13 @@ async fn ingest(
                             Some("created" | "updated" | "unchanged")
                         )
                 })
-        });
-        if !acknowledged {
+        }) else {
             return Err("The hub returned an incomplete ingest acknowledgement".into());
-        }
+        };
+        pdf_replacement_deferred |= results
+            .iter()
+            .any(|result| result["pdf_replacement_deferred"] == true);
         start = end;
     }
-    Ok(())
+    Ok(pdf_replacement_deferred)
 }

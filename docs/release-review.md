@@ -158,3 +158,34 @@ The panel reviewed `3f3880f`, the second public preview and hardware OCR evidenc
 | **Functionality** | 8.8 | 8.5 | 9.3 |
 | **Visual quality** | 8.8 | 8.9 | 9.3 |
 | **Overall** | 8.8 | 8.6 | 9.2 |
+
+## Round 6
+
+On `7e3831b` the reviewers verified sequential Undo and the same-file OCR retry guard. They found that an older source without a file fingerprint can still lose previously recognized text, and the public sample's connection menu clips at 390 px. The preview installers predated these fixes. Gemini reached its provider quota before returning a score. The mean of the three completed reviews was 8.60/10.
+
+| Feature | GPT-6.1 Sol | GPT-6.2 Sol | Claude Opus 5.5 |
+| --- | ---: | ---: | ---: |
+| First launch, pairing and sample workspace | 8.5 | 8.5 | 8 |
+| 3D Web, filtering and large graphs | 8.5 | 9 | 9 |
+| Tree, backlinks, sources and editing | 9 | 9 | 8.5 |
+| Search and keyboard navigation | 9 | 8.5 | 8.5 |
+| Chat streaming, reasoning summaries and cancellation | 8.5 | 8.5 | 8 |
+| Graph previews, conflicts and undo | 9 | 9 | 8.5 |
+| Selected-file edits and undo | 8.5 | 8.5 | 8 |
+| Startup questions | 8.5 | 8.5 | 8 |
+| Folder watching and background operation | 8.5 | 8.5 | 7.5 |
+| Offline cache, reconnect and revocation | 9 | 8.5 | 8 |
+| Organato and Canvas | 8 | 7.5 | 7.5 |
+| Microsoft sources and Pi session | 8.5 | 8 | 7.5 |
+| Google Drive, Gmail and Calendar | 7.5 | 7.5 | 7 |
+| GitHub, Claude and Breezer | 9.2 | 9 | 8 |
+| Sync controls and domain rules | 8.8 | 9 | 8 |
+| Client grants, audit, MCP and profile sharing | 9 | 9 | 8.5 |
+| Codex ingestion, profiles and hybrid search | 8.5 | 8 | 7.5 |
+| Accessibility and visual identity | 8.7 | 8.5 | 8.5 |
+| Installers, CI, Pi deployment and docs | 9 | 8.5 | 7.5 |
+| Website, demo and trailers | 9.2 | 9 | 8.5 |
+| **UX** | 8.7 | 8.7 | 8.3 |
+| **Functionality** | 8.8 | 8.6 | 8.1 |
+| **Visual quality** | 8.8 | 8.9 | 8.6 |
+| **Overall** | 8.8 | 8.7 | 8.3 |

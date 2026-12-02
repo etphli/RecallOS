@@ -44,7 +44,7 @@ In OneNote for the web, select the page and use **File → Print** if available.
 
 A text-only PDF uses its selectable text. When a PDF has both selectable text and images, the worker keeps the selectable text and runs OCR on pages with images, including screenshots next to selectable text on the same page. If OCR tools are unavailable or OCR exceeds its limits, the worker can still import the selectable text.
 
-If a run cannot check the images, the terminal and connector run details report a partial import with guidance. When you retry the exact same PDF, RecallOS keeps the text from an earlier successful OCR run. If the PDF has changed, the new import replaces the old text for that import ID. Reimport once with OCR available to record the file fingerprint for PDFs imported by an older worker.
+If a run cannot check the images, the terminal and connector run details report a partial import with guidance. When you retry the exact same PDF, RecallOS keeps the text from an earlier successful OCR run. If the file fingerprint confirms the PDF has changed, the new import replaces the old text for that import ID. Older imports have no fingerprint, so RecallOS keeps their existing text until you reimport with working OCR.
 
 For a PDF with no selectable text or a selected PNG or JPEG, the worker requires OCR to import it. The worker recognizes English text on the Pi and sends the extracted text to the configured hub. The scan and intermediate images stay on the Pi.
 

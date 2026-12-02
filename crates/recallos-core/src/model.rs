@@ -241,6 +241,8 @@ pub struct IngestResult {
     pub source_id: String,
     pub node_id: String,
     pub status: IngestStatus,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pdf_replacement_deferred: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]

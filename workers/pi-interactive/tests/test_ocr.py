@@ -105,9 +105,9 @@ class OcrTests(unittest.TestCase):
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
 
-            def call(path, body=None):
+            def call(path, body=None, bearer=admin):
                 request = Request(f"http://127.0.0.1:{port}{path}", headers={
-                    "Authorization": f"Bearer {admin}", "Content-Type": "application/json",
+                    "Authorization": f"Bearer {bearer}", "Content-Type": "application/json",
                 }, data=None if body is None else json.dumps(body).encode())
                 with urlopen(request, timeout=5) as response:
                     return json.load(response)
@@ -256,6 +256,29 @@ class OcrTests(unittest.TestCase):
                     recovered = find_source("amber", "mixed-pages.pdf")
                     self.assertEqual(recovered["id"], original["id"])
                     self.assertIn(replacement_text.decode(), recovered["raw_text"])
+
+                    # Seed the source shape written before PDF fingerprints existed.
+                    call("/v1/ingest", {"records": [{
+                        "connector": "onenote", "external_id": "export:legacy.pdf",
+                        "device_id": "ocr-fixture", "domain_id": "school",
+                        "kind": "note", "title": "legacy", "content_hash": "legacy-pdf",
+                        "raw_text": (header + b"\n\n" + text).decode(),
+                    }]}, bearer=token)
+                    legacy = find_source("zircon", "legacy.pdf")
+                    self.assertNotIn("pdf_ocr", legacy["metadata"])
+                    with patch.dict(os.environ, {"PATH": str(poppler_path)}):
+                        for payload in (mixed_pages, replacement):
+                            stderr = import_file("legacy.pdf", payload)
+                            self.assertEqual(find_source("zircon", "legacy.pdf"), legacy)
+                            self.assertIn("Reimport with working OCR", stderr)
+                            self.assertIn("Reimport with working OCR", last_run()["message"])
+
+                    import_file("legacy.pdf", replacement)
+                    self.assertIsNone(last_run()["message"])
+                    self.assertIsNone(find_source("zircon", "legacy.pdf"))
+                    upgraded = find_source("amber", "legacy.pdf")
+                    self.assertEqual(upgraded["id"], legacy["id"])
+                    self.assertTrue(upgraded["metadata"]["pdf_ocr"]["complete"])
                     self.assertEqual(list(session.clear.glob("import-*")), [])
                 finally:
                     if hub.poll() is None:
