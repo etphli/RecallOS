@@ -1,0 +1,121 @@
+name: Checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  hub:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --workspace
+      - run: python3 tests/hub_smoke.py target/debug/recallos-hub
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - run: npm run tauri -- build
+      - name: Verify macOS disk image and launch bundled app
+        if: runner.os == 'macOS'
+        run: |
+          image=$(find src-tauri/target/release/bundle/dmg -name '*.dmg' -print -quit)
+          hdiutil verify "$image"
+          mountpoint=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$image"
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          app=$(find "$mountpoint" -maxdepth 1 -name '*.app' -print -quit)
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
+          "$app/Contents/MacOS/$executable" &
+          pid=$!
+          sleep 6
+          kill -0 "$pid"
+          kill "$pid"
+          wait "$pid" || true
+      - name: Install Windows MSI and launch RecallOS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem src-tauri/target/release/bundle/msi/*.msi)[0].FullName
+          $install = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited $($install.ExitCode)" }
+          try {
+            $app = Get-ChildItem "$env:ProgramFiles/RecallOS" -Filter *.exe -Recurse | Select-Object -First 1
+            if (!$app) { throw 'The installer did not produce an application executable' }
+            $process = Start-Process $app.FullName -PassThru
+            Start-Sleep -Seconds 6
+            if ($process.HasExited) { throw "Application exited $($process.ExitCode)" }
+            Stop-Process -Id $process.Id
+          } finally {
+            Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /norestart" -Wait
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
+            apps/desktop/src-tauri/target/release/bundle/msi/*.msi
+            apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+  pi:
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-unknown-linux-gnu
+            compiler: aarch64-linux-gnu
+            emulator: qemu-aarch64
+          - target: armv7-unknown-linux-gnueabihf
+            compiler: arm-linux-gnueabihf
+            emulator: qemu-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: sudo apt-get update && sudo apt-get install -y gcc-${{ matrix.compiler }} g++-${{ matrix.compiler }} qemu-user
+      - run: cargo build --locked --release --workspace --target ${{ matrix.target }}
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+      - name: Execute each ARM binary
+        run: |
+          for program in recallos-hub recallos-mcp recallos-pi-browser-bridge; do
+            ${{ matrix.emulator }} -L /usr/${{ matrix.compiler }} target/${{ matrix.target }}/release/"$program" --help
+          done
+      - name: Package Pi services
+        run: |
+          mkdir pi
+          find target/${{ matrix.target }}/release -maxdepth 1 -name 'recallos-*' -type f -executable -exec cp {} pi/ \;
+          cp -R deploy/pi/. pi/
+          cp workers/pi-browser-bridge/systemd/*.service pi/
+          tar -C pi -czf recallos-${{ matrix.target }}.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-${{ matrix.target }}
+          path: recallos-*.tar.gz

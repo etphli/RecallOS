@@ -1,0 +1,23 @@
+[Unit]
+Description=RecallOS personal knowledge hub
+After=network.target
+
+[Service]
+User=recallos
+Group=recallos
+StateDirectory=recallos
+StateDirectoryMode=0700
+Environment=PATH=/opt/recallos/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/var/lib/recallos
+WorkingDirectory=/var/lib/recallos
+UMask=0077
+ExecStart=/usr/local/lib/recallos/recallos-hub --database /var/lib/recallos/hub.sqlite serve --bind 127.0.0.1:8765
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
