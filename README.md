@@ -6,7 +6,13 @@ RecallOS keeps a private knowledge graph for school, projects and personal work.
 
 [Desktop downloads](https://github.com/etphli/RecallOS/releases) · [Interactive preview](https://etphli.github.io/RecallOS/)
 
-## Run the desktop
+## Install RecallOS
+
+Download the DMG for an Apple Silicon Mac, or the x64 MSI or setup EXE for Windows. Open the DMG and drag RecallOS into Applications, or run one of the Windows installers. The macOS build uses ad-hoc signing and the Windows installers are unsigned. Every release includes SHA-256 checksums.
+
+On first launch, the sample workspace lets you explore fictional data. To use your own graph, open the connection menu and pair the app with your hub. Close the main window to keep it running in the tray. The connection menu also has a start-at-login setting.
+
+## Build the desktop locally
 
 Install Rust, Node.js 24, and the [Tauri build prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. From this checkout:
 
@@ -15,8 +21,6 @@ cd apps/desktop
 npm ci
 npm run tauri -- dev
 ```
-
-Open the sample workspace to explore with fictional data. Pair the native app with your hub to use your own graph. Each AI client receives its own domain grants and write policy.
 
 ## Host a hub
 
@@ -36,6 +40,7 @@ The first command prints a private pairing token. Enter the token and `http://12
 - [Native desktop commands and cache](docs/desktop-native.md)
 - [Codex and MCP integration](docs/ai.md)
 - [Connector setup](docs/connectors.md)
+- [School Microsoft browser and export setup](docs/pi-interactive.md)
 - [Breezer profile sharing](docs/breezer.md)
 
 ```sh
@@ -46,6 +51,8 @@ cd apps/desktop
 npm ci
 npm test
 npm run build
+npm run smoke
+node scripts/live-hub.mjs
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 npm run tauri -- build
 ```

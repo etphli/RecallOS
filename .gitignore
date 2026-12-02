@@ -11,3 +11,5 @@ target/
 *.key
 *.tsbuildinfo
 src-tauri/gen/
+
+__pycache__/

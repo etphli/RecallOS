@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -67,6 +67,8 @@ try {
   const prompt = ".startup-clarification";
   await page.waitForSelector(prompt);
   assert.match(await page.$eval(prompt, el => el.innerText), /Field survey notes/);
+  await mkdir("smoke-output", { recursive: true });
+  await page.screenshot({ path: "smoke-output/live-clarification.png" });
   await page.select(prompt + " select", "school");
   await page.click(prompt + ' button[type=submit]');
   await page.waitForSelector(prompt, { hidden: true });
