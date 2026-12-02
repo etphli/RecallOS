@@ -1,5 +1,6 @@
 mod chat;
 mod dispatch;
+mod managed_connectors;
 mod worker;
 
 use axum::{
@@ -30,6 +31,7 @@ pub struct Hub {
     codex_slots: Arc<tokio::sync::Semaphore>,
     chat_history: Arc<Mutex<chat::History>>,
     chat_preparations: Arc<Mutex<chat::Preparations>>,
+    managed_connectors: Option<Arc<managed_connectors::ManagedConnectors>>,
 }
 
 impl Hub {
@@ -40,7 +42,19 @@ impl Hub {
             codex_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             chat_history: Arc::default(),
             chat_preparations: Arc::default(),
+            managed_connectors: None,
         }
+    }
+
+    pub fn with_managed_connectors(
+        mut self,
+        root: std::path::PathBuf,
+        hub_url: String,
+    ) -> std::io::Result<Self> {
+        self.managed_connectors = Some(Arc::new(managed_connectors::ManagedConnectors::open(
+            root, hub_url,
+        )?));
+        Ok(self)
     }
 
     pub fn router(self, origins: Vec<HeaderValue>) -> Router {
@@ -71,6 +85,7 @@ impl Hub {
             .route("/v1/connectors/{id}/worker", any(request))
             .route("/v1/connectors/{id}/settings", any(request))
             .route("/v1/connectors/{id}/sync", any(request))
+            .route("/v1/connectors/{id}/connection", any(request))
             .route("/v1/access/me", any(request))
             .route("/v1/access/clients", any(request))
             .route("/v1/access/clients/{id}", any(request))

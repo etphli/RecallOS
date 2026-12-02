@@ -138,7 +138,8 @@ try {
   await sleep(800);
   check("Connectors list sources with status", (await page.$$(".conn-row")).length >= 10 && (await page.$$(".status")).length >= 10);
   await page.screenshot({ path: `${OUT}connectors.png`, fullPage: false });
-  const signIn = await page.evaluateHandle(() => [...document.querySelectorAll(".conn-actions .btn")].find((b) => b.textContent?.includes("Sign in to School Microsoft")));
+  await page.click('button[aria-label="Details for School Outlook"], button[aria-label="Connect School Outlook"]');
+  const signIn = await page.evaluateHandle(() => [...document.querySelectorAll(".conn-detail .btn")].find((b) => b.textContent?.includes("Open Pi browser for school sign-in")));
   await signIn.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await signIn.click();
   await page.waitForSelector(".modal");
@@ -173,7 +174,8 @@ try {
   await page.click(".catalog-empty .btn");
   check("empty search offers a reset that restores the catalog", (await rowNames()).length === totalRows);
   await page.type('input[aria-label="Search connectors"]', "obsidian");
-  await page.click('.conn-row .conn-actions .btn.ghost');
+  await page.click('button[aria-label="Import from Obsidian"]');
+  await page.click(".connector-advanced summary");
   await page.waitForSelector(".setup-guide pre");
   const presetConfig = await page.$$eval(".setup-guide pre", (els) => els.map((e) => e.textContent).join("\n"));
   check("export preset setup uses provider_export with an absolute path",

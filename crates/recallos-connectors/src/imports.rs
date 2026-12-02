@@ -62,16 +62,29 @@ pub fn import(
 ) -> Result<SyncResult> {
     let reader = BufReader::new(File::open(path).map_err(|_| Error::Io)?);
     let bytes = document::read_bounded(reader, MAX_FILE_BYTES)?;
+    import_bytes(format, path, import_id, scope, &bytes)
+}
+
+pub fn import_bytes(
+    format: ImportFormat,
+    path: &Path,
+    import_id: Option<&str>,
+    scope: &Scope,
+    bytes: &[u8],
+) -> Result<SyncResult> {
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(Error::Limit);
+    }
     let name = path
         .file_stem()
         .and_then(|x| x.to_str())
         .ok_or(Error::Format)?;
     let extension = document::extension(path);
     match (format, extension.as_str()) {
-        (ImportFormat::Outlook, "eml") => outlook_mail(&bytes, name, import_id, scope),
-        (ImportFormat::Outlook, "ics") => calendar(&bytes, name, "outlook", "", scope),
-        (ImportFormat::Claude, "json") => claude(&bytes, scope),
-        (ImportFormat::Breezer, "htm" | "html") => bookmarks(&bytes, "breezer", "", scope),
+        (ImportFormat::Outlook, "eml") => outlook_mail(bytes, name, import_id, scope),
+        (ImportFormat::Outlook, "ics") => calendar(bytes, name, "outlook", "", scope),
+        (ImportFormat::Claude, "json") => claude(bytes, scope),
+        (ImportFormat::Breezer, "htm" | "html") => bookmarks(bytes, "breezer", "", scope),
         (
             ImportFormat::OneNote,
             "pdf" | "png" | "jpg" | "jpeg" | "md" | "markdown" | "txt" | "docx" | "html" | "htm",
@@ -80,14 +93,14 @@ pub fn import(
             let key = format!("export:{}", import_id.unwrap_or(name));
             let mut note = IngestedRecord::new(format.name(), key, scope, "note", name);
             let (text, warning) = match format {
-                ImportFormat::OneNote => document::extract_with_ocr(path, &bytes)?,
-                _ => (document::extract(path, "", &bytes)?, None),
+                ImportFormat::OneNote => document::extract_with_ocr(path, bytes)?,
+                _ => (document::extract(path, "", bytes)?, None),
             };
             note.raw_text = text;
             if extension == "pdf" {
                 note.metadata.insert(
                     "pdf_ocr".into(),
-                    json!({ "input_sha256": hash(&bytes), "complete": warning.is_none() }),
+                    json!({ "input_sha256": hash(bytes), "complete": warning.is_none() }),
                 );
             }
             let mut result = SyncResult::default();

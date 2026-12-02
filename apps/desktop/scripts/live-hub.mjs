@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -15,7 +16,7 @@ const directory = await mkdtemp(join(tmpdir(), "recallos-production-ui-"));
 const hub = resolve(process.env.RECALLOS_HUB_BIN ?? "../../target/debug/recallos-hub");
 const db = ["--database", join(directory, "fixture.sqlite")];
 const clientName = "Field Research Desktop";
-let browser, ui, daemon;
+let browser, ui, daemon, provider;
 try {
   const { token } = JSON.parse(execFileSync(hub, [...db, "client", "create", "--name", clientName, "--admin"]));
   const socket = createServer().listen(0, "127.0.0.1");
@@ -24,12 +25,21 @@ try {
   await new Promise(resolve => socket.close(resolve));
   const address = "127.0.0.1:" + port;
   const origin = "http://" + address;
-  daemon = spawn(hub, [...db, "serve", "--without-codex", "--bind", address], { stdio: "inherit" });
-  for (let tries = 0; tries < 100; tries++) {
-    try { if ((await fetch(origin + "/health")).ok) break; } catch {}
-    assert.equal(daemon.exitCode, null, "Hub exited during startup");
-    await delay(50);
-  }
+  const managedRoot = join(directory, "managed");
+  const startHub = () => spawn(hub, [...db, "serve", "--without-codex", "--bind", address], {
+    stdio: "inherit",
+    env: { ...process.env, RECALLOS_MANAGED_CONNECTORS_DIR: managedRoot },
+  });
+  const waitForHub = async () => {
+    for (let tries = 0; tries < 100; tries++) {
+      try { if ((await fetch(origin + "/health")).ok) return; } catch {}
+      assert.equal(daemon.exitCode, null, "Hub exited during startup");
+      await delay(50);
+    }
+    assert.fail("Hub did not become ready");
+  };
+  daemon = startHub();
+  await waitForHub();
   async function request(method, path, body) {
     assert.match(path, /^\/v1\//);
     const response = await fetch(origin + path, {
@@ -129,7 +139,7 @@ try {
 
   await page.click('.tabs button[title^="Connectors"]');
   await page.type('input[aria-label="Search connectors"]', "Jira");
-  await page.click('button[aria-label="Set up Jira"]');
+  await page.click('button[aria-label="Import from Jira"]');
   const destination = 'select[aria-label="Import destination domain"]';
   await page.waitForSelector(destination);
   const fileButton = await page.evaluateHandle(() => Array.from(document.querySelectorAll(".conn-detail button"))
@@ -140,6 +150,65 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll(".conn-detail button")].some(b => b.textContent === "Choose CSV file" && !b.disabled));
   const currentClient = await request("GET", "/v1/access/me");
   assert.deepEqual(imports, [{ provider: "jira", domainId: "projects", clientId: currentClient.id, hubUrl: origin }]);
+
+  const acceptedKey = "synthetic-organato-access";
+  const rejectedKey = "synthetic-rejected-access";
+  let authenticatedSyncs = 0;
+  provider = createHttpServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${acceptedKey}`) return res.writeHead(401).end();
+    if (req.url === "/api/v1/subjects") authenticatedSyncs++;
+    const body = req.url === "/api/v1/subjects"
+      ? { subjects: [{ id: "fixture", displayName: "Managed Organato fixture" }] }
+      : { items: [], nextCursor: null };
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+  }).listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  const providerUrl = `http://127.0.0.1:${provider.address().port}`;
+  const limited = await request("POST", "/v1/access/clients", {
+    name: "Fixture non-admin", allowed_domains: ["school"], write_policy: "auto_with_undo",
+  });
+  const denied = await fetch(origin + "/v1/connectors/organato/connection", {
+    method: "PUT",
+    headers: { Authorization: "Bearer " + limited.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ client_id: limited.client.id, domain_id: "school", base_url: providerUrl, credential: acceptedKey }),
+  });
+  assert.equal(denied.status, 403);
+  assert.ok(!(await denied.text()).includes(acceptedKey));
+  const searchConnector = 'input[aria-label="Search connectors"]';
+  const replaceQuery = async (query) => {
+    await page.click(searchConnector, { count: 3 });
+    await page.type(searchConnector, query);
+  };
+  await replaceQuery("Organato");
+  await page.click('button[aria-label="Connect Organato"]');
+  const form = ".connector-form";
+  const secret = form + ' input[type="password"]';
+  await page.waitForSelector(secret);
+  assert.equal(await page.$eval(".connector-advanced", (element) => element.open), false);
+  await page.type(form + ' input[type="url"]', providerUrl);
+  await page.type(secret, rejectedKey);
+  await page.click(form + " button.primary");
+  await page.waitForFunction(() => document.querySelector(".conn-msg")?.textContent.includes("Authorization needed"));
+  await page.click('button[aria-label="Details for Organato"]');
+  await page.waitForSelector(secret);
+  assert.equal(await page.$(form + ' input[type="url"]'), null);
+  await page.type(secret, acceptedKey);
+  await page.click(form + " button.primary");
+  await page.waitForFunction(() => document.querySelector(".conn-msg")?.textContent.includes("Succeeded"), { timeout: 20000 });
+  const connections = await request("GET", "/v1/connectors");
+  assert.deepEqual(connections.managed, [{ connector: "organato", device: "hub-organato", domain_id: "school" }]);
+  const nodes = await request("GET", "/v1/graph?domains=school");
+  assert.ok(nodes.nodes.some((node) => node.title === "Managed Organato fixture"));
+  const file = await readFile(join(managedRoot, "organato", "provider-token"));
+  assert.ok(file.includes(Buffer.from("RecallOS credential\0")));
+  assert.ok(!file.includes(Buffer.from(acceptedKey)) && !file.includes(Buffer.from(rejectedKey)));
+  assert.ok(!JSON.stringify(await request("GET", "/v1/access/audit")).includes(acceptedKey));
+  await replaceQuery("Breezer");
+  await page.click('button[aria-label="Import from Breezer"]');
+  await page.select(destination, "projects");
+  await page.click(".conn-detail .export-import button");
+  await page.waitForFunction(() => !document.querySelector(".conn-detail .export-import button")?.disabled);
+  assert.equal(imports.at(-1).provider, "breezer");
   await page.click('.tabs button[title^="Web"]');
 
   // Import after the graph has loaded to exercise opening a search hit outside the snapshot.
@@ -293,9 +362,20 @@ try {
   await delay(200);
   assert.equal(searches.length, searchCount, "Empty scope must not fall back to a broad hub search");
   assert.deepEqual(errors, []);
-  console.log("Live UI passed: startup clarification, typed property persistence and undo, and scoped source search.");
+  const stopped = once(daemon, "close");
+  daemon.kill();
+  await stopped;
+  const syncsBeforeRestart = authenticatedSyncs;
+  daemon = startHub();
+  await waitForHub();
+  assert.deepEqual((await request("GET", "/v1/connectors")).managed, connections.managed);
+  const deadline = Date.now() + 45000;
+  while (authenticatedSyncs === syncsBeforeRestart && Date.now() < deadline) await delay(500);
+  assert.ok(authenticatedSyncs > syncsBeforeRestart, "Managed connector resumes after restart and the previous lease expires");
+  console.log("Live UI passed: clarification, typed edits and undo, scoped search, credential setup and replacement, export picker, and sync after restart.");
 } finally {
   await browser?.close();
+  if (provider) await new Promise(resolve => provider.close(resolve));
   if (ui) await new Promise(resolve => ui.httpServer.close(resolve));
   if (daemon && daemon.exitCode === null) {
     const closed = once(daemon, "close");

@@ -2035,6 +2035,7 @@ dependencies = [
  "http-body-util",
  "recallos-codex",
  "recallos-core",
+ "recallos-pi-browser-bridge",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -2044,6 +2045,8 @@ dependencies = [
  "tokio-stream",
  "tower",
  "tower-http",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

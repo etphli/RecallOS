@@ -4,6 +4,7 @@ use crate::{
     transport::{self, Error, Result, Route},
 };
 use recallos_connectors::{
+    imports::{self, ImportFormat},
     provider_exports::{import_bytes, ProviderPreset, MAX_EXPORT_BYTES},
     Error as ConnectorError, IngestedRecord, Scope,
 };
@@ -53,8 +54,7 @@ pub(crate) async fn import_provider_export(
     if transport::hub_origin(&request.hub_url)? != hub.origin {
         return Err(Error::changed());
     }
-    let preset = ProviderPreset::find(&request.provider)
-        .map_err(|_| Error::new("invalid_export", "Choose a supported file export preset."))?;
+    let preset = ExportPreset::find(&request.provider)?;
 
     let dialog = gate.lock().await;
     request.check_access(&desktop.client, &hub).await?;
@@ -141,13 +141,39 @@ struct PreparedImport {
     warnings: usize,
 }
 
+enum ExportPreset {
+    Catalog(&'static ProviderPreset),
+    BuiltIn(ImportFormat, &'static str),
+}
+
+impl ExportPreset {
+    fn find(id: &str) -> Result<Self> {
+        Ok(match id {
+            "outlook" => Self::BuiltIn(ImportFormat::Outlook, "Outlook"),
+            "onenote" => Self::BuiltIn(ImportFormat::OneNote, "OneNote"),
+            "claude" => Self::BuiltIn(ImportFormat::Claude, "Claude"),
+            "breezer" => Self::BuiltIn(ImportFormat::Breezer, "Breezer"),
+            _ => Self::Catalog(ProviderPreset::find(id).map_err(|_| {
+                Error::new("invalid_export", "Choose a supported file export preset.")
+            })?),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Catalog(preset) => preset.name,
+            Self::BuiltIn(_, name) => name,
+        }
+    }
+}
+
 impl PreparedImport {
-    fn read(preset: &ProviderPreset, path: &Path, scope: &Scope) -> Result<Self> {
+    fn read(preset: ExportPreset, path: &Path, scope: &Scope) -> Result<Self> {
         let name = path.file_name().ok_or_else(file_error)?;
-        if !preset.accepts(path) {
+        if matches!(&preset, ExportPreset::Catalog(preset) if !preset.accepts(path)) {
             return Err(Error::new(
                 "invalid_export",
-                &format!("Choose a supported {} export file.", preset.name),
+                &format!("Choose a supported {} export file.", preset.name()),
             ));
         }
         let parent = path
@@ -174,7 +200,13 @@ impl PreparedImport {
         hash.update(scope.domain.as_bytes());
         let name = name.to_string_lossy();
         let key = format!("{:x}/{name}", hash.finalize());
-        let parsed = import_bytes(preset.id, &key, &bytes, scope).map_err(parse_error)?;
+        let parsed = match preset {
+            ExportPreset::Catalog(preset) => import_bytes(preset.id, &key, &bytes, scope),
+            ExportPreset::BuiltIn(format, _) => {
+                imports::import_bytes(format, path, Some(&key), scope, &bytes)
+            }
+        }
+        .map_err(parse_error)?;
         if parsed.records.is_empty() {
             return Err(Error::new(
                 "empty_export",
@@ -183,7 +215,7 @@ impl PreparedImport {
         }
 
         Ok(Self {
-            provider_name: preset.name,
+            provider_name: preset.name(),
             name: name.into_owned(),
             batches: plan_batches(&parsed.records)?,
             records: parsed.records,
@@ -354,6 +386,7 @@ fn file_error() -> Error {
 fn parse_error(error: ConnectorError) -> Error {
     match error {
         ConnectorError::AmbiguousDelimiter => Error::new("ambiguous_delimiter", &error.to_string()),
+        ConnectorError::Ocr(guidance) => Error::new("ocr_unavailable", guidance),
         ConnectorError::Limit => Error::new(
             "export_limit",
             "This export has too much data. Split it into smaller files.",

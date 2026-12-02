@@ -1,6 +1,10 @@
 # Connectors
 
-The Rust connector worker reads one source configuration and sends records to the hub with the [REST API](api.md#ingestion-and-connectors). Run it on the Pi for network sources, or on the Mac or PC that owns a selected folder. The worker also takes manually exported files.
+Open **Connectors** on a paired desktop and click **Connect** beside an API source. Paste the provider credential, choose a destination, and click **Connect and sync**. Organato and Canvas also need their server address. Google and Microsoft need delegated access tokens with read permissions. When a token expires, open **Details** and paste its replacement.
+
+Quick setup requires a hub administrator with write access to the destination. The Pi installer enables it and the hub stores the credentials encrypted in its private state directory. Existing workers continue to appear in Connectors. On a self-hosted Unix hub, set `RECALLOS_MANAGED_CONNECTORS_DIR` to a private directory with a writable parent and run the hub on a loopback listener.
+
+For export sources, choose a destination and select the file on your desktop. Use **Advanced worker setup** for scheduled file imports, OAuth refresh, or a custom worker configuration. The [REST API](api.md#ingestion-and-connectors) also supports standalone workers on the Pi or on the machine that owns a watched folder.
 
 | Source type | What it reads |
 | --- | --- |

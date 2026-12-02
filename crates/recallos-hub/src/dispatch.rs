@@ -274,13 +274,19 @@ pub(crate) async fn dispatch(
             .await
         }
         (&Method::GET, Some("/v1/connectors")) => {
-            with_client(hub, auth, |db, client| {
+            let managed = hub.managed_connectors.clone();
+            with_client(hub, auth, move |db, client| {
                 Outcome::json(json!({
                     "connectors": db.connector_status(&client.allowed_domains)?,
                     "workers": db.connector_workers(client)?,
+                    "quick_setup": managed.is_some(),
+                    "managed": managed.as_ref().map(|entries| entries.list(client)).unwrap_or_default(),
                 }))
             })
             .await
+        }
+        (&Method::PUT, Some("/v1/connectors/{id}/connection")) => {
+            crate::managed_connectors::connect(hub, auth, request).await
         }
         (&Method::PUT, Some("/v1/connectors/{id}/settings")) => {
             let id = request.id()?;

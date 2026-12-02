@@ -160,6 +160,23 @@ async fn run(args: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             }
             let listener = tokio::net::TcpListener::bind(bind).await?;
             let hub = Hub::new(db, codex);
+            #[cfg(unix)]
+            let hub = if let Some(root) = std::env::var_os("RECALLOS_MANAGED_CONNECTORS_DIR") {
+                let address = listener.local_addr()?;
+                let ip = if address.ip().is_unspecified() {
+                    if address.is_ipv4() {
+                        std::net::Ipv4Addr::LOCALHOST.into()
+                    } else {
+                        std::net::Ipv6Addr::LOCALHOST.into()
+                    }
+                } else {
+                    address.ip()
+                };
+                let origin = std::net::SocketAddr::new(ip, address.port());
+                hub.with_managed_connectors(root.into(), format!("http://{origin}"))?
+            } else {
+                hub
+            };
             let cancellation = CancellationToken::new();
             let mut origins = vec![
                 HeaderValue::from_static("tauri://localhost"),

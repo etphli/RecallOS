@@ -171,7 +171,9 @@ impl<'a> Route<'a> {
             )
             | (
                 &Method::PUT,
-                ["connectors", _] | ["connectors", _, "settings"] | ["access", "clients", _],
+                ["connectors", _]
+                | ["connectors", _, "settings" | "connection"]
+                | ["access", "clients", _],
             )
             | (&Method::DELETE, ["access", "clients", _]) => false,
             _ => return Err(invalid()),

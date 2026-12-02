@@ -16,7 +16,7 @@ On first launch, the sample workspace lets you explore fictional data. To use yo
 
 ## Find a connector
 
-Open **Connectors** and search by provider, category or format. The catalog includes 61 sources. Choose **API sync** for connections such as GitHub and Google Drive, or **Exported file** to bring in Obsidian notes, Jira issues, calendar events, browser bookmarks and other exports. Open a source for its export instructions. On a paired desktop with write access, choose a destination domain and a file, then confirm the import. You can also run an import worker on your Pi. [Connector setup](docs/connectors.md)
+Open **Connectors** and search by provider, category or format. The catalog includes 61 sources. Click **Connect** to paste a credential for an API source such as GitHub or Google Drive. Click **Import** to bring in a file such as Obsidian notes, Jira issues, calendar events or browser bookmarks. Choose a destination domain when connecting or importing. [Connector setup](docs/connectors.md)
 
 ## Choose where Chat runs
 

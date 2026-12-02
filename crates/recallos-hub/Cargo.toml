@@ -10,6 +10,7 @@ futures-util = "0.3"
 http-body-util = "0.1"
 recallos-codex = { path = "../recallos-codex" }
 recallos-core = { path = "../recallos-core" }
+recallos-pi-browser-bridge = { path = "../../workers/pi-browser-bridge" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_urlencoded = "0.7"
@@ -17,6 +18,8 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tokio-stream = "0.1"
 tower-http = { version = "0.6", features = ["cors"] }
+url = "2"
+zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

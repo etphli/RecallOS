@@ -111,7 +111,9 @@ Send the revision from the question the user saw. Refresh the list on 409, which
 
 ## Connector status
 
-`GET /v1/connectors` returns `{"connectors":ConnectorStatus[],"workers":ConnectorWorker[]}` in the caller's scope. Each worker has `connector,device,domain_id,available_domains,continuous,online,worker_authorized,activity,last_run`. Activity is `idle`, `queued`, `running`, or `expired`. A completed `last_run` has `finished_at,status,message`.
+`GET /v1/connectors` returns `{connectors,workers,quick_setup,managed}`. Workers and managed connections are limited to the caller's scope. Each worker has `connector,device,domain_id,available_domains,continuous,online,worker_authorized,activity,last_run`. Activity is `idle`, `queued`, `running`, or `expired`. A completed `last_run` has `finished_at,status,message`.
+
+If `quick_setup` is true, a hub administrator with `auto_with_undo` can send `PUT /v1/connectors/{connector}/connection` with `{client_id,domain_id,credential,base_url?}`. The request must match the current client and a writable domain. Organato and Canvas require `base_url` at setup. The response and the entries in `managed` contain only `{connector,device,domain_id}`. To replace an existing provider credential, use the same domain and omit `base_url`.
 
 `PUT /v1/connectors/{connector}/settings` accepts `{"device":"…","domain_id":"…"}`. `POST /v1/connectors/{connector}/sync` accepts `{"device":"…"}` and returns 202 if the request is queued. Both require an administrator with `auto_with_undo` and access to the worker’s routing domains. Both return the current worker state. A pending or running sync, stale check-in, or one-time worker returns 409 when requesting a sync.
 
