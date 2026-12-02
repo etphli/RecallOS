@@ -1,0 +1,109 @@
+// Serves the site the way GitHub Pages will (/RecallOS/ with the demo at /RecallOS/demo/)
+// and checks videos, links, the demo app and the phone layout in a real browser.
+import http from "node:http";
+import { readFile } from "node:fs/promises";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
+import puppeteer from "puppeteer-core";
+
+const site = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const demo = process.env.DEMO_DIR ?? path.join(site, "demo");
+const shots = path.join(site, ".trailer-frames", "verify");
+mkdirSync(shots, { recursive: true });
+const CHROME = process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".jpg": "image/jpeg", ".mp4": "video/mp4", ".woff2": "font/woff2", ".woff": "font/woff" };
+const misses = [];
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, "http://x");
+  let p = decodeURIComponent(url.pathname);
+  if (!p.startsWith("/RecallOS/")) return res.writeHead(404).end(), misses.push(p);
+  p = p.slice("/RecallOS".length);
+  const root = p.startsWith("/demo/") ? demo : site;
+  const rel = p.startsWith("/demo/") ? p.slice("/demo".length) : p;
+  if (!p.startsWith("/demo/") && /^\/(scripts|node_modules|package)/.test(rel)) return res.writeHead(404).end(), misses.push(p);
+  const file = path.join(root, rel.endsWith("/") ? `${rel}index.html` : rel);
+  try {
+    const body = await readFile(file);
+    const type = types[path.extname(file)] ?? "application/octet-stream";
+    // Support range requests so video seeking works like it does on Pages.
+    const range = req.headers.range?.match(/bytes=(\d+)-(\d*)/);
+    if (range) {
+      const start = Number(range[1]);
+      const end = range[2] ? Number(range[2]) : body.length - 1;
+      res.writeHead(206, { "content-type": type, "content-range": `bytes ${start}-${end}/${body.length}`, "accept-ranges": "bytes", "content-length": end - start + 1 });
+      return res.end(body.subarray(start, end + 1));
+    }
+    res.writeHead(200, { "content-type": type, "accept-ranges": "bytes" });
+    res.end(body);
+  } catch {
+    misses.push(p);
+    res.writeHead(404).end();
+  }
+}).listen(4411);
+
+const results = [];
+const check = (name, ok, detail = "") => {
+  results.push(ok);
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
+};
+
+const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--autoplay-policy=no-user-gesture-required", "--enable-gpu"] });
+try {
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1440, height: 900 });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.goto("http://localhost:4411/RecallOS/", { waitUntil: "networkidle2" });
+  await page.screenshot({ path: path.join(shots, "site-desktop.png") });
+
+  for (const src of ["assets/trailer-explore.mp4", "assets/trailer-chat.mp4"]) {
+    const r = await page.evaluate(async (s) => {
+      const v = document.querySelector(`video[src="${s}"]`);
+      v.scrollIntoView();
+      if (v.readyState < 1) await new Promise((ok) => v.addEventListener("loadedmetadata", ok, { once: true }));
+      await v.play();
+      const t0 = v.currentTime;
+      await new Promise((ok) => setTimeout(ok, 1500));
+      return { duration: v.duration, w: v.videoWidth, h: v.videoHeight, advanced: v.currentTime - t0, error: v.error?.message ?? null };
+    }, src);
+    check(`${src} plays`, !r.error && r.duration > 15 && r.advanced > 0.8 && r.w >= 1280, `${r.duration.toFixed(1)}s ${r.w}x${r.h}, advanced ${r.advanced.toFixed(2)}s`);
+  }
+
+  const links = await page.$$eval("a[href]", (as) => as.map((a) => ({ text: a.textContent.trim(), href: a.getAttribute("href"), abs: a.href })));
+  const local = links.filter((l) => l.abs.startsWith("http://localhost:4411/"));
+  for (const l of local) {
+    const res = await fetch(l.abs.split("#")[0]);
+    check(`link "${l.text}" -> ${l.href}`, res.ok && l.abs.startsWith("http://localhost:4411/RecallOS/"), String(res.status));
+  }
+  const external = links.filter((l) => !l.abs.startsWith("http://localhost:4411/"));
+  check("external links point at the GitHub repo and releases", external.every((l) => l.abs.startsWith("https://github.com/etphli/RecallOS")) && external.some((l) => l.abs === "https://github.com/etphli/RecallOS/releases"), [...new Set(external.map((l) => l.abs))].join(", "));
+
+  await page.setViewport({ width: 390, height: 844 });
+  await sleep(400);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  check("no horizontal scroll at 390px", overflow <= 0, `${overflow}px`);
+  await page.screenshot({ path: path.join(shots, "site-mobile.png"), fullPage: true });
+
+  const app = await browser.newPage();
+  await app.setViewport({ width: 1440, height: 900 });
+  const appErrors = [];
+  app.on("pageerror", (e) => appErrors.push(String(e)));
+  await app.goto("http://localhost:4411/RecallOS/demo/", { waitUntil: "networkidle0" });
+  await app.waitForSelector(".web-canvas", { timeout: 15000 });
+  await sleep(3000);
+  const counts = await app.$eval(".web-stats", (el) => el.textContent);
+  check("demo opens the sample workspace under /RecallOS/demo/", /\d+ nodes/.test(counts) && !!(await app.$(".status-demo")), counts);
+  await app.screenshot({ path: path.join(shots, "demo.png") });
+
+  check("no 404s under /RecallOS/", misses.filter((m) => !m.endsWith("favicon.ico")).length === 0, misses.join(", "));
+  check("no page errors", errors.length + appErrors.length === 0, [...errors, ...appErrors].slice(0, 3).join(" | "));
+} finally {
+  await browser.close();
+  server.close();
+}
+const failed = results.filter((r) => !r).length;
+console.log(`\n${results.length - failed}/${results.length} checks passed. Screenshots in site/.trailer-frames/verify/`);
+process.exit(failed ? 1 : 0);
