@@ -295,6 +295,10 @@ fn source_error(error: Box<dyn std::error::Error + Send + Sync>) -> Failure {
             "needs_reauth",
             "Renew authorization or import an approved export.",
         ),
+        Some(Error::AmbiguousDelimiter) => (
+            "error",
+            "Excel CSV separator is ambiguous. Add sep=; or sep=, on its own first line and retry.",
+        ),
         Some(Error::Http(403)) => (
             "error",
             "The provider denied access. Check the granted permissions.",

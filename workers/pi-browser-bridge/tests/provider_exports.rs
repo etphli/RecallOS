@@ -422,3 +422,25 @@ async fn continuous_worker_handles_sync_now_for_the_provider_id() {
     .await
     .expect("queued Obsidian sync did not update the source");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ambiguous_excel_export_reports_recovery_and_accepts_corrected_file() {
+    let harness = Harness::start().await;
+    let (config, input) = harness.setup("excel", Path::new("prices.csv"));
+    let rows = "ID;Name;Price, incl. GST\r\n42;Ada;3,50\r\n";
+    fs::write(&input, rows).unwrap();
+    let failed = harness.run(&config);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("sep=;"));
+    let overview = harness.get("connectors", &harness.token).await;
+    let last_run = &overview["workers"][0]["last_run"];
+    assert_eq!(last_run["status"], "error");
+    assert!(last_run["message"].as_str().unwrap().contains("sep=;"));
+    assert!(harness.graph().await.is_empty());
+
+    fs::write(&input, format!("sep=;\r\n{rows}")).unwrap();
+    harness.sync(&config, "excel");
+    let nodes = harness.graph().await;
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0]["title"], "Ada");
+}
