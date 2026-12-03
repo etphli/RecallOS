@@ -18,6 +18,8 @@ Import `invoke` from `@tauri-apps/api/core`. These commands are available to the
 
 A watcher has `id`, `path`, `domainId`, `maxBytes`, `persistent`, `aiSorted`, and `lastError` (string or null). The native confirmation shows the folder, hub, destination domain, and what the watch will send.
 
+If Desktop or Downloads points to a cloud folder, the confirmation shows the resolved location. The watch follows that approved directory and pauses if the directory is replaced.
+
 - **Until quit.** With `persistent` omitted or false, RecallOS watches for new and changed files during this session. Existing session-only approvals expire on quit.
 - **Sync existing files and continue after relaunch.** With `persistent: true`, RecallOS scans the approved folder and resumes it on relaunch. This includes tray launches at login when Start at login is enabled. RecallOS encrypts the saved settings locally with a key derived from the pairing credential. Stop removes that watch and its upload history. Disconnecting or pairing again clears all watches for the old pairing.
 
