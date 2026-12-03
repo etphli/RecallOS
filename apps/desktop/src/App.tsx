@@ -114,6 +114,7 @@ export function App() {
     };
     width.addEventListener("change", onResize);
     const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest("dialog[open]")) return;
       if (e.key === "Escape" && !useStore.getState().paletteOpen && !useStore.getState().hubPanelOpen) {
         e.preventDefault();
         e.stopPropagation();

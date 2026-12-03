@@ -83,9 +83,43 @@ try {
     visible: true, timeout: 2500,
   }).catch(() => null);
   check("first touch opens the tapped node's details in a narrow window", !!visibleDetails);
+  await tapped.setViewport({ width: 390, height: 800, isMobile: true, hasTouch: true });
+  await tapped.tap(".inspector button::-p-text(Add link)");
+  await tapped.waitForSelector(".link-picker[open]");
+  check("node link picker fits the narrow Web view", await tapped.$eval(".link-picker", (el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight;
+  }));
+  await tapped.keyboard.press("Escape");
+  await tapped.waitForSelector(".link-picker[open]", { hidden: true });
+  check("Escape restores the link trigger without closing node details", await tapped.evaluate(() => (
+    document.activeElement?.textContent === "Add link" && !!document.querySelector('.workspace[data-sheet="dock"] .inspector')
+  )));
   await tapped.close();
   await sleep(1200);
   await page.screenshot({ path: `${OUT}web-selected.png` });
+
+  await page.click(".inspector button::-p-text(Add link)");
+  await page.waitForSelector(".link-picker-reason");
+  check("Web shows a reason for a suggested connection", await page.$eval(".link-picker-reason", (el) => !!el.textContent.trim()));
+  await page.type('[aria-label="Search nodes to link"]', "Factorio megabase");
+  const factorio = await page.waitForSelector(".link-picker-options button::-p-text(Factorio megabase blueprint book)");
+  await factorio.click();
+  await page.select(".link-picker-settings select", "MENTIONS");
+  await page.click(".link-picker button::-p-text(Reverse direction)");
+  check("link review shows direction and cross-domain visibility", await page.$eval(".link-picker-review", (el) => (
+    el.textContent.includes("Factorio megabase blueprint book mentions Physics")
+      && el.textContent.includes("Clients need access to both")
+  )));
+  await page.screenshot({ path: `${OUT}node-link-picker.png` });
+  await page.click(".link-picker button::-p-text(Create link)");
+  await page.waitForSelector(".inspector .link-list button::-p-text(Factorio megabase blueprint book)");
+  check("manual linking creates the reversed link in Web", await page.$eval(
+    ".inspector .link-list button::-p-text(Factorio megabase blueprint book)", (el) => el.closest("button").title === "Factorio megabase blueprint book MENTIONS this",
+  ));
+  await page.click(".toast button::-p-text(Undo)");
+  await page.waitForSelector(".inspector .link-list button::-p-text(Factorio megabase blueprint book)", { hidden: true });
+  check("undo removes the new link", true);
 
   // 3. Selection syncs to Tree.
   await page.click('.tabs button:nth-child(2)');
@@ -95,6 +129,12 @@ try {
   check("Tree shows the same selection", treeTitle === "Physics" && treeSel === "Physics", `${treeTitle} / ${treeSel}`);
   await page.waitForSelector(".source");
   check("Tree shows provenance and backlinks", (await page.$$(".source")).length > 0 && (await page.$$(".side-pane .link-list li")).length > 0);
+  await page.click(".doc button::-p-text(Add link)");
+  check("Tree opens the shared node picker with search focused", await page.waitForFunction(() => (
+    document.activeElement?.getAttribute("aria-label") === "Search nodes to link"
+  )).then(() => true));
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".link-picker[open]", { hidden: true });
   await page.screenshot({ path: `${OUT}tree.png` });
 
   // 4. Inline edit in Tree locks the node and offers undo.

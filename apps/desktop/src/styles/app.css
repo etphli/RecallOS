@@ -238,6 +238,31 @@ h3 .count { color: var(--faint); font-weight: 400; font-variant-numeric: tabular
 .link-list button:hover { background: var(--bg-2); color: var(--ink); }
 .link-list .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link-list .rel { flex: none; color: var(--faint); font-size: 11px; white-space: nowrap; }
+.link-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.link-section-head h3 { margin: 0; }
+.link-picker { width: min(510px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 16px; margin: auto; overflow: auto; color: var(--ink); background: var(--bg); border: 1px solid var(--line-2); border-radius: 10px; }
+.link-picker::backdrop { background: rgb(0 0 0 / 70%); }
+.link-picker-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.link-picker-head h2 { margin: 0 0 5px; font-size: 17px; }
+.link-picker p { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.link-picker-head p { color: var(--ink-2); }
+.link-picker .chip { display: inline-flex; }
+.link-picker > .field { width: 100%; }
+.link-picker-options { max-height: min(235px, 31dvh); margin: 12px 0 0; overflow: auto; }
+.link-picker-options h3 { margin: 0 0 5px; color: var(--mute); font-size: 12px; font-weight: 550; }
+.link-picker-options ul { margin: 0; padding: 0; list-style: none; }
+.link-picker-options li button { display: grid; gap: 3px; min-height: 44px; width: 100%; padding: 7px 9px; border: 1px solid transparent; border-radius: var(--r); color: var(--ink-2); background: transparent; text-align: left; overflow-wrap: anywhere; }
+.link-picker-options li button:hover, .link-picker-options li button[aria-pressed="true"] { background: var(--bg-2); }
+.link-picker-options li button[aria-pressed="true"] { border-color: var(--line-2); color: var(--ink); }
+.link-picker-options li button > span { color: var(--mute); font-size: 12px; }
+.link-picker-options .link-picker-reason { color: var(--ink-2); }
+.link-picker-batch p { margin: 0 0 7px; }
+.link-picker-batch-choice { display: flex; gap: 8px; min-height: 44px; align-items: flex-start; padding: 6px 0; font-size: 12.5px; }
+.link-picker-batch-choice small { display: block; margin: 3px 0 0; font-size: 12px; color: var(--ink-2); }
+.link-picker-review { display: grid; justify-items: start; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.link-picker-settings, .link-picker-settings label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.link-picker-settings .field { width: auto; }
+.link-picker .link-picker-error { margin-top: 8px; }
 .source { border: 1px solid var(--line); border-radius: var(--r); padding: 8px 10px; margin-bottom: 6px; background: var(--bg-1); }
 .source .head { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 550; }
 .source .head .chip { height: 18px; font-weight: 400; }

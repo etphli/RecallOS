@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useStore } from "../../state/store";
 import { useNeighborhood } from "../../components/useNeighborhood";
+import { AddLinkButton } from "../../components/LinkPicker";
 import { LinkList, linkRows, NodeMeta, SourceCard } from "../../components/NodeParts";
 import { ago, humanKey, propValue } from "../../lib/format";
 
@@ -180,6 +181,7 @@ function Document({ id }: { id: string }) {
           >
             Edit in Chat
           </button>
+          <AddLinkButton node={node} />
           <button className="btn danger" onClick={() => manualEdit([{ op: "archive_node", id }], "Archived")}>Archive</button>
         </div>
         <p className="muted" style={{ fontSize: 12.5, marginTop: 18 }}>

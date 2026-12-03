@@ -363,8 +363,11 @@ try {
   await page.waitForSelector(".web-canvas");
   const typedProperties = { samples: [1, "two"], approved: true, count: 4, settings: { nested: false }, code: "04" };
   const fixtures = await request("POST", "/v1/ingest", { records: [
-    { ...record, external_id: "editable", content_hash: "editable-v1", title: "Editable fixture", confidence: 1, properties: typedProperties, raw_text: "Unique cedarmarker inside a source" },
+    { ...record, external_id: "editable", content_hash: "editable-v1", title: "Editable fixture", confidence: 1, properties: typedProperties,
+      raw_text: "Unique cedarmarker inside a source. See Linear motion guide and Calibration worksheet for context." },
     { ...record, external_id: "other", content_hash: "other-v1", domain_id: "school", title: "Other fixture", confidence: 1, raw_text: "Another cedarmarker inside a source" },
+    { ...record, external_id: "motion-guide", content_hash: "motion-v1", title: "Linear motion guide", confidence: 1, raw_text: "Synthetic link target for motion." },
+    { ...record, external_id: "calibration", content_hash: "calibration-v1", title: "Calibration worksheet", confidence: 1, raw_text: "Synthetic link target for calibration." },
   ] });
   const editable = fixtures.results[0].node_id;
   await page.click(".search-trigger");
@@ -502,6 +505,46 @@ try {
   await page.keyboard.press("Escape");
   assert.equal(await page.$eval(".search-trigger", el => document.activeElement === el), true);
 
+  const linkSearch = 'input[aria-label="Search nodes to link"]';
+  await page.click(".doc button::-p-text(Add link)");
+  await page.type(linkSearch, "Another cedarmarker");
+  await page.waitForFunction(() => document.querySelector(".link-picker [role=status]")?.textContent === "No unlinked nodes match this search.");
+  assert.ok(!searches.at(-1).get("domains").split(",").includes("school"));
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".link-picker[open]", { hidden: true });
+  await page.click('button[aria-label="Show School in the web"]');
+  await page.click(".doc button::-p-text(Add link)");
+  await page.type(linkSearch, "Another cedarmarker");
+  const linkMatch = await page.waitForSelector(".link-picker-options button::-p-text(Other fixture)");
+  await linkMatch.click();
+  await page.click(".link-picker button::-p-text(Create link)");
+  await page.waitForSelector(".link-picker[open]", { hidden: true });
+  const newLink = (await request("GET", `/v1/nodes/${editable}`)).edges.find((edge) => edge.to_node_id === fixtures.results[1].node_id);
+  assert.equal(newLink?.from_node_id, editable);
+  assert.equal(newLink?.relation, "RELATED_TO");
+  await page.click(".toast button::-p-text(Undo)");
+  await page.waitForFunction(() => [...document.querySelectorAll(".toast-text")].some((el) => el.textContent === "Undone"));
+  assert.ok(!(await request("GET", `/v1/nodes/${editable}`)).edges.some((edge) => edge.id === newLink.id));
+
+  await page.click(".doc button::-p-text(Add link)");
+  const bulkReview = await page.waitForSelector(".link-picker button::-p-text(Review suggested links)");
+  await bulkReview.click();
+  const choices = await page.$$('.link-picker-batch-choice input[type="checkbox"]');
+  assert.equal(choices.length, 2, "Both named same-domain suggestions should be offered for group linking");
+  assert.equal((await request("GET", `/v1/nodes/${editable}`)).edges.length, 0, "Review alone must not write a link");
+  await choices[0].click();
+  await page.waitForSelector(".link-picker button::-p-text(Create 1 link)");
+  await choices[0].click();
+  await page.click(".link-picker button::-p-text(Create 2 links)");
+  await page.waitForSelector(".link-picker[open]", { hidden: true });
+  const batchEdges = (await request("GET", `/v1/nodes/${editable}`)).edges;
+  assert.deepEqual(new Set(batchEdges.map((edge) => edge.to_node_id)), new Set(fixtures.results.slice(2).map((result) => result.node_id)));
+  const beforeBatchUndo = reverts.length;
+  await page.click(".toast button::-p-text(Undo)");
+  await page.waitForFunction(() => !document.querySelector(".side-pane .link-list li"));
+  assert.equal(reverts.length, beforeBatchUndo + 1);
+  assert.equal((await request("GET", `/v1/nodes/${editable}`)).edges.length, 0, "One Undo must remove the complete link group");
+
   for (const button of await page.$$('button[aria-label^="Hide "]')) await button.click();
   const searchCount = searches.length;
   await page.click(".search-trigger");
@@ -520,7 +563,7 @@ try {
   const deadline = Date.now() + 45000;
   while (authenticatedSyncs === syncsBeforeRestart && Date.now() < deadline) await delay(500);
   assert.ok(authenticatedSyncs > syncsBeforeRestart, "Managed connector resumes after restart and the previous lease expires");
-  console.log("Live UI passed: clarification, typed edits and undo, scoped search, credential setup and replacement, export picker, and sync after restart.");
+  console.log("Live UI passed: clarification, typed edits and undo, scoped search and linking, credential setup and replacement, export picker, and sync after restart.");
 } finally {
   await browser?.close();
   if (provider) await new Promise(resolve => provider.close(resolve));
