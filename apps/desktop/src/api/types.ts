@@ -130,6 +130,7 @@ export type ConnectorWorker = {
 export type ManagedConnector = Pick<ConnectorWorker, "connector" | "device" | "domain_id"> & {
   base_url?: string;
   needs_reconnect?: boolean;
+  browser_signin?: boolean;
 };
 export type ConnectorOverview = {
   connectors: ConnectorStatus[];
@@ -163,3 +164,8 @@ export type AccessEvent = {
 };
 
 export type ApiErrorBody = { error: { code: string; message: string } };
+export type AiModelStatus =
+  | { state: "available"; model: string }
+  | { state: "disabled" | "unavailable" };
+
+export type HubAiStatus = { chat: AiModelStatus; background: AiModelStatus };

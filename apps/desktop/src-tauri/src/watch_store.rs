@@ -105,7 +105,8 @@ impl WatchStore {
             let mut bytes = nonce.to_vec();
             bytes.extend(encrypted);
             tx.execute(
-                "INSERT INTO watches (id, settings) VALUES (?1, ?2)",
+                "INSERT INTO watches (id, settings) VALUES (?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET settings=excluded.settings",
                 params![settings.id.to_string(), bytes],
             )?;
         }

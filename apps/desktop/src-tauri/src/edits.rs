@@ -6,14 +6,14 @@ use cap_std::fs::{Dir, OpenOptions};
 use serde::Serialize;
 use similar::TextDiff;
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::{HashMap, hash_map::Entry},
     ffi::OsString,
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
 const MAX_FILE_BYTES: usize = 64 * 1024;
@@ -43,6 +43,7 @@ struct Change {
     after: String,
     created: Instant,
     undo: bool,
+    completed_chat: bool,
 }
 
 #[derive(Serialize)]
@@ -105,6 +106,55 @@ pub(crate) async fn preview_file_edit(
 }
 
 #[tauri::command]
+pub(crate) async fn chat_auto_apply(
+    app: AppHandle,
+    gate: State<'_, DialogGate>,
+    enable: Option<bool>,
+) -> Result<bool> {
+    let path = auto_apply_preference(&app)?;
+    let _dialog = gate.lock().await;
+    let active = path.is_file();
+    match enable {
+        Some(true) if !active => {
+            if !local_files::confirm(&app, "Auto-apply Chat edits?",
+                "RecallOS will apply completed Chat changes to your workspace and attached file automatically. You can undo each edit in Chat.".into(),
+            ).await {
+                return Ok(false);
+            }
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|_| auto_apply_error())?;
+            }
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(|_| auto_apply_error())?;
+            file.sync_all().map_err(|_| auto_apply_error())?;
+            Ok(true)
+        }
+        Some(false) if active => {
+            std::fs::remove_file(path).map_err(|_| auto_apply_error())?;
+            Ok(false)
+        }
+        _ => Ok(active),
+    }
+}
+
+fn auto_apply_preference(app: &AppHandle) -> Result<PathBuf> {
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| dir.join("chat-auto-apply"))
+        .map_err(|_| auto_apply_error())
+}
+
+fn auto_apply_error() -> Error {
+    Error::new(
+        "chat_auto_apply",
+        "RecallOS could not save the Auto-apply setting.",
+    )
+}
+
+#[tauri::command]
 pub(crate) async fn apply_file_edit(
     app: AppHandle,
     gate: State<'_, DialogGate>,
@@ -112,7 +162,12 @@ pub(crate) async fn apply_file_edit(
     id: Uuid,
 ) -> Result<Option<Applied>> {
     let _dialog = gate.lock().await;
-    let Some(change) = edits.execute(&app, id, false).await? else {
+    let change = if edits.is_completed_chat(id) && auto_apply_preference(&app)?.is_file() {
+        Some(edits.replace_confirmed(id, false)?)
+    } else {
+        edits.execute(&app, id, false).await?
+    };
+    let Some(change) = change else {
         return Ok(None);
     };
     let path = change.file.display_path();
@@ -130,6 +185,7 @@ pub(crate) async fn apply_file_edit(
                 after: change.before,
                 created: Instant::now(),
                 undo: true,
+                completed_chat: false,
             },
         );
     Ok(Some(Applied { path, undo_id }))
@@ -161,6 +217,27 @@ impl Edits {
     }
 
     pub fn preview(&self, file: Arc<SelectedFile>, text: String) -> Result<Preview> {
+        self.create_preview(file, text, false)
+    }
+
+    pub fn completed_chat_preview(&self, file: Arc<SelectedFile>, text: String) -> Result<Preview> {
+        self.create_preview(file, text, true)
+    }
+
+    fn is_completed_chat(&self, id: Uuid) -> bool {
+        self.changes
+            .lock()
+            .expect("edit changes lock poisoned")
+            .get(&id)
+            .is_some_and(|change| change.completed_chat && !change.undo)
+    }
+
+    fn create_preview(
+        &self,
+        file: Arc<SelectedFile>,
+        text: String,
+        completed_chat: bool,
+    ) -> Result<Preview> {
         validate_text(&text)?;
         let diff = diff(&file.text, &text)?;
         let mut changes = self.changes.lock().expect("edit changes lock poisoned");
@@ -178,6 +255,7 @@ impl Edits {
                 file,
                 created: Instant::now(),
                 undo: false,
+                completed_chat,
             },
         );
         Ok(Preview { id, path, diff })
@@ -418,6 +496,25 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn only_completed_chat_proposals_qualify_for_auto_apply() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("notes.md");
+        fs::write(&path, "original").unwrap();
+        let file = Arc::new(SelectedFile::open(path).unwrap());
+        let edits = Edits::default();
+        let manual = edits
+            .preview(file.clone(), "manual rewrite".into())
+            .unwrap();
+        let chat = edits
+            .completed_chat_preview(file, "chat rewrite".into())
+            .unwrap();
+        assert!(!edits.is_completed_chat(manual.id));
+        assert!(edits.is_completed_chat(chat.id));
+        edits.replace_confirmed(chat.id, false).unwrap();
+        assert!(!edits.is_completed_chat(chat.id));
+    }
+
+    #[test]
     fn native_preview_preserves_leading_diff_markers_in_file_content() {
         assert_eq!(
             diff("--- pending\n", "+++ surveyed\n").unwrap(),
@@ -447,6 +544,7 @@ mod tests {
                 after: applied.before,
                 created: Instant::now(),
                 undo: true,
+                completed_chat: false,
             },
         );
 

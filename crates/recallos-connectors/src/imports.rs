@@ -21,6 +21,7 @@ pub enum ImportFormat {
     OneNote,
     Claude,
     Breezer,
+    Canva,
 }
 
 impl ImportFormat {
@@ -30,6 +31,7 @@ impl ImportFormat {
             Self::OneNote => "onenote",
             Self::Claude => "claude",
             Self::Breezer => "breezer",
+            Self::Canva => "canva",
         }
     }
 }
@@ -89,7 +91,8 @@ pub fn import_bytes(
             ImportFormat::OneNote,
             "pdf" | "png" | "jpg" | "jpeg" | "md" | "markdown" | "txt" | "docx" | "html" | "htm",
         )
-        | (ImportFormat::Claude, "md" | "markdown" | "txt") => {
+        | (ImportFormat::Claude, "md" | "markdown" | "txt")
+        | (ImportFormat::Canva, "pdf") => {
             let key = format!("export:{}", import_id.unwrap_or(name));
             let mut note = IngestedRecord::new(format.name(), key, scope, "note", name);
             let (text, warning) = match format {
@@ -97,7 +100,7 @@ pub fn import_bytes(
                 _ => (document::extract(path, "", bytes)?, None),
             };
             note.raw_text = text;
-            if extension == "pdf" {
+            if matches!(format, ImportFormat::OneNote) && extension == "pdf" {
                 note.metadata.insert(
                     "pdf_ocr".into(),
                     json!({ "input_sha256": hash(bytes), "complete": warning.is_none() }),

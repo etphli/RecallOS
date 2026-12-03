@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from "react";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { Proposal } from "../../api/types";
-import { files as nativeFiles, isTauri } from "../../api/native";
+import type { ChatConnector } from "../../api/chat";
+import { files as nativeFiles, isTauri, openSourceUrl } from "../../api/native";
 import { domainColor, errText, services, useStore, type AssistantTurn, type Turn } from "../../state/store";
 import { ChangeList, FileDiffCard, GraphDiffCard } from "./DiffCards";
 import { ago, count } from "../../lib/format";
 import { ChatControls, computerLabel, useChatControls } from "./ChatControls";
+import { CATALOG } from "../connectors/catalog";
+import { ConnectorLogo } from "../connectors/ConnectorLogo";
+import { Toasts } from "../../components/Toasts";
 
 const SUGGESTIONS_DEMO = [
   "merge Mod 6 Prac Report into Module 6 practical report",
@@ -14,8 +20,8 @@ const SUGGESTIONS_DEMO = [
 ];
 const SUGGESTIONS_LIVE = [
   "What's due this week, and which teacher do I ask about each?",
-  "Merge any duplicate assignments you can find in school",
-  "Link my Software Engineering project notes to the RecallOS repo",
+  "Show me newsletters and no-reply email",
+  "What GitHub projects have I synced?",
 ];
 
 export function ChatView() {
@@ -25,7 +31,7 @@ export function ChatView() {
   const sendChat = useStore((s) => s.sendChat);
   const controls = useChatControls(mode === "live", hubUrl);
   const send = (text: string) => {
-    if (controls.ready) void sendChat(text, mode === "live" ? controls.execution : undefined);
+    if (controls.ready) void sendChat(text, mode === "live" ? controls.execution : undefined, controls.autoApply);
   };
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -49,9 +55,10 @@ export function ChatView() {
         >
           <div className="chat-col">
             {turns.length === 0 && <Intro live={mode === "live"} send={send} ready={controls.ready} />}
-            {turns.map((t) => (t.role === "user" ? <UserMsg key={t.id} turn={t} /> : <AssistantMsg key={t.id} turn={t} />))}
+            {turns.map((t) => (t.role === "user" ? <UserMsg key={t.id} turn={t} /> : <AssistantMsg key={t.id} turn={t} latest={t.id === last?.id} />))}
           </div>
         </div>
+      <Toasts />
       <Composer send={send} ready={controls.ready} controls={mode === "live" ? controls : undefined} />
     </div>
   );
@@ -62,10 +69,11 @@ type SendProps = { send: (message: string) => void; ready: boolean };
 function Intro({ live, ready, send }: SendProps & { live: boolean }) {
   return (
     <div className="chat-intro">
-      <h1>Change your graph by asking.</h1>
+      <h1>{live ? "Ask RecallOS" : "Change your graph by asking."}</h1>
       <p>
-        Chat proposes edits to nodes, links and domains, and you see exactly what changes before anything is written. Applied edits lock the
-        fields you touched and can be undone in one click. Attach a text file to have it edited too.
+        {live
+          ? "Find imported mail, assignments, and projects. Chat can also edit your graph or an attached text file, with Undo for applied edits."
+          : "Ask Chat to edit nodes, links, or an attached text file. Applied edits stay in Chat with an Undo button."}
       </p>
       {!live && <p className="muted" style={{ fontSize: 13.5 }}>Try one of the sample commands below. In the paired desktop app, you can choose your Codex model and speed.</p>}
       <div className="suggestions">
@@ -102,16 +110,16 @@ function UserMsg({ turn }: { turn: Extract<Turn, { role: "user" }> }) {
   );
 }
 
-function AssistantMsg({ turn }: { turn: AssistantTurn }) {
+function AssistantMsg({ turn, latest }: { turn: AssistantTurn; latest: boolean }) {
   const cancel = useStore((s) => s.cancelChat);
   const streaming = turn.status === "streaming";
-  const [open, setOpen] = useState(false);
   return (
     <div className="msg-ai" aria-busy={streaming}>
       {turn.execution && <div className="turn-model">{[
         turn.execution.host === "local" ? computerLabel : "Paired hub",
         turn.execution.model ?? "Hub default",
         turn.execution.speed === "fast" ? "Fast" : "Standard",
+        turn.execution.effort ? `Reasoning: ${turn.execution.effort}` : "Default reasoning",
       ].join(" · ")}</div>}
       {turn.progress.length > 0 && (
         <ul className="progress" aria-label="Progress">
@@ -122,17 +130,25 @@ function AssistantMsg({ turn }: { turn: AssistantTurn }) {
           ))}
         </ul>
       )}
-      {(turn.summary || turn.status === "done") && (
-        <details className="reasoning" open={open || (streaming && !turn.text)} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      {turn.summary ? (
+        <details className="reasoning" open>
           <summary>Reasoning summary</summary>
-          <p>{turn.summary || "The provider finished this turn without a public reasoning summary."}</p>
+          <MarkdownReply text={turn.summary} />
         </details>
-      )}
+      ) : turn.status === "done" && turn.execution ? (
+        <p className="turn-model">Codex did not provide a reasoning summary for this turn.</p>
+      ) : null}
       {(turn.text || streaming) && (
         <div className="text">
-          {turn.text}
+          <MarkdownReply text={turn.text} />
           {streaming && <span className="cursor" aria-hidden="true" />}
         </div>
+      )}
+      {!!turn.connectorContext?.length && (
+        <details className="chat-connectors" open={latest}>
+          <summary>{turn.connectorContext.map((connector) => connectorName(connector.id)).join(" · ")}</summary>
+          {turn.connectorContext.map((connector) => <ChatConnectorAction key={connector.id} connector={connector} />)}
+        </details>
       )}
       {turn.graph && <GraphDiffCard turnId={turn.id} card={turn.graph} />}
       {turn.file && <FileDiffCard turnId={turn.id} card={turn.file} />}
@@ -149,6 +165,77 @@ function AssistantMsg({ turn }: { turn: AssistantTurn }) {
   );
 }
 
+const connectorName = (id: string) => CATALOG.find((entry) => entry.id === id)?.name ?? id;
+
+function ChatConnectorAction({ connector }: { connector: ChatConnector }) {
+  const offline = useStore((s) => s.offline);
+  const openConnector = useStore((s) => s.openConnector);
+  const [status, setStatus] = useState<"idle" | "queuing" | "queued">("idle");
+  const name = connectorName(connector.id);
+  const detail = {
+    offline: "Worker offline", connected: "Connected", sign_in_needed: "Sign-in needed",
+    last_sync_failed: "Last sync failed", ready: "Ready to sync",
+  }[connector.worker_status ?? "ready"];
+  const sync = async () => {
+    const hub = services.hub;
+    const current = useStore.getState();
+    const sameWorkspace = () => useStore.getState().workspaceVersion === current.workspaceVersion;
+    setStatus("queuing");
+    try {
+      const overview = await hub.connectorOverview();
+      if (!sameWorkspace()) return;
+      const worker = overview.workers.find((candidate) =>
+        candidate.connector === connector.id && candidate.device === connector.sync_device
+        && candidate.online && candidate.worker_authorized && candidate.available_domains.length
+        && !useStore.getState().hiddenDomains.has(candidate.domain_id));
+      if (!worker) throw new Error(`${name} is no longer ready to sync. Open Connectors for details.`);
+      await hub.requestConnectorSync(worker);
+      if (sameWorkspace()) {
+        setStatus("queued");
+        void useStore.getState().refreshConnectors(true);
+      }
+    } catch (error) {
+      if (sameWorkspace()) {
+        setStatus("idle");
+        useStore.getState().toast(errText(error), "error");
+      }
+    }
+  };
+  return (
+    <div className="chat-connector">
+      <ConnectorLogo id={connector.id} name={name} />
+      <div className="chat-connector-info">
+        <strong>{name}</strong>
+        <span>{connector.worker_status ? `${detail} · ` : ""}
+          {connector.indexed_sources ? count(connector.indexed_sources, "indexed source") : "No imports in the selected domains"}
+        </span>
+      </div>
+      {connector.can_sync && <button type="button" className="btn small" onClick={() => void sync()}
+        disabled={offline || status !== "idle"} aria-label={`Sync ${name} now`}>
+        {status === "queued" ? "Sync queued" : status === "queuing" ? "Queuing…" : "Sync now"}
+      </button>}
+      <button type="button" className="btn small ghost" onClick={() => openConnector(connector.id)} aria-label={`Open ${name} in Connectors`}>
+        {connector.id === "outlook" && !connector.worker_status ? "Open Outlook import" : "Connector details"}
+      </button>
+    </div>
+  );
+}
+
+function MarkdownReply({ text }: { text: string }) {
+  return <div className="chat-markdown">
+    <Markdown skipHtml disallowedElements={["img"]} remarkPlugins={[remarkGfm]} components={{
+      a({ href, children }) {
+        if (!href || !/^https?:\/\//i.test(href)) return <span>{children}</span>;
+        return <a href={href} target="_blank" rel="noreferrer" onClick={event => {
+          if (!isTauri()) return;
+          event.preventDefault();
+          void openSourceUrl(href).catch(error => useStore.getState().toast(errText(error), "error"));
+        }}>{children}</a>;
+      },
+    }}>{text}</Markdown>
+  </div>;
+}
+
 function Composer({ send, ready, controls }: SendProps & { controls?: ReturnType<typeof useChatControls> }) {
   const ctx = useStore((s) => s.draftContext);
   const setCtx = useStore((s) => s.setDraftContext);
@@ -162,6 +249,7 @@ function Composer({ send, ready, controls }: SendProps & { controls?: ReturnType
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const native = isTauri() && useStore.getState().mode === "live";
+  const suggested = selectedId && !ctx.includes(selectedId) ? nodes.get(selectedId) : undefined;
 
   useEffect(() => {
     taRef.current?.focus();
@@ -195,16 +283,36 @@ function Composer({ send, ready, controls }: SendProps & { controls?: ReturnType
           <div className="attach-note">
             <span className="grow">
               <strong>{attached.name}</strong> ({attached.text.length.toLocaleString()} characters) will be sent with your next message so Codex can propose an edit.
-              Nothing is written until you approve the diff.
+              {controls?.autoApply ? " Changes will be applied automatically and can be undone." : " Approve the diff to write changes."}
             </span>
             <button className="btn small ghost" onClick={() => setAttached(null)}>Remove</button>
+          </div>
+        )}
+        {(ctx.length > 0 || suggested) && (
+          <div className="composer-context" aria-label="Message context">
+            {ctx.map(id => {
+              const node = nodes.get(id);
+              return (
+                <span key={id} className="chip domain" style={{ "--c": domainColor(domains, node?.domain_id ?? "") } as React.CSSProperties}>
+                  <span className="composer-context-name" title={node?.title}>{node?.title ?? id}</span>
+                  <button type="button" className="composer-context-remove" onClick={() => setCtx(ctx.filter(value => value !== id))}
+                    aria-label={`Remove ${node?.title ?? "node"}`}>×</button>
+                </span>
+              );
+            })}
+            {suggested && (
+              <button type="button" className="composer-context-suggestion" title={`Add ${suggested.title} to context`}
+                onClick={() => setCtx([...ctx, suggested.id])}>
+                <span aria-hidden="true">+</span><span className="composer-context-name">{suggested.title}</span>
+              </button>
+            )}
           </div>
         )}
         <textarea
           ref={taRef}
           value={text}
           rows={1}
-          placeholder={attached ? `Describe the change to ${attached.name}` : "Ask for an edit, like “merge the two chemistry prac reports”"}
+          placeholder={attached ? `Describe the change to ${attached.name}` : "Ask about your graph or describe an edit"}
           aria-label="Message"
           onChange={(e) => {
             setText(e.target.value);
@@ -212,31 +320,28 @@ function Composer({ send, ready, controls }: SendProps & { controls?: ReturnType
             e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
           }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               submit();
             }
           }}
         />
-        <div className="row">
-          {controls && <ChatControls controls={controls} />}
-          {ctx.map((id) => {
-            const n = nodes.get(id);
-            return (
-              <span key={id} className="chip domain" style={{ "--c": domainColor(domains, n?.domain_id ?? "") } as React.CSSProperties}>
-                {n?.title ?? id}
-                <button className="btn ghost small" style={{ height: 18, padding: "0 2px" }} onClick={() => setCtx(ctx.filter((x) => x !== id))} aria-label={`Remove ${n?.title}`}>
-                  ✕
-                </button>
-              </span>
-            );
-          })}
-          {selectedId && !ctx.includes(selectedId) && nodes.get(selectedId) && (
-            <button className="btn small ghost" onClick={() => setCtx([...ctx, selectedId])}>
-              Use “{nodes.get(selectedId)!.title.slice(0, 28)}”
+        <div className="composer-toolbar">
+          <div className="composer-tools">
+            <button type="button" className="icon-btn composer-attach" onClick={pickFile}
+              aria-label={attached ? "Change attached text file" : "Attach a text file"}
+              title={attached ? "Change file" : "Attach a text file"}>
+              <svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M5.2 9.9 10.6 4.5a2.6 2.6 0 0 1 3.7 3.7l-6.5 6.5a3.6 3.6 0 0 1-5.1-5.1l6.1-6.1M5.5 10.4a1.3 1.3 0 0 0 1.8 1.8l5-5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </button>
-          )}
-          <button className="btn small ghost" onClick={pickFile}>{attached ? "Change file" : "Attach a text file"}</button>
+            {controls && <>
+              <ChatControls controls={controls} />
+              <label className="chat-auto-apply" title="Automatically apply completed edits. You can undo them.">
+                <input type="checkbox" checked={controls.autoApply} disabled={controls.updatingAutoApply} aria-label="Auto-apply edits"
+                  onChange={e => controls.setAutoApply(e.target.checked)} />
+                <span>{controls.autoApply ? "Auto-apply on" : "Auto-apply"}</span>
+              </label>
+            </>}
+          </div>
           <input
             ref={fileInput}
             type="file"
@@ -254,9 +359,10 @@ function Composer({ send, ready, controls }: SendProps & { controls?: ReturnType
               }
             }}
           />
-          <span className="grow" />
-          <span className="muted" style={{ fontSize: 12 }}>Enter to send</span>
-          <button className="btn primary" onClick={submit} disabled={!text.trim() || !ready}>Send</button>
+          <button type="button" className="btn primary composer-send" title="Send (Enter)" onClick={submit} disabled={!text.trim() || !ready}>
+            <span>Send</span>
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 13V3m-4 4 4-4 4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </button>
         </div>
       </div>
     </div>

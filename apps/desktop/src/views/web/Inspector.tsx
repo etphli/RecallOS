@@ -12,7 +12,7 @@ export function Inspector() {
   const select = useStore((s) => s.select);
   const setView = useStore((s) => s.setView);
   const setDraftContext = useStore((s) => s.setDraftContext);
-  const { data } = useNeighborhood(id);
+  const { data, error } = useNeighborhood(id);
 
   if (!id || !node) return <Overview />;
   const rows = data ? linkRows(id, data.edges, data.nodes) : [];
@@ -47,7 +47,7 @@ export function Inspector() {
         </section>
         <section className="dock-section">
           <h3>Links {data && <span className="count">{rows.length}</span>}</h3>
-          {data ? <LinkList rows={rows} limit={16} /> : <p className="muted">Loading</p>}
+          {data ? <LinkList rows={rows} limit={16} /> : <p className="muted">{error ?? "Loading"}</p>}
         </section>
         <section className="dock-section">
           <h3>Sources {data && <span className="count">{data.sources.length}</span>}</h3>

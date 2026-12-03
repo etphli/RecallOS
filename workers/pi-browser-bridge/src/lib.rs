@@ -1,6 +1,7 @@
 mod config;
 pub use config::{Config, Credential, Source};
 mod oauth;
+pub use oauth::OAuthProvider;
 mod secrets;
 
 use std::{future::pending, path::Path, sync::Arc, time::Duration};
@@ -98,6 +99,7 @@ async fn run_worker(
     let (sender, mut changed) = tokio::sync::mpsc::channel(1);
     let mut watcher = None;
     let mut next_sync = tokio::time::Instant::now();
+    let mut throttled_until = next_sync;
     let mut due = true;
     let mut replacement = None;
     loop {
@@ -128,15 +130,39 @@ async fn run_worker(
                         &config.source,
                     ))?)
                 );
-                let result = sync(
-                    &hub, config, &state, &secrets, &state_key, domain_id, &run_id,
-                )
-                .await;
+                let cooling_down = throttled_until > tokio::time::Instant::now();
+                let (result, mut timing) = if cooling_down {
+                    (
+                        report_run(
+                            &hub,
+                            config,
+                            &run_id,
+                            "error",
+                            Some(RATE_LIMIT_MESSAGE.into()),
+                        )
+                        .await,
+                        RunTiming::default(),
+                    )
+                } else {
+                    sync(
+                        &hub, config, &state, &secrets, &state_key, domain_id, &run_id,
+                    )
+                    .await
+                };
                 if once {
                     return result;
                 }
                 if let Err(error) = result {
+                    if let Some(Error::RateLimited(seconds)) = error.downcast_ref::<Error>() {
+                        timing.retry_after_seconds = timing.retry_after_seconds.max(Some(*seconds));
+                    }
                     eprintln!("{} sync failed: {error}", config.source.name());
+                }
+                let now = tokio::time::Instant::now();
+                if let Some(seconds) = timing.retry_after_seconds {
+                    throttled_until = now
+                        .checked_add(Duration::from_secs(seconds.max(60)))
+                        .unwrap_or(now + Duration::from_secs(86400));
                 }
                 if watcher.is_none()
                     && let Source::LocalFs {
@@ -158,8 +184,11 @@ async fn run_worker(
                     }
                 }
                 due = false;
-                next_sync =
-                    tokio::time::Instant::now() + Duration::from_secs(config.interval_seconds);
+                if !cooling_down {
+                    let seconds = timing.follow_up_seconds.unwrap_or(config.interval_seconds);
+                    next_sync = now + Duration::from_secs(seconds);
+                }
+                next_sync = next_sync.max(throttled_until);
             }
             Ok(_) if once => return Err("The hub did not start the requested run".into()),
             Err(error) if once => return Err(error),
@@ -201,6 +230,12 @@ struct HubClient<'a> {
     token_file: &'a Path,
 }
 
+#[derive(Default)]
+struct RunTiming {
+    follow_up_seconds: Option<u64>,
+    retry_after_seconds: Option<u64>,
+}
+
 async fn worker_request(hub: &HubClient<'_>, config: &Config, body: Value) -> Result<Value> {
     let token = hub.secrets.read(hub.token_file)?;
     let endpoint = &["v1", "connectors", config.source.name(), "worker"];
@@ -232,7 +267,8 @@ async fn sync(
     state_key: &str,
     domain_id: String,
     run_id: &str,
-) -> Result<()> {
+) -> (Result<()>, RunTiming) {
+    let mut timing = RunTiming::default();
     let run = async {
         let cursor = state
             .cursor(state_key)
@@ -246,7 +282,11 @@ async fn sync(
             .sync(cursor.as_deref())
             .await
             .map_err(|error| source_error(error.into()))?;
+        timing.retry_after_seconds = synced.retry_after_seconds;
         if synced.records.is_empty() && synced.warnings > 0 {
+            if let Some(seconds) = synced.retry_after_seconds {
+                return Err(source_error(Error::RateLimited(seconds).into()));
+            }
             return Err((
                 "error",
                 "No records could be imported. Check the source files and worker log.",
@@ -278,6 +318,7 @@ async fn sync(
         } else {
             synced.warning_message
         };
+        timing.follow_up_seconds = synced.follow_up_seconds;
         Ok::<_, Failure>((synced.records.len(), synced.warnings, warning))
     };
     let result = tokio::time::timeout(Duration::from_secs(300), run)
@@ -294,7 +335,34 @@ async fn sync(
         ),
         Err((status, message, _)) => (*status, Some((*message).to_owned())),
     };
-    let reported = worker_request(
+    let reported = report_run(hub, config, run_id, status, message).await;
+    if let Err(error) = &reported {
+        eprintln!("Connector run result could not be recorded: {error}");
+    }
+    let outcome = result
+        .map_err(|(_, _, error)| error)
+        .and_then(|(records, _, warning)| {
+            reported?;
+            if let Some(warning) = warning {
+                eprintln!("{warning}");
+            }
+            println!(
+                "{} sync acknowledged {records} record(s)",
+                config.source.name()
+            );
+            Ok(())
+        });
+    (outcome, timing)
+}
+
+async fn report_run(
+    hub: &HubClient<'_>,
+    config: &Config,
+    run_id: &str,
+    status: &str,
+    message: Option<String>,
+) -> Result<()> {
+    worker_request(
         hub,
         config,
         json!({
@@ -309,20 +377,7 @@ async fn sync(
         } else {
             Err("The hub did not acknowledge the run result".into())
         }
-    });
-    if let Err(error) = &reported {
-        eprintln!("Connector run result could not be recorded: {error}");
-    }
-    let (records, _, warning) = result.map_err(|(_, _, error)| error)?;
-    reported?;
-    if let Some(warning) = warning {
-        eprintln!("{warning}");
-    }
-    println!(
-        "{} sync acknowledged {records} record(s)",
-        config.source.name()
-    );
-    Ok(())
+    })
 }
 
 type Failure = (
@@ -330,6 +385,9 @@ type Failure = (
     &'static str,
     Box<dyn std::error::Error + Send + Sync>,
 );
+
+const RATE_LIMIT_MESSAGE: &str =
+    "Provider rate limit reached. RecallOS will wait before trying again.";
 
 fn source_error(error: Box<dyn std::error::Error + Send + Sync>) -> Failure {
     let (status, message) = match error.downcast_ref::<Error>() {
@@ -344,6 +402,11 @@ fn source_error(error: Box<dyn std::error::Error + Send + Sync>) -> Failure {
         Some(Error::Http(403)) => (
             "error",
             "The provider denied access. Check the granted permissions.",
+        ),
+        Some(Error::RateLimited(_)) => ("error", RATE_LIMIT_MESSAGE),
+        Some(Error::GoogleApiDisabled) => (
+            "error",
+            "Enable this Google API in the Cloud project used for sign-in, then sync again.",
         ),
         _ => ("error", "Source sync failed. Check the worker log."),
     };

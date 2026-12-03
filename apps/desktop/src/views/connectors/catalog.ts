@@ -67,6 +67,7 @@ export const BUILT_IN: Entry[] = [
   { id: "github", name: "GitHub", category: "Developer", where: "pi", coverage: ["sync"], desc: "Repositories, READMEs, releases, issues and PRs.", auth: "Token", reauth: "key" },
   { id: "claude", name: "Claude", category: "AI assistants", where: "pi", coverage: ["export"], desc: "Conversation exports turned into project notes.", auth: "Conversation export", reauth: "folder" },
   { id: "breezer", name: "Breezer", category: "Bookmarks", where: "pi", coverage: ["export"], desc: "Bookmarks from an exported HTML file.", auth: "Bookmark export" },
+  { id: "canva", name: "Canva", category: "Files and documents", where: "pi", coverage: ["export"], desc: "Presentation and design text from a Canva PDF.", auth: "PDF Standard export", docsUrl: "https://www.canva.com/help/download-file-types/" },
   { id: "local_fs", name: "Files on this device", category: "Files and documents", where: "device", coverage: ["folder"], desc: "Watched folders on your Mac or Windows PC.", auth: "Folder access", reauth: "folder" },
 ];
 
@@ -126,10 +127,10 @@ export function buildCatalog(presets: Preset[]): Entry[] {
       name: preset.name,
       category: preset.category,
       where: "pi",
-      coverage: ["export"],
+      coverage: preset.id === "notion" ? ["sync", "export"] : ["export"],
       desc: PRESET_DESC[preset.category]
         ?? (preset.format ? `Imports ${article(lowerFirst(formatLabel(preset.format)))}.` : `Imports a ${preset.name} export.`),
-      auth: `A ${preset.name} export`,
+      auth: preset.id === "notion" ? "Notion browser sign-in or a Markdown export" : `A ${preset.name} export`,
       preset,
       docsUrl: safeUrl(preset.docsUrl),
     });

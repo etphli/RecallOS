@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { useStore, VIEWS, type View } from "./state/store";
 import { TopBar } from "./components/TopBar";
 import { StatusBar } from "./components/StatusBar";
@@ -32,6 +32,9 @@ export function App() {
   const refreshConnectors = useStore((s) => s.refreshConnectors);
   const stats = useWebStats();
   const [sheet, setSheet] = useState<Sheet>(null);
+  const revealNodeDetails = useCallback(() => {
+    if (window.matchMedia("(max-width: 960px)").matches) setSheet("dock");
+  }, []);
   const { needs, syncing } = useMemo(() => {
     const workers = connectors?.workers ?? [];
     const managed = new Set(workers.map((worker) => worker.connector));
@@ -157,7 +160,7 @@ export function App() {
             <main className="main" inert={sheet !== null}>
               {/* The web stays mounted so its layout and camera survive tab switches. */}
               <div className="pane" hidden={view !== "web"}>
-                <WebView />
+                <WebView onInspect={revealNodeDetails} />
               </div>
               {view === "tree" && <div className="pane scroll"><TreeView /></div>}
               {view === "chat" && <div className="pane"><ChatView /></div>}
@@ -168,7 +171,7 @@ export function App() {
           </Fragment>
         )}
         <HubPanel />
-        <Toasts />
+        {(view !== "chat" || !booted || loading || loadError) && <Toasts />}
       </div>
       <StatusBar fps={stats.fps} settling={stats.settling} />
       <CommandPalette key={`palette-${workspaceVersion}`} />

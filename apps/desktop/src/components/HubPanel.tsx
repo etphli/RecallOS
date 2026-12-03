@@ -1,8 +1,11 @@
-import { useChatControls, computerLabel } from "../views/chat/ChatControls";
+import { useChatControls, computerLabel, effortLabels } from "../views/chat/ChatControls";
 import { useEffect, useRef, useState } from "react";
-import { errText, useStore } from "../state/store";
+import { errText, services, useStore } from "../state/store";
 import { isTauri } from "../api/transport";
-import { autostart, openSourceUrl } from "../api/native";
+import { autostart, openSourceUrl, watches } from "../api/native";
+import { getChatModels } from "../api/chat";
+import { HubClient } from "../api/hub";
+import type { AiModelStatus } from "../api/types";
 
 export function HubPanel() {
   const open = useStore((s) => s.hubPanelOpen);
@@ -143,17 +146,65 @@ export function HubPanel() {
 function AISettings({ url }: { url: string | null }) {
   const ai = useChatControls(true, url);
   return <fieldset><legend>AI settings</legend>
-    <p>Chat uses OpenAI Codex. Choose the CLI and model for your next turn.</p>
-    <label className="form-row">Run Codex on <select className="field" value={ai.host} onChange={e => ai.setHost(e.target.value === "hub" ? "hub" : "local")}>
+    <h4>Chat defaults</h4>
+    <p>Saved for future Chat turns on this device. Choose This Mac to use your local Codex login.</p>
+    <label className="form-row">Default chat host <select className="field" value={ai.host} onChange={e => ai.setHost(e.target.value === "hub" ? "hub" : "local")}>
       <option value="local">{computerLabel}</option><option value="hub">Paired hub</option>
     </select></label>
-    <label className="form-row">Model <select className="field" disabled={!ai.catalog} value={ai.model?.id ?? ""} onChange={e => ai.setModel(e.target.value)}>
+    <label className="form-row">Default chat model <select className="field" disabled={!ai.catalog} value={ai.model?.id ?? ""} onChange={e => ai.setModel(e.target.value)}>
       {!ai.catalog && <option value="">{ai.loading ? "Loading models…" : "Unavailable"}</option>}
       {ai.catalog?.models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
     </select></label>
-    <label className="form-row">Speed <select className="field" disabled={!ai.model} value={ai.speed} onChange={e => ai.setSpeed(e.target.value === "fast" ? "fast" : "standard")}>
+    <label className="form-row">Default speed <select className="field" disabled={!ai.model} value={ai.speed} onChange={e => ai.setSpeed(e.target.value === "fast" ? "fast" : "standard")}>
       <option value="standard">Standard</option><option value="fast" disabled={!ai.model?.supports_fast}>Fast</option>
     </select></label>
+    <label className="form-row">Default reasoning <select className="field" disabled={!ai.efforts.length} value={ai.effort ?? ""} onChange={e => ai.setEffort(e.target.value || undefined)}>
+      <option value="">Model default</option>
+      {ai.efforts.map(effort => <option key={effort} value={effort}>{effortLabels[effort] ?? effort}</option>)}
+    </select></label>
     {ai.error && <p role="status">{ai.error} <button className="btn small" onClick={ai.retry}>Retry</button></p>}
+    <AIModelStatus key={url} />
   </fieldset>;
+}
+
+function modelDescription(status: AiModelStatus): string {
+  if (status.state === "available") return status.model;
+  return status.state === "disabled" ? "Off" : "Model unavailable";
+}
+
+function AIModelStatus() {
+  const workspaceVersion = useStore(s => s.workspaceVersion);
+  const online = useStore(s => s.conn.status === "online");
+  const [refresh, setRefresh] = useState(0);
+  const [rows, setRows] = useState<{ hubChat: string; background: string; folders: string } | null>(null);
+  useEffect(() => {
+    let active = true;
+    const hubRequest = online ? new HubClient(services.hub.transport).aiStatus() : Promise.reject(new Error("Offline"));
+    void Promise.allSettled([hubRequest, watches.list(), getChatModels("local")]).then(([hub, folders, local]) => {
+      if (!active) return;
+      const hubError = online ? "Status unavailable on this hub" : "Hub offline";
+      const localModel = local.status === "fulfilled" ? local.value.default_model : "Codex default";
+      const sortingWatches = folders.status === "fulfilled" ? folders.value.filter(watch => watch.aiSorted) : [];
+      const folderModels = Array.from(new Set(sortingWatches.map(watch => watch.sortOptions
+        ? `${watch.sortOptions.model ?? localModel} (${watch.sortOptions.speed === "fast" ? "Fast" : "Standard"})`
+        : "Model unavailable")));
+      setRows({
+        hubChat: hub.status === "fulfilled" ? modelDescription(hub.value.chat) : hubError,
+        background: hub.status === "fulfilled" ? modelDescription(hub.value.background) : hubError,
+        folders: folders.status === "rejected" ? "Watch status unavailable" : folderModels.join(", ") || "Off",
+      });
+    });
+    return () => { active = false; };
+  }, [online, refresh, workspaceVersion]);
+  return <section className="ai-model-status" aria-label="AI model status">
+    <div className="inline">
+      <h4>AI model status</h4>
+      <button className="btn small ghost" onClick={() => { setRows(null); setRefresh(value => value + 1); }}>Refresh</button>
+    </div>
+    <dl>
+      <dt>Chat default on paired hub</dt><dd>{rows?.hubChat ?? "Checking…"}</dd>
+      <dt>Background worker on paired hub</dt><dd>{rows?.background ?? "Checking…"}</dd>
+      <dt>Folder sorting on this computer</dt><dd>{rows?.folders ?? "Checking…"}</dd>
+    </dl>
+  </section>;
 }

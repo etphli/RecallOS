@@ -11,12 +11,16 @@
     "allow-start-file-watch",
     "allow-sync-standard-folders",
     "allow-list-file-watches",
+    "allow-update-file-watch",
     "allow-search-t3-threads",
+    "allow-list-t3-projects",
     "allow-stop-file-watch",
+    "allow-reveal-watched-file",
     "allow-autostart-status",
     "allow-set-autostart",
     "allow-pick-edit-file",
     "allow-preview-file-edit",
+    "allow-chat-auto-apply",
     "allow-apply-file-edit",
     "allow-undo-file-edit",
     "allow-import-provider-export",
@@ -24,6 +28,11 @@
     "allow-stream-chat",
     "allow-cancel-chat",
     "allow-open-pi-viewer",
+    "allow-start-pi-browser",
+    "allow-pi-browser-sign-ins",
+    "allow-connect-google",
+    "allow-google-client-setup",
+    "allow-connect-notion",
     "allow-open-source-url"
   ]
 }

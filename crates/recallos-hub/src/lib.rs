@@ -28,6 +28,7 @@ type HubResult<T> = Result<T, Problem>;
 pub struct Hub {
     store: Arc<Mutex<Store>>,
     codex: Option<Arc<CodexRunner>>,
+    background_worker_enabled: bool,
     codex_slots: Arc<tokio::sync::Semaphore>,
     chat_history: Arc<Mutex<chat::History>>,
     chat_preparations: Arc<Mutex<chat::Preparations>>,
@@ -39,11 +40,17 @@ impl Hub {
         Self {
             store: Arc::new(Mutex::new(store)),
             codex: codex.map(Arc::new),
+            background_worker_enabled: false,
             codex_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             chat_history: Arc::default(),
             chat_preparations: Arc::default(),
             managed_connectors: None,
         }
+    }
+
+    pub fn with_background_worker(mut self, enabled: bool) -> Self {
+        self.background_worker_enabled = enabled;
+        self
     }
 
     pub fn with_managed_connectors(
@@ -95,6 +102,7 @@ impl Hub {
             .route("/v1/chat/prepare", any(request))
             .route("/v1/chat/complete", any(request))
             .route("/v1/chat/models", any(request))
+            .route("/v1/ai/status", any(request))
             .fallback(request)
             .with_state(self)
             .layer(cors)

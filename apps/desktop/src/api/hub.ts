@@ -12,6 +12,7 @@ import type {
   Domain,
   Edge,
   GraphNode,
+  HubAiStatus,
   Neighborhood,
   Operation,
   Proposal,
@@ -47,6 +48,9 @@ export class HubClient {
 
   me() {
     return this.call<Client>("GET", "/v1/access/me");
+  }
+  aiStatus() {
+    return this.call<HubAiStatus>("GET", "/v1/ai/status");
   }
   async domains() {
     return (await this.call<{ domains: Domain[] }>("GET", "/v1/domains")).domains;

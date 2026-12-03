@@ -1,14 +1,15 @@
 use crate::{
+    Edge, Error, Graph, Neighborhood, Node, Result, Search, SearchResult, Source, SourceLookup,
+    Store,
     access::Scope,
     encode, local_search, normalize_embedding,
     storage::{
-        edge_row, node_row, source_row, EDGE_COLUMNS, ENDPOINTS, NODE_COLUMNS, SOURCE_COLUMNS,
+        EDGE_COLUMNS, ENDPOINTS, NODE_COLUMNS, SOURCE_COLUMNS, edge_row, node_row, source_row,
     },
-    Edge, Error, Graph, Neighborhood, Node, Result, Search, SearchResult, Source, Store,
 };
 use chrono::{DateTime, NaiveDate};
-use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::{HashMap, HashSet};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(crate) fn find_node(db: &Connection, scope: &Scope, id: &str) -> Result<Node> {
     db.query_row(
@@ -335,6 +336,74 @@ fn add_ranking(
 }
 
 impl Store {
+    pub fn context_source_counts(&self, grants: &[String]) -> Result<BTreeMap<String, usize>> {
+        let scope = Scope::select(grants, None)?;
+        let mut query = self.db.prepare_cached(
+            "SELECT s.connector, count(*) FROM sources s
+             WHERE s.domain_hint IN (SELECT value FROM json_each(?1))
+             AND EXISTS (SELECT 1 FROM node_sources ns JOIN nodes n ON n.id=ns.node_id
+                         WHERE ns.source_id=s.id AND n.domain_id=s.domain_hint AND NOT n.archived)
+             GROUP BY s.connector ORDER BY s.connector LIMIT 100",
+        )?;
+        let rows = query.query_map([scope.json], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn context_source_nodes(
+        &self,
+        grants: &[String],
+        input: SourceLookup<'_>,
+    ) -> Result<Vec<Node>> {
+        let scope = Scope::select(grants, None)?;
+        let topic = fts_query(input.topic);
+        let mut query = self.db.prepare_cached(&format!(
+            "SELECT {NODE_COLUMNS} FROM nodes n
+            WHERE NOT n.archived
+              AND n.domain_id IN (SELECT value FROM json_each(?1))
+              AND (?3 = '[]' OR n.kind IN (SELECT value FROM json_each(?3)))
+              AND (?4 IS NULL OR (n.created_at,n.id) < (?4,?8))
+              AND EXISTS (SELECT 1 FROM node_sources ns JOIN sources s ON s.id=ns.source_id
+                          WHERE ns.node_id=n.id AND s.domain_hint=n.domain_id AND s.connector=?2)
+              AND (?9 IS NULL OR (n.kind='project' AND n.title = ?9 COLLATE NOCASE) OR EXISTS (
+                     SELECT 1 FROM edges e JOIN nodes p ON p.id=e.to_node_id
+                     WHERE e.from_node_id=n.id AND e.relation='BELONGS_TO'
+                       AND p.kind='project' AND p.domain_id=n.domain_id
+                       AND NOT p.archived AND p.title = ?9 COLLATE NOCASE
+              ))
+              AND (?6 = '' OR n.id IN (SELECT node_id FROM chunks_fts
+                  WHERE chunks_fts MATCH ?6 AND domain_id IN (SELECT value FROM json_each(?1))))
+              AND (NOT ?7 OR EXISTS (
+                  SELECT 1 FROM (
+                    SELECT CASE WHEN type='object' THEN value ELSE '{{}}' END AS item
+                    FROM json_each(n.properties_json,'$.messages')
+                  ) m WHERE (
+                    json_extract(m.item,'$.automated') = 1
+                    OR lower(json_extract(m.item,'$.from')) GLOB '*no[-_ ]reply*'
+                    OR lower(json_extract(m.item,'$.from')) LIKE '%noreply%'
+                    OR lower(json_extract(m.item,'$.from')) LIKE '%do-not-reply%'
+                    OR 'CATEGORY_PROMOTIONS' IN (SELECT value FROM json_each(m.item,'$.labels'))
+                  )
+              ) OR lower(json_extract(n.properties_json,'$.from.emailAddress.address')) LIKE '%noreply%'
+                OR lower(json_extract(n.properties_json,'$.from.emailAddress.address')) LIKE '%no-reply%')
+            ORDER BY n.created_at DESC,n.id DESC LIMIT ?5"
+        ))?;
+        let rows = query.query_map(
+            params![
+                scope.json,
+                input.connector,
+                encode(&input.kinds)?,
+                input.after.map(|after| &after.created_at),
+                input.limit.clamp(1, 21),
+                topic,
+                input.automated_mail,
+                input.after.map(|after| &after.id),
+                input.repository,
+            ],
+            node_row,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn context_sources(&self, grants: &[String], nodes: &[String]) -> Result<Vec<Source>> {
         let scope = Scope::select(grants, None)?;
         let mut sources = Vec::new();

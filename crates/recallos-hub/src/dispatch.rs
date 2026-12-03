@@ -72,6 +72,25 @@ pub(crate) async fn dispatch(
         (&Method::POST, Some("/v1/chat/prepare")) => chat::prepare(hub, auth, request).await,
         (&Method::POST, Some("/v1/chat/complete")) => chat::complete(hub, auth, request).await,
         (&Method::GET, Some("/v1/chat/models")) => chat::models(hub).await,
+        (&Method::GET, Some("/v1/ai/status")) => {
+            let chat = match &hub.codex {
+                Some(runner) => match runner.chat_catalog().await {
+                    Ok(catalog) => json!({"state":"available","model":catalog.default_model}),
+                    Err(_) => json!({"state":"unavailable"}),
+                },
+                None => json!({"state":"disabled"}),
+            };
+            let background = match &hub.codex {
+                Some(runner) if hub.background_worker_enabled => {
+                    match runner.background_model().await {
+                        Ok(model) => json!({"state":"available","model":model}),
+                        Err(_) => json!({"state":"unavailable"}),
+                    }
+                }
+                _ => json!({"state":"disabled"}),
+            };
+            Outcome::json(json!({"chat":chat,"background":background}))
+        }
         (&Method::GET, Some("/v1/domains")) => {
             with_client(hub, auth, |db, client| {
                 Outcome::json(json!({"domains":db.domains(&client.allowed_domains)?}))

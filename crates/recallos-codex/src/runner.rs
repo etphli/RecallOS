@@ -113,6 +113,14 @@ impl CodexRunner {
         chat_catalog(models(&catalog)?, self.model.as_deref())
     }
 
+    /// Resolve the model used by background turns without loading credentials.
+    pub async fn background_model(&self) -> Result<String, CodexError> {
+        let binary = fs::canonicalize(&self.binary).await?;
+        let sandbox = Sandbox::new(binary).await?;
+        let catalog = sandbox.read_catalog().await?;
+        select_model(models(&catalog)?, self.model.as_deref(), None)
+    }
+
     pub async fn propose_stream(
         &self,
         request: &ProposalRequest,
@@ -197,7 +205,7 @@ impl CodexRunner {
             let mut server =
                 AppServer::start(sandbox.command(&["app-server", "--strict-config"])).await?;
             let (thread, turn) = server
-                .start_turn(&model, "openai", PROMPT, &data, &schema, speed)
+                .start_turn(&model, "openai", PROMPT, &data, &schema, options)
                 .await?;
             server.collect(&thread, &turn, emit).await
         })
@@ -266,6 +274,12 @@ fn chat_catalog(
                 id: id.to_owned(),
                 label,
                 supports_fast,
+                reasoning_efforts: model["supported_reasoning_levels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|level| level["effort"].as_str().map(str::to_owned))
+                    .collect(),
             })
         })
         .collect::<Result<Vec<_>, CodexError>>()?;
@@ -296,6 +310,15 @@ fn select_model(
             return Err(CodexError::InvalidRequest(
                 "the selected Codex model does not support Fast",
             ));
+        }
+        if let Some(effort) = &options.effort {
+            if !catalog.models.iter().any(|model| {
+                model.id == catalog.default_model && model.reasoning_efforts.contains(effort)
+            }) {
+                return Err(CodexError::InvalidRequest(
+                    "the selected Codex model does not support that reasoning effort",
+                ));
+            }
         }
         return Ok(catalog.default_model);
     }
@@ -499,6 +522,10 @@ enabled = false
             let server = axum::serve(listener, router);
             let probe = async {
                 let mut process = AppServer::start(command).await?;
+                let options = speed.map(|speed| ChatOptions {
+                    speed,
+                    ..Default::default()
+                });
                 let (thread, turn) = process
                     .start_turn(
                         model,
@@ -506,7 +533,7 @@ enabled = false
                         PROMPT,
                         "Synthetic tool registry check.",
                         schema,
-                        speed,
+                        options.as_ref(),
                     )
                     .await?;
                 process.collect(&thread, &turn, &mut |_| {}).await
@@ -624,6 +651,7 @@ mod tests {
             let options = ChatOptions {
                 model: Some(priority_default.to_owned()),
                 speed: ChatSpeed::Fast,
+                effort: None,
             };
             // Prove Standard can override a priority default even with fast_mode enabled.
             let selected = sandbox.configure(None, Some(&options)).await.unwrap();
@@ -636,6 +664,7 @@ mod tests {
         let options = ChatOptions {
             model: Some(fast_model.id.clone()),
             speed: ChatSpeed::Fast,
+            effort: None,
         };
         let selected = sandbox.configure(None, Some(&options)).await.unwrap();
         assert_eq!(selected, fast_model.id);
@@ -650,7 +679,8 @@ mod tests {
     fn chat_catalog_filters_models_and_uses_declared_tier_ids() {
         let fixture = json!({ "models": [
             { "slug": "quick", "display_name": "Quick", "visibility": "list", "supported_in_api": true,
-              "priority": 2, "service_tiers": [{"id": "priority", "name": "High priority"}] },
+              "priority": 2, "service_tiers": [{"id": "priority", "name": "High priority"}],
+              "supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}] },
             { "slug": "internal", "visibility": "hide", "supported_in_api": true, "priority": 0 },
             { "slug": "standard", "display_name": "Standard", "visibility": "list",
               "supported_in_api": true, "priority": 1, "service_tiers": [{"id": "other", "name": "Fast"}] },
@@ -665,12 +695,14 @@ mod tests {
                 ChatModel {
                     id: "standard".into(),
                     label: "Standard".into(),
-                    supports_fast: false
+                    supports_fast: false,
+                    reasoning_efforts: vec![],
                 },
                 ChatModel {
                     id: "quick".into(),
                     label: "Quick".into(),
-                    supports_fast: true
+                    supports_fast: true,
+                    reasoning_efforts: vec!["low".into(), "high".into()],
                 },
             ]
         );
@@ -691,11 +723,23 @@ mod tests {
         let mut options = ChatOptions {
             model: Some("quick".into()),
             speed: ChatSpeed::Fast,
+            effort: None,
         };
         assert_eq!(
             select_model(entries, Some("standard"), Some(&options)).unwrap(),
             "quick"
         );
+        options.effort = Some("high".into());
+        assert_eq!(
+            select_model(entries, None, Some(&options)).unwrap(),
+            "quick"
+        );
+        options.effort = Some("unknown".into());
+        assert!(matches!(
+            select_model(entries, None, Some(&options)),
+            Err(CodexError::InvalidRequest(_))
+        ));
+        options.effort = None;
         options.model = Some("standard".into());
         assert!(matches!(
             select_model(entries, Some("quick"), Some(&options)),

@@ -68,6 +68,7 @@ pub(crate) struct ChatRequest {
     host: ChatHost,
     model: Option<String>,
     speed: Option<ChatSpeed>,
+    effort: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -90,6 +91,9 @@ struct PreviousTurn {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WireEvent {
+    ConnectorContext {
+        connectors: Vec<recallos_codex::ChatConnector>,
+    },
     Progress {
         text: String,
     },
@@ -119,6 +123,9 @@ enum WireEvent {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum Event {
+    ConnectorContext {
+        connectors: Vec<recallos_codex::ChatConnector>,
+    },
     Progress {
         text: String,
     },
@@ -262,7 +269,9 @@ impl ChatRequest {
             body["file"] = json!({"name": file.name, "content": content});
             body["file_selection"] = json!(selection);
         }
-        if self.host == ChatHost::Hub && (self.model.is_some() || self.speed.is_some()) {
+        if self.host == ChatHost::Hub
+            && (self.model.is_some() || self.speed.is_some() || self.effort.is_some())
+        {
             body["options"] = json!(self.options());
         }
         if serde_json::to_vec(&body)
@@ -282,6 +291,7 @@ impl ChatRequest {
         ChatOptions {
             model: self.model.clone(),
             speed: self.speed.unwrap_or_default(),
+            effort: self.effort.clone(),
         }
     }
 }
@@ -403,6 +413,9 @@ async fn read_stream(
     while let Some(chunk) = response.chunk().await.map_err(Error::from_network)? {
         for event in decoder.feed(&chunk)? {
             match event {
+                WireEvent::ConnectorContext { connectors } => {
+                    send(Event::ConnectorContext { connectors })?;
+                }
                 WireEvent::Progress { text } => send(Event::Progress { text })?,
                 WireEvent::SummaryDelta { text } => send(Event::SummaryDelta { text })?,
                 WireEvent::TextDelta { text } => send(Event::TextDelta { text })?,
@@ -415,7 +428,7 @@ async fn read_stream(
                     if let Some(content) = file_proposal {
                         let file = file.ok_or_else(invalid_stream)?;
                         let name = file.name.clone();
-                        let preview = edits.preview(file, content.clone())?;
+                        let preview = edits.completed_chat_preview(file, content.clone())?;
                         send(Event::FileProposal {
                             name,
                             content,

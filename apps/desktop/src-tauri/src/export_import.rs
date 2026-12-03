@@ -153,6 +153,7 @@ impl ExportPreset {
             "onenote" => Self::BuiltIn(ImportFormat::OneNote, "OneNote"),
             "claude" => Self::BuiltIn(ImportFormat::Claude, "Claude"),
             "breezer" => Self::BuiltIn(ImportFormat::Breezer, "Breezer"),
+            "canva" => Self::BuiltIn(ImportFormat::Canva, "Canva"),
             _ => Self::Catalog(ProviderPreset::find(id).map_err(|_| {
                 Error::new("invalid_export", "Choose a supported file export preset.")
             })?),

@@ -12,8 +12,10 @@ Import `invoke` from `@tauri-apps/api/core`. These commands are available to the
 | `sync_standard_folders` | `{ sortOptions: { model?: string, speed: "standard" \| "fast" } }` | Resolves Downloads and Desktop through the OS, shows one native confirmation, then saves both persistent AI-sorted watches atomically. Returns all watches, or `null` on cancel. |
 | `start_file_watch` | `{ domainId: string, maxBytes?: number, persistent?: boolean, sortOptions?: { model?: string, speed: "standard" \| "fast" } }` | A watcher after a native folder picker and confirmation, or `null` if the user cancels |
 | `open_pi_viewer` | Optional `port` from 1 to 65535 (default 16081) | Opens the loopback viewer on that port in the system browser |
-| `search_t3_threads` | `{ query: string }` | Up to 30 local T3 Code v2 matches, each with `id`, `title`, `project` and `excerpt`. Queries need at least three characters. |
+| `list_t3_projects` | `{ query: string }` | Matching local T3 Code v2 projects with `id` and `title`. An empty query lists projects. |
+| `search_t3_threads` | `{ query: string, projectId?: string }` | Up to 30 local T3 Code v2 matches, each with `id`, `title`, `project` and `excerpt`. Enter at least three characters for text search, or use an empty query with a project ID to list its threads. |
 | `list_file_watches` | Omit | An array of watchers |
+| `update_file_watch` | `{ id: string, schedule: { cadence: "live" \| "quarter_hour" \| "hourly" \| "daily", pluggedInOnly: boolean }, sortOptions? }` | Saves changes to the approved watch and returns its updated status. Optional `sortOptions` can change the model only on an existing AI-sorted watch. |
 | `stop_file_watch` | `{ id: string }` | `null` |
 
 A watcher has `id`, `path`, `domainId`, `maxBytes`, `persistent`, `aiSorted`, and `lastError` (string or null). The native confirmation shows the folder, hub, destination domain, and what the watch will send.
@@ -26,6 +28,8 @@ If Desktop or Downloads points to a cloud folder, the confirmation shows the res
 RecallOS checks the hub origin, authenticated client, and domain ingest grant before resuming and again before each upload. A watch pauses if the original directory is missing, has been replaced, or can only be reached through a symbolic link. Closing the main window hides it and keeps watches running. Choosing Quit in the tray ends the process.
 
 Watches send Markdown, text, CSV, JSON, PDF, and DOCX to `/v1/ingest`. The default size limit is 2 MiB per file and the maximum is 4 MiB. Each file can contribute up to 512 KiB of extracted text. Hidden items, symbolic links, and the `node_modules`, `target`, `build`, and `dist` directories are skipped. Scans process files in small batches. A rescan catches up after missed file events or an unavailable hub. Session-only watches keep an in-memory baseline of paths and content hashes. Rescans after missed events upload files added or changed since approval, including changes that preserve the file’s timestamp. Persistent watches keep a keyed history of successful uploads and skip unchanged files across launches. Use `list_file_watches` to refresh pause and retry messages.
+
+In **Connectors → Files on this device**, each watch has **Sync settings**. Choose live sync, 15 minutes, hourly, or daily. A scheduled watch scans once when it starts or its settings change, then waits for the chosen interval. The plugged-in-only option pauses new work on battery and checks every 15 seconds while paused. Changing the schedule or the sorting model keeps the approved folder and confirmed upload history.
 
 Rejected commands return `{ code: string, message: string, status?: number }`. Hub HTTP errors keep their documented `error.code` and `error.message`. `not_connected` indicates setup is needed and `offline` indicates an unreachable hub with no usable cached response. A rejected credential appears as `disconnected` with its saved URL in `connection_info`. A fresh pairing replaces that credential. Use the per-response `offline` flag to label stale data and use `connection_info` for the connection indicator.
 
@@ -51,16 +55,17 @@ From `apps/desktop`, use `npm ci`, then `npm run tauri -- dev` for development o
 | `set_autostart` | `{ enabled: boolean }` | `boolean` reflecting the saved state |
 | `pick_edit_file` | Omit | `{ fileId: string, path: string, name: string, text: string }` after the native file picker, or `null` on cancel |
 | `preview_file_edit` | `{ fileId: string, text: string }` | `{ id: string, path: string, diff: string }` for the selected file |
-| `apply_file_edit` | `{ id: string }` using the preview ID | `{ path: string, undoId: string }` after native confirmation, or `null` on cancel |
+| `chat_auto_apply` | Optional `{ enable: boolean }` | Returns the saved setting. Enabling it for the first time opens native confirmation. |
+| `apply_file_edit` | `{ id: string }` using the preview ID | `{ path: string, undoId: string }` after native confirmation, or `null` on cancel. A completed Chat preview can use the saved Auto-apply setting. |
 | `undo_file_edit` | `{ id: string }` using the undo ID | `{ path: string }` after native confirmation, or `null` on cancel |
 
 Startup opens RecallOS in the tray and is off unless enabled. File edits apply to the specific file picked in the native dialog. Pass its `fileId` to Chat. The desktop resolves that ID to the selected file snapshot. File selections, previews, and undo IDs are local to the running app and expire after 30 minutes. The native confirmation shows the path and approved diff. A file changed after the preview or after the edit returns `file_conflict` on apply or undo respectively. RecallOS currently supports UTF-8 text files up to 64 KiB and changes that fit in the native confirmation dialog.
 
 ## Chat streams
 
-Call `get_chat_models` with `{ host: "local" | "hub" }`. It returns `{ default_model, models: [{ id, label, supports_fast }] }` for the chosen host. Listing models sends no Chat text or graph context.
+Call `get_chat_models` with `{ host: "local" | "hub" }`. It returns `{ default_model, models: [{ id, label, supports_fast, reasoning_efforts }] }` for the chosen host. Listing models sends no Chat text or graph context.
 
-Invoke `stream_chat` with `{ id, request, onEvent }`. Generate `id` with `crypto.randomUUID()` and pass a Tauri `Channel` as `onEvent`. The request accepts `{ message, nodeIds?, domains?, fileId?, previousTurns?, host?, model?, speed? }`. Omit `host` to run on the paired hub. Choose `"local"` for a user-triggered turn on the Mac. Use a model ID from the chosen host's catalog. Speed defaults to `"standard"`. Request `"fast"` only for models with `supports_fast: true`. Use the `previous_turns` item shape for `previousTurns`. [Streaming Chat](streaming.md)
+Invoke `stream_chat` with `{ id, request, onEvent }`. Generate `id` with `crypto.randomUUID()` and pass a Tauri `Channel` as `onEvent`. The request accepts `{ message, nodeIds?, domains?, fileId?, previousTurns?, host?, model?, speed?, effort? }`. Omit `host` to run on the paired hub. Choose `"local"` for a user-triggered turn on the Mac. Use a model ID from the chosen host's catalog. Speed defaults to `"standard"`. Request `"fast"` only for models with `supports_fast: true`. Use an effort from the selected model's `reasoning_efforts`, or omit it for the model default. Use the `previous_turns` item shape for `previousTurns`. [Streaming Chat](streaming.md)
 
 Local Chat requires a live pairing and a signed-in Codex CLI on the Mac. Desktop checks fixed install paths such as `~/.local/bin/codex` so a Finder launch can find the CLI. It reuses the CLI's file login inside the existing isolated runner. If local Chat fails, it reports the error and keeps the selected host. The Pi can prepare graph context and validate proposals while its own Codex runner is disabled.
 
@@ -73,7 +78,11 @@ Clicking a source URL calls `open_source_url` from the bundled desktop window. H
 
 ### Local search and AI preferences
 
-In Search, choose **Search T3 Code** to find thread titles and indexed messages from this computer’s T3 Code v2 history. Enter three or more characters, then select a result to read the matching excerpt in RecallOS. Local searches use its read-only SQLite index and do not send queries or messages to the RecallOS hub.
+In Search, choose **Search T3 Code** to browse local projects and threads. Select a project to list its threads, or enter three characters to search their titles and indexed messages. Select a thread to read the matching excerpt. RecallOS reads the local SQLite index without sending projects, queries, or messages to the hub.
+
+Right-click a file in the Explorer to reveal it in Finder, open its RecallOS record, or remove the record with Undo. Reveal works for files from a watch on the current device. Removing a record archives it in RecallOS and leaves the original file on disk.
+
+Open **Hub and AI settings** to see the hub’s default Chat model, its background model, and the choices saved on local folder watches. The Chat picker lists the reasoning levels available for its selected model. Chat renders Markdown replies and keeps file edits tied to the attached text file. Enable **Auto-apply edits** to write a completed turn’s validated proposals without a second confirmation. Undo stays available.
 
 Open **Settings → AI settings** to choose the Codex host, model and speed for Chat. The composer uses the same preferences. Fast mode requires a model with priority-tier support. Folder sorting uses the local host’s model and speed at the time the watch is approved.
 

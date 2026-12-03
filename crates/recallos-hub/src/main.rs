@@ -159,7 +159,7 @@ async fn run(args: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                 db.client_by_id(id)?.require_auto_writer()?;
             }
             let listener = tokio::net::TcpListener::bind(bind).await?;
-            let hub = Hub::new(db, codex);
+            let hub = Hub::new(db, codex).with_background_worker(codex_worker_client_id.is_some());
             #[cfg(unix)]
             let hub = if let Some(root) = std::env::var_os("RECALLOS_MANAGED_CONNECTORS_DIR") {
                 let address = listener.local_addr()?;

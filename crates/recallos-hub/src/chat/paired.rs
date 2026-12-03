@@ -185,6 +185,7 @@ mod tests {
                 write_policy: WritePolicy::None,
                 file: None,
                 remember: false,
+                retrieval: None,
             },
             message: None,
         }

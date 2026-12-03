@@ -163,6 +163,12 @@ impl LocalTurn<'_> {
         send(Event::Progress {
             text: "Read scoped graph context".to_owned(),
         })?;
+        if let Some(workspace) = &prepared.request.workspace {
+            let connectors = workspace.requested().cloned().collect::<Vec<_>>();
+            if !connectors.is_empty() {
+                send(Event::ConnectorContext { connectors })?;
+            }
+        }
 
         if let Some(file) = &file {
             file.check_snapshot()?;
@@ -230,7 +236,7 @@ impl LocalTurn<'_> {
             let file = file.ok_or_else(invalid_context)?;
             file.check_snapshot()?;
             let name = file.name.clone();
-            let preview = self.edits.preview(file, content.clone())?;
+            let preview = self.edits.completed_chat_preview(file, content.clone())?;
             send(Event::FileProposal {
                 name,
                 content: content.clone(),

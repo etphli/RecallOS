@@ -55,11 +55,35 @@ try {
   await page.screenshot({ path: `${OUT}web.png` });
 
   // 2. Clicking a node in 3D (GPU picking) opens the inspector.
+  const initial = await page.$eval(".inspector .node-title", (el) => el.textContent);
+  const dragStart = await page.evaluate(() => window.__recallos?.scene?.screenPosition("sub-phys"));
+  if (dragStart) {
+    const [x, y] = dragStart;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 32, y, { steps: 4 });
+    await page.mouse.move(x, y, { steps: 4 });
+    await page.mouse.up();
+  }
+  const afterDrag = await page.$eval(".inspector .node-title", (el) => el.textContent).catch(() => null);
+  check("returning an orbit drag to its starting point keeps selection", !!dragStart && initial === afterDrag);
   const pos = await page.evaluate(() => window.__recallos?.scene?.screenPosition("sub-phys"));
   if (pos) await page.mouse.click(pos[0], pos[1]);
   await page.waitForSelector(".inspector", { timeout: 3000 }).catch(() => {});
   const inspTitle = await page.$eval(".inspector .node-title", (el) => el.textContent).catch(() => null);
   check("3D click selects node via GPU picking", inspTitle === "Physics", String(inspTitle));
+  const tapped = await browser.newPage();
+  await tapped.setViewport({ width: 780, height: 800, isMobile: true, hasTouch: true });
+  await tapped.goto(base, { waitUntil: "networkidle0" });
+  await tapped.waitForFunction(() => window.__recallos?.scene?.screenPosition("sub-phys"));
+  await sleep(1600);
+  const [x, y] = await tapped.evaluate(() => window.__recallos.scene.screenPosition("sub-phys"));
+  await tapped.touchscreen.tap(x, y);
+  const visibleDetails = await tapped.waitForSelector('.workspace[data-sheet="dock"] .inspector[aria-label="Details for Physics"]', {
+    visible: true, timeout: 2500,
+  }).catch(() => null);
+  check("first touch opens the tapped node's details in a narrow window", !!visibleDetails);
+  await tapped.close();
   await sleep(1200);
   await page.screenshot({ path: `${OUT}web-selected.png` });
 
@@ -86,6 +110,12 @@ try {
   // 5. Chat: stream, preview diff, apply, undo.
   await page.click('.tabs button:nth-child(3)');
   await page.waitForSelector(".composer textarea");
+  const toastClear = await page.evaluate(() => {
+    const composer = document.querySelector(".composer")?.getBoundingClientRect();
+    const toast = document.querySelector(".toasts .toast")?.getBoundingClientRect();
+    return !!composer && !!toast && toast.bottom <= composer.top;
+  });
+  check("the property-save notice leaves Chat typing clear", toastClear);
   await page.type(".composer textarea", "merge Mod 6 Prac Report into Module 6 practical report");
   await page.keyboard.press("Enter");
   await page.waitForSelector(".msg-ai .cursor", { timeout: 3000 }).catch(() => {});
@@ -139,14 +169,15 @@ try {
   check("Connectors list sources with status", (await page.$$(".conn-row")).length >= 10 && (await page.$$(".status")).length >= 10);
   await page.screenshot({ path: `${OUT}connectors.png`, fullPage: false });
   await page.click('button[aria-label="Details for School Outlook"], button[aria-label="Connect School Outlook"]');
-  const signIn = await page.evaluateHandle(() => [...document.querySelectorAll(".conn-detail .btn")].find((b) => b.textContent?.includes("Open Pi browser for school sign-in")));
+  const signIn = await page.evaluateHandle(() => [...document.querySelectorAll(".conn-detail .btn")].find((b) => b.textContent === "Sign in to School Outlook"));
   await signIn.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await signIn.click();
   await page.waitForSelector(".modal");
   await page.type("#pi-user", "pi");
   await page.type("#pi-host", "recallos-pi.example.ts.net");
+  await page.click(".modal .connector-advanced summary");
   const cmd = await page.$eval(".modal .token-box code", (el) => el.textContent);
-  check("sign-in shows the SSH tunnel command", cmd.includes("-L 127.0.0.1:16081:127.0.0.1:16081 pi@recallos-pi.example.ts.net '~/.local/bin/recallos-pi-interactive open'"), cmd);
+  check("sign-in shows the SSH tunnel command", cmd.includes("-L 127.0.0.1:16081:127.0.0.1:16081 -- pi@recallos-pi.example.ts.net '~/.local/bin/recallos-pi-interactive open'"), cmd);
   await page.screenshot({ path: `${OUT}connectors-signin.png` });
   const close = await page.evaluateHandle(() => [...document.querySelectorAll(".modal .btn")].find((b) => b.textContent === "Close"));
   await close.click();

@@ -57,6 +57,8 @@ def app_server():
         if context["message"] == "Verify Fast options":
             assert model == "fixture-fast"
             assert params["serviceTierForTurn"] == "priority"
+        if context["message"] == "Draft a title" and model == "fixture-fast":
+            assert params["effort"] == "high"
         if context["message"] in ("Propose updates", "Verify Fast options", "Draft for this file"):
             assert context["document"] == {"name": "notes.md", "text": "Selected contents"}
         if context["message"] in ("Propose updates", "Verify Fast options"):
@@ -74,6 +76,8 @@ def app_server():
             }],
             "replacement_text": "Replacement contents" if "document" in context else None,
         }
+        if context["message"] == "Automatically apply the title":
+            proposal["message"] = "**Proposed title**\n\n- Applied by RecallOS when auto-apply is enabled."
         if context["message"] == "Make that shorter":
             prior, = context["history"]
             assert prior["message"] == "Draft a title"
@@ -112,6 +116,7 @@ elif sys.argv[1:4] == ["debug", "models", "--bundled"]:
          "visibility": "list", "supported_in_api": True},
         {"slug": "fixture-fast", "display_name": "Fixture Fast", "priority": 2,
          "visibility": "list", "supported_in_api": True,
+         "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}],
          "service_tiers": [{"id": "priority", "name": "Fast"}]},
     ]})
 elif sys.argv[1] == "app-server":

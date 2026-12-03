@@ -13,6 +13,7 @@ use recallos_connectors::{
     google::{Google, GoogleService},
     imports::{ExportImport, ImportFormat},
     microsoft::{GraphService, MicrosoftGraph},
+    notion::Notion,
     organato::Organato,
     provider_exports::{ProviderExport, ProviderPreset},
 };
@@ -71,6 +72,9 @@ pub enum Source {
     Gcal {
         credential: Credential,
     },
+    Notion {
+        credential: Credential,
+    },
     OutlookGraph {
         credential: Credential,
     },
@@ -82,6 +86,10 @@ pub enum Source {
         import_id: Option<String>,
     },
     OnenoteExport {
+        path: PathBuf,
+        import_id: Option<String>,
+    },
+    CanvaExport {
         path: PathBuf,
         import_id: Option<String>,
     },
@@ -205,8 +213,10 @@ impl Source {
             Self::Gdrive { .. } => "gdrive",
             Self::Gmail { .. } => "gmail",
             Self::Gcal { .. } => "gcal",
+            Self::Notion { .. } => "notion",
             Self::OutlookGraph { .. } | Self::OutlookExport { .. } => "outlook",
             Self::OnenoteGraph { .. } | Self::OnenoteExport { .. } => "onenote",
+            Self::CanvaExport { .. } => "canva",
             Self::Claude { .. } => "claude",
             Self::Breezer { .. } => "breezer",
             Self::ProviderExport { provider, .. } => provider,
@@ -216,6 +226,7 @@ impl Source {
 
     pub fn oauth(&self) -> Option<(OAuthProvider, &Credential)> {
         match self {
+            Self::Notion { credential } => Some((OAuthProvider::Notion, credential)),
             Self::Gdrive { credential, .. } => {
                 Some((OAuthProvider::Google(GoogleService::Drive), credential))
             }
@@ -254,6 +265,7 @@ impl Source {
                 OAuthProvider::Graph(service) => {
                     Ok(Box::new(MicrosoftGraph::new(service, token, scope)?))
                 }
+                OAuthProvider::Notion => Ok(Box::new(Notion::new(token, scope)?)),
             };
         }
         let connector: Box<dyn ConnectorSync> = match self {
@@ -301,6 +313,9 @@ impl Source {
                 import_id.clone(),
                 scope,
             )),
+            Self::CanvaExport { path, import_id } => {
+                Box::new(export(ImportFormat::Canva, path, import_id.clone(), scope))
+            }
             Self::Claude { path, import_id } => {
                 Box::new(export(ImportFormat::Claude, path, import_id.clone(), scope))
             }

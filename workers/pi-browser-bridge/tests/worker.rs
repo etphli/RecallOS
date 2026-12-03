@@ -20,6 +20,7 @@ struct Observed {
     statuses: Vec<Value>,
     rotate_on_poll: Option<PathBuf>,
     rotated: bool,
+    canvas_calls: usize,
 }
 
 type Shared = Arc<Mutex<Observed>>;
@@ -140,6 +141,84 @@ async fn posts_export_records_with_stable_keys_and_reports_hub_rejection() {
         String::from_utf8_lossy(&rotated.stderr)
     );
     assert_eq!(state.lock().unwrap().statuses[2]["status"], "connected");
+}
+
+#[tokio::test]
+async fn keeps_provider_cooldown_after_hub_ingest_failure() {
+    use axum::routing::get;
+    use std::time::Duration;
+
+    let observed = Arc::new(Mutex::new(Observed {
+        reject_once: true,
+        ..Default::default()
+    }));
+    let app = Router::new()
+        .route("/v1/connectors/organato/worker", post(worker))
+        .route(
+            "/api/v1/subjects",
+            get(|| async {
+                Json(json!({"subjects":[{"id":"sample","displayName":"Fixture subject"}]}))
+            }),
+        )
+        .route(
+            "/api/v1/items",
+            get(|| async { Json(json!({"items":[],"nextCursor":null})) }),
+        )
+        .route(
+            "/api/v1/canvas/resources",
+            get(|State(state): State<Shared>| async move {
+                state.lock().unwrap().canvas_calls += 1;
+                (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "120")], "")
+            }),
+        )
+        .with_state(observed.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let hub_token = dir.path().join("hub-token");
+    fs::write(&hub_token, "fixture-hub-token\n").unwrap();
+    let provider_token = dir.path().join("provider-token");
+    fs::write(&provider_token, "fixture-provider-token\n").unwrap();
+    let config = serde_json::from_value(json!({
+        "hub": format!("http://{address}"), "hub_token_file": hub_token,
+        "domain":"school", "device":"fixture", "state_dir":dir.path().join("state"),
+        "source":{"type":"organato","base":format!("http://{address}/api/v1"),"token_file":provider_token}
+    })).unwrap();
+    let task = tokio::spawn(async move { recallos_pi_browser_bridge::run(&config, false).await });
+    let observation = tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            {
+                let state = observed.lock().unwrap();
+                if state.statuses.len() >= 2 {
+                    break (
+                        state.batches.len(),
+                        state.canvas_calls,
+                        state.statuses.clone(),
+                    );
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    task.abort();
+    let (batches, canvas_calls, statuses) = observation.expect("worker did not report both runs");
+    assert_eq!(batches, 1);
+    assert_eq!(canvas_calls, 1);
+    assert!(
+        statuses[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not accept")
+    );
+    assert!(
+        statuses[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("rate limit")
+    );
 }
 
 #[cfg(unix)]

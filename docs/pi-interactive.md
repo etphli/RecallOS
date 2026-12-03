@@ -79,7 +79,9 @@ Each input is limited to 20 MiB. The original file remains in the encrypted Down
 
 ## Desktop Connectors contract
 
-Use **Sign in to School Microsoft** for Outlook and OneNote. Ask for the SSH username and Tailscale host, and show the copyable command above. Keep the SSH and vault prompts in the user’s terminal. **Open browser workspace** opens the external loopback viewer on the selected local port (default `http://127.0.0.1:16081/vnc.html`) after the tunnel is running. The terminal prints the temporary viewer code. If port 16081 is busy on the desktop, choose a different local port in the SSH command and use that port in the viewer URL. The Pi port stays 16081.
+Choose **Sign in to School Outlook** or **Sign in to School OneNote**. Enter the Pi’s Tailscale host and SSH username, or an SSH alias that supplies both. **Start Pi session** opens a terminal for SSH and the vault prompt. **Copy SSH command** gives you the same command for your own terminal. The first launch asks you to create a vault passphrase. Keep the terminal open.
+
+RecallOS opens the viewer as soon as the workspace is ready. Enter the temporary code printed in Terminal, then complete sign-in in the Pi browser. Use **Open Pi viewer** to reopen it manually. If local port 16081 is busy, choose a different local port. The Pi port stays 16081.
 
 Use the same action for expired Microsoft access. Opening the viewer and completing sign-in are separate user actions. Hub connector health reports the result of the last import or Graph request. Microsoft web sign-in happens in the isolated browser and has no hub status or credentials API.
 

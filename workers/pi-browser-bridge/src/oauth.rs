@@ -23,7 +23,10 @@ use crate::{Result, config::Credential, secrets::Secrets};
 pub enum OAuthProvider {
     Google(GoogleService),
     Graph(GraphService),
+    Notion,
 }
+
+const NOTION_CALLBACK_PORT: u16 = 16427;
 
 impl OAuthProvider {
     fn endpoints(self, tenant: Option<&str>) -> Result<(Url, Url, String)> {
@@ -32,6 +35,11 @@ impl OAuthProvider {
                 "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
                 "https://oauth2.googleapis.com/token".to_owned(),
                 service.scope().to_owned(),
+            ),
+            Self::Notion => (
+                "https://api.notion.com/v1/oauth/authorize".into(),
+                "https://api.notion.com/v1/oauth/token".into(),
+                String::new(),
             ),
             Self::Graph(service) => {
                 let tenant = tenant
@@ -65,6 +73,24 @@ impl OAuthProvider {
                 refresh_token_file,
             } => {
                 let (_, endpoint, scope) = self.endpoints(tenant.as_deref())?;
+                if matches!(self, Self::Notion) {
+                    let secret = client_secret_file.as_deref().ok_or(Error::Configuration)?;
+                    let secret = secrets.read(secret)?;
+                    let previous = secrets.read(refresh_token_file)?;
+                    let tokens = exchange_notion(
+                        endpoint,
+                        client_id,
+                        &secret,
+                        &serde_json::json!({
+                            "grant_type": "refresh_token", "refresh_token": previous,
+                        }),
+                    )
+                    .await?;
+                    if let Some(refresh) = tokens.refresh_token.filter(|token| token != &previous) {
+                        secrets.write(refresh_token_file, refresh.as_bytes())?;
+                    }
+                    return Ok(tokens.access_token);
+                }
                 refresh(
                     endpoint,
                     &scope,
@@ -92,8 +118,34 @@ impl OAuthProvider {
             .as_deref()
             .map(|path| secrets.read(path))
             .transpose()?;
-        let (mut authorize, token, scope) = self.endpoints(tenant.as_deref())?;
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let refresh = self
+            .consent(
+                client_id,
+                client_secret.as_deref(),
+                tenant.as_deref(),
+                |url| {
+                    println!("Open this consent URL in a browser on this machine:\n{url}");
+                    Ok(())
+                },
+            )
+            .await?;
+        secrets.write(refresh_token_file, refresh.as_bytes())
+    }
+
+    pub async fn consent(
+        self,
+        client_id: &str,
+        client_secret: Option<&str>,
+        tenant: Option<&str>,
+        open: impl FnOnce(&Url) -> Result<()>,
+    ) -> Result<String> {
+        let (mut authorize, token, scope) = self.endpoints(tenant)?;
+        let port = if matches!(self, Self::Notion) {
+            NOTION_CALLBACK_PORT
+        } else {
+            0
+        };
+        let listener = TcpListener::bind(("127.0.0.1", port)).await?;
         let port = listener.local_addr()?.port();
         let host = if matches!(self, Self::Graph(_)) {
             "localhost"
@@ -105,14 +157,20 @@ impl OAuthProvider {
         let verifier = nonce()?;
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         authorize.query_pairs_mut().extend_pairs([
-            ("client_id", client_id.as_str()),
+            ("client_id", client_id),
             ("response_type", "code"),
             ("redirect_uri", &redirect),
-            ("scope", &scope),
             ("state", &state),
-            ("code_challenge", &challenge),
-            ("code_challenge_method", "S256"),
         ]);
+        if matches!(self, Self::Notion) {
+            authorize.query_pairs_mut().append_pair("owner", "user");
+        } else {
+            authorize.query_pairs_mut().extend_pairs([
+                ("scope", scope.as_str()),
+                ("code_challenge", challenge.as_str()),
+                ("code_challenge_method", "S256"),
+            ]);
+        }
         if matches!(self, Self::Google(_)) {
             authorize
                 .query_pairs_mut()
@@ -126,7 +184,7 @@ impl OAuthProvider {
                 state,
                 send: Mutex::new(Some(send)),
             }));
-        println!("Open this consent URL in a browser on this machine:\n{authorize}");
+        open(&authorize)?;
         let (stop, stopping) = oneshot::channel::<()>();
         let server = tokio::spawn(async move {
             axum::serve(listener, app)
@@ -155,9 +213,21 @@ impl OAuthProvider {
             ("redirect_uri", &redirect),
             ("code_verifier", &verifier),
         ];
-        let tokens = exchange(token, &form, client_secret.as_deref()).await?;
-        let refresh = tokens.refresh_token.ok_or(Error::Reauth)?;
-        secrets.write(refresh_token_file, refresh.as_bytes())
+        let tokens = if matches!(self, Self::Notion) {
+            let secret = client_secret.ok_or(Error::Configuration)?;
+            exchange_notion(
+                token,
+                client_id,
+                secret,
+                &serde_json::json!({
+                    "grant_type":"authorization_code", "code":code, "redirect_uri":redirect,
+                }),
+            )
+            .await?
+        } else {
+            exchange(token, &form, client_secret).await?
+        };
+        Ok(tokens.refresh_token.ok_or(Error::Reauth)?)
     }
 }
 
@@ -244,22 +314,47 @@ struct Tokens {
     refresh_token: Option<String>,
 }
 
-async fn exchange(url: Url, form: &[(&str, &str)], secret: Option<&str>) -> Result<Tokens> {
-    let client = reqwest::Client::builder()
+fn oauth_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()
-        .map_err(|_| Error::Configuration)?;
+        .map_err(|_| Error::Configuration)?)
+}
+
+async fn exchange_notion(
+    url: Url,
+    id: &str,
+    secret: &str,
+    body: &serde_json::Value,
+) -> Result<Tokens> {
+    let response = oauth_client()?
+        .post(url)
+        .basic_auth(id, Some(secret))
+        .header("Notion-Version", "2026-12-01")
+        .json(body)
+        .send()
+        .await
+        .map_err(|_| Error::Transport)?;
+    exchanged_tokens(response).await
+}
+
+async fn exchange(url: Url, form: &[(&str, &str)], secret: Option<&str>) -> Result<Tokens> {
+    let client = oauth_client()?;
     let mut form = form.to_vec();
     if let Some(secret) = secret {
         form.push(("client_secret", secret));
     }
-    let mut response = client
+    let response = client
         .post(url)
         .form(&form)
         .send()
         .await
         .map_err(|_| Error::Transport)?;
+    exchanged_tokens(response).await
+}
+
+async fn exchanged_tokens(mut response: reqwest::Response) -> Result<Tokens> {
     let status = response.status();
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {

@@ -276,6 +276,11 @@ h3 .count { color: var(--faint); font-weight: 400; font-variant-numeric: tabular
 .msg-user { justify-self: end; max-width: 80%; background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; white-space: pre-wrap; }
 .msg-user .ctx { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .msg-ai { display: grid; gap: 10px; }
+.chat-connectors { border: 1px solid var(--line); border-radius: var(--r); }
+.chat-connectors > summary { padding: 8px 10px; color: var(--ink-2); font-size: 12px; cursor: pointer; }
+.chat-connector { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); }
+.chat-connector-info { display: grid; min-width: 120px; flex: 1; gap: 2px; font-size: 12px; }
+.chat-connector-info span { color: var(--mute); }
 .msg-ai .text { white-space: pre-wrap; line-height: 1.65; font-size: 13.5px; }
 .cursor { display: inline-block; width: 7px; height: 1.05em; vertical-align: -2px; background: var(--ink-2); margin-left: 2px; animation: pulse 0.9s steps(2) infinite; }
 .progress { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12px; color: var(--mute); }
@@ -326,15 +331,25 @@ h3 .count { color: var(--faint); font-weight: 400; font-variant-numeric: tabular
 .unified .ctx::before { content: "  "; }
 .unified .hunk { color: var(--faint); padding-top: 4px; }
 
-.composer { padding: 10px 24px 14px; }
-.composer-inner { max-width: 720px; margin: 0 auto; border: 1px solid var(--line-2); border-radius: 10px; background: var(--bg-1); }
+.composer { padding: 10px clamp(10px, 2vw, 24px) 14px; container-type: inline-size; }
+.composer-inner { position: relative; max-width: 720px; margin: 0 auto; border: 1px solid var(--line-2); border-radius: 13px; background: var(--bg-1); }
 .composer-inner:focus-within { border-color: var(--line-3); }
-.composer textarea { display: block; width: 100%; border: 0; background: transparent; resize: none; padding: 10px 12px 2px; outline: none; min-height: 42px; max-height: 200px; line-height: 1.5; font-size: 13px; }
+.composer textarea { display: block; width: 100%; border: 0; background: transparent; resize: none; padding: 10px 12px 4px; outline: none; min-height: 42px; max-height: 200px; line-height: 1.5; font-size: 13px; }
 .composer textarea::placeholder { color: var(--faint); }
-.composer .row { display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 8px; flex-wrap: wrap; }
-.composer .row .grow { flex: 1; }
+.composer-context { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 8px 10px 0; min-width: 0; }
+.composer-context .chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; }
+.composer-context-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-context-suggestion { display: inline-flex; gap: 5px; align-items: center; max-width: 100%; padding: 3px 7px; border: 1px dashed var(--line-3); border-radius: 5px; background: none; color: var(--mute); font-size: 11.5px; }
+.composer-context-suggestion:hover { color: var(--ink); border-color: var(--mute); }
+.composer-context-remove { padding: 0 2px; border: 0; background: transparent; color: inherit; }
+.composer-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; padding: 6px 8px 8px; }
+.composer-tools { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 7px; }
+.composer-attach { width: 29px; height: 30px; flex: none; }
+.composer-attach svg { width: 16px; height: 16px; }
+.composer .composer-send { display: inline-flex; gap: 5px; align-items: center; justify-content: center; height: 30px; min-width: 64px; padding: 0 8px; border-radius: 7px; }
+.composer .composer-send:disabled { background: transparent; border-color: var(--line); color: var(--mute); opacity: 1; }
+.composer-send svg { width: 13px; height: 13px; }
 /* Composer model picker: compact trigger, popover anchored to the composer like T3 Code's. */
-.composer-inner { position: relative; }
 .model-picker { display: inline-flex; min-width: 0; max-width: 100%; }
 .model-trigger {
   display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: min(44ch, 100%); height: 28px; padding: 0 8px;
@@ -393,6 +408,11 @@ h3 .count { color: var(--faint); font-weight: 400; font-variant-numeric: tabular
 .model-speed .seg button:disabled { color: var(--faint); cursor: not-allowed; }
 .model-speed .seg button[aria-pressed="true"] svg { color: var(--warn); }
 .model-speed-note { flex: 1 1 180px; min-width: 0; color: var(--faint); font-size: 11.5px; }
+.model-reasoning { grid-area: auto; grid-column: 1 / -1; }
+.reasoning-options { flex-wrap: wrap; }
+.ai-model-status dl { margin: 6px 0 14px; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.ai-model-status dt { color: var(--mute); font-size: 11.5px; }
+.ai-model-status dd { margin: 0 0 5px; }
 @media (max-width: 520px) {
   .model-panel { width: 100%; grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" "hosts" "speed"; }
   .model-list { max-height: min(232px, 34vh); }
@@ -401,13 +421,32 @@ h3 .count { color: var(--faint); font-weight: 400; font-variant-numeric: tabular
   .model-hosts button { height: 36px; }
   .model-option { padding-block: 9px; }
   .model-trigger { height: 34px; }
-  .composer .row > .muted { display: none; }
-  .composer .row > .btn.primary { margin-left: auto; }
   .model-speed .seg button { height: 34px; }
 }
 .chat-catalog-status { flex-basis: 100%; padding: 2px 4px 0; color: var(--ink-2); font-size: 12px; overflow-wrap: anywhere; }
 .chat-catalog-status button { padding: 0 4px; background: none; color: var(--ink); text-decoration: underline; }
 .turn-model { color: var(--ink-2); font-size: 11.5px; margin-bottom: 6px; }
+.chat-auto-apply { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; color: var(--mute); font-size: 11.5px; white-space: nowrap; cursor: pointer; }
+.chat-auto-apply input { appearance: none; position: relative; width: 22px; height: 13px; flex: none; margin: 0; border: 1px solid var(--line-3); border-radius: 7px; background: var(--bg-2); cursor: inherit; }
+.chat-auto-apply input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 7px; height: 7px; border-radius: 50%; background: var(--mute); }
+.chat-auto-apply input:checked { border-color: var(--ok); background: var(--ok); }
+.chat-auto-apply input:checked::after { left: 11px; background: #101010; }
+.chat-auto-apply input:disabled { opacity: .5; cursor: wait; }
+@container (max-width: 420px) {
+  .composer-tools { gap: 4px; }
+  .composer-tools .model-picker { max-width: calc(100% - 65px); }
+  .composer-tools .model-trigger-host { display: none; }
+  .chat-auto-apply > span { display: none; }
+  .composer .composer-send { height: 34px; min-width: 56px; }
+}
+.chat-markdown { overflow-wrap: anywhere; white-space: normal; }
+.chat-markdown > :first-child { margin-top: 0; }
+.chat-markdown > :last-child { margin-bottom: 0; }
+.chat-markdown pre { overflow: auto; padding: 10px 12px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; }
+.chat-markdown table { display: block; overflow-x: auto; border-collapse: collapse; }
+.chat-markdown th, .chat-markdown td { border: 1px solid var(--line); padding: 4px 8px; }
+.file-actions-menu { position: fixed; z-index: 100; width: 200px; padding: 4px; display: grid; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 8px; }
+.file-actions-menu .btn { justify-content: flex-start; text-align: left; }
 .attach-note { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--ink-2); }
 .attach-note .grow { flex: 1; }
 .chat-side .proposal { border: 1px solid var(--line); border-radius: var(--r); padding: 8px 0; margin-bottom: 8px; font-size: 12.5px; background: var(--bg-1); }
@@ -610,6 +649,7 @@ select.field.catalog-category { width: auto; max-width: 220px; height: 34px; bac
 }
 .workspace[data-rail] > .toasts { left: var(--rail-w); }
 .workspace[data-dock] > .toasts { right: var(--dock-w); }
+.chat-view > .toasts { position: relative; inset: auto; max-height: 32%; overflow: auto; }
 .toast {
   pointer-events: auto; display: flex; align-items: center; gap: 4px; max-width: min(460px, 100%);
   padding: 5px 6px 5px 12px; min-height: 34px; border-radius: 8px;

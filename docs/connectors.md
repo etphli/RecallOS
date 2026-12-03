@@ -1,6 +1,14 @@
 # Connectors
 
-Open **Connectors** on a paired desktop and click **Connect** beside an API source. Paste the provider credential, choose a destination, and click **Connect and sync**. RecallOS fills in the official Organato address. For Canvas, enter your school’s server address. You can correct either address in Details. Google and Microsoft need delegated access tokens with read permissions. When a token expires, open **Details** and paste its replacement.
+Open **Connectors** on a paired desktop and click **Connect** beside a source.
+
+- **Google Drive, Gmail, and Google Calendar.** Enable the relevant APIs in your Google Cloud project. Configure consent and download an OAuth client JSON of type Desktop app. Click **Import Google OAuth client JSON** once. RecallOS keeps it in the computer's credential store for all three connectors. Choose a destination and click **Sign in with Google** to review the read-only grant in your browser. [Google desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app)
+- **Notion.** Create a read-only OAuth integration in the Notion developer portal and register `http://127.0.0.1:16427/` as the redirect URI. Enter its client ID and secret in RecallOS, click **Sign in with Notion**, and choose pages to share. Existing Markdown exports also work. [Notion authorization](https://developers.notion.com/guides/authorization/overview)
+- **School Outlook and OneNote.** Choose **Sign in on your Pi**, start the Terminal session, and unlock the vault. RecallOS opens the viewer when the Pi browser is ready. Once your mailbox or notebooks load, choose **I’m signed in** in RecallOS. The connector shows when you confirmed browser access and lets you import selected exports. Approved Microsoft Graph access for scheduled sync stays under advanced connection options. [Pi sign-in and imports](pi-interactive.md)
+- **Organato, Canvas, and GitHub.** Choose a destination and paste the approved API credential. RecallOS fills in the official Organato address. For Canvas, enter your school’s server address. Correct either address in Details.
+- **Canva.** Export a PDF Standard with selectable text, then import it from the Canva card. Replace the same export to update a configured `canva_export` worker. The connector reads exported text. [Canva PDF formats](https://www.canva.com/help/download-file-types/)
+
+For an Organato workspace that already syncs Canvas, open **Settings → Canvas → Synced Canvas data** in Organato and enable **Allow Canvas reads with an Organato API key**. On its next sync, RecallOS reads the exported catalogue into the Organato connector’s destination domain. It links shared assignments and courses to their Organato records where possible. The regular work, subjects, and attachments still sync if the catalogue is disabled or the Organato deployment predates the endpoint. Organato controls Inbox import and access separately. Any RecallOS client with a grant for the destination domain can read the imported data.
 
 Quick setup requires a hub administrator with write access to the destination. The Pi installer enables it and the hub stores the credentials encrypted in its private state directory. Existing workers continue to appear in Connectors. On a self-hosted Unix hub, set `RECALLOS_MANAGED_CONNECTORS_DIR` to a private directory with a writable parent and run the hub on a loopback listener.
 
@@ -11,10 +19,12 @@ For export sources, choose a destination and select the file on your desktop. Us
 
 | Source type | What it reads |
 | --- | --- |
-| `organato` | Subjects, work items, todos, calendar-enabled todos with dates, and downloadable briefs. |
+| `organato` | Subjects, work items, todos, calendar-enabled todos with dates, downloadable briefs, and the optional Canvas catalogue. |
+| `notion` | Pages shared with the OAuth integration and their Markdown content. |
+| `canva_export` | Text from a Canva PDF Standard export. |
 | `canvas` | Courses, teachers and TAs, modules and items, announcements, assignments with rubrics, your submissions, and grades visible to your API key. |
 | `gdrive` | Files visible to the OAuth grant, folder-to-domain rules, native document exports, and the Drive changes feed. |
-| `gmail` | Email threads and plain-text or HTML message bodies, with basic sender and recipient information. |
+| `gmail` | Email threads and plain-text or HTML bodies. The first import reads up to 50 threads per run. Later runs read Gmail history to update changed threads. |
 | `gcal` | Primary-calendar events and recurrence rules, with incremental sync after the first scan. |
 | `github` | Selected repositories or repositories discovered through a token, plus READMEs, releases, and issue or pull request entries. |
 | `outlook_graph` | Outlook mail, supported file attachments and calendar events through delegated Graph access. |

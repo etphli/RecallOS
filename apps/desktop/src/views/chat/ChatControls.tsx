@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { getChatModels, type ChatCatalog, type ChatExecution, type ChatHost, type ChatSpeed } from "../../api/chat";
 import { HubError } from "../../api/transport";
+import { files } from "../../api/native";
+import { errText, useStore } from "../../state/store";
 
-type Choice = { model?: string; speed: ChatSpeed };
+type Choice = Omit<ChatExecution, "host">;
 type Preferences = { host: ChatHost; local: Choice; hub: Choice };
 const standard: Choice = { speed: "standard" };
 export const computerLabel = /Mac/i.test(navigator.platform) ? "This Mac" : "This computer";
@@ -15,6 +17,7 @@ function load(key: string): Preferences {
     const choice = (host: ChatHost): Choice => ({
       model: typeof value[host]?.model === "string" ? value[host].model : undefined,
       speed: value[host]?.speed === "fast" ? "fast" : "standard",
+      effort: typeof value[host]?.effort === "string" ? value[host].effort : undefined,
     });
     return { host: value.host, local: choice("local"), hub: choice("hub") };
   } catch {
@@ -22,7 +25,10 @@ function load(key: string): Preferences {
   }
 }
 
-export const localSortOptions = (url: string | null) => load("recallos.chat.preferences." + (url ?? "demo")).local;
+export const localSortOptions = (url: string | null) => {
+  const { model, speed } = load("recallos.chat.preferences." + (url ?? "demo")).local;
+  return { model, speed };
+};
 
 type CatalogState = { host: ChatHost; catalog?: ChatCatalog; error?: string; legacy?: boolean };
 
@@ -31,7 +37,32 @@ export function useChatControls(live: boolean, hubUrl: string | null) {
   const [prefs, setPrefs] = useState(() => load(key));
   const [result, setResult] = useState<CatalogState | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [autoApply, setAutoApplyState] = useState(false);
+  const [updatingAutoApply, setUpdatingAutoApply] = useState(false);
   const host = prefs.host;
+
+  useEffect(() => {
+    if (!live) return;
+    let current = true;
+    const refresh = () => { void files.autoApply().then(enabled => {
+      if (current) setAutoApplyState(enabled);
+    }).catch(() => { if (current) setAutoApplyState(false); }); };
+    refresh();
+    window.addEventListener("recallos-chat-auto-apply", refresh);
+    return () => { current = false; window.removeEventListener("recallos-chat-auto-apply", refresh); };
+  }, [live]);
+
+  async function setAutoApply(enabled: boolean) {
+    setUpdatingAutoApply(true);
+    try {
+      setAutoApplyState(await files.autoApply(enabled));
+      window.dispatchEvent(new Event("recallos-chat-auto-apply"));
+    } catch (error) {
+      useStore.getState().toast(errText(error), "error");
+    } finally {
+      setUpdatingAutoApply(false);
+    }
+  }
 
   useEffect(() => {
     if (!live) return;
@@ -67,19 +98,23 @@ export function useChatControls(live: boolean, hubUrl: string | null) {
     ?? catalog?.models.find(item => item.id === catalog.default_model)
     ?? catalog?.models[0];
   const speed = model?.supports_fast ? selected.speed : "standard";
-  const execution: ChatExecution = { host, model: model?.id, speed };
+  const efforts = model?.reasoning_efforts ?? [];
+  const effort = selected.effort && efforts.includes(selected.effort) ? selected.effort : undefined;
+  const execution: ChatExecution = { host, model: model?.id, speed, ...(effort ? { effort } : {}) };
 
   return {
-    host, catalog, model, speed, execution,
+    host, catalog, model, speed, effort, efforts, execution,
     ready: !live || !!model || !!current?.legacy,
     loading: live && !current,
     error: current?.error,
     setHost: (host: ChatHost) => save({ ...prefs, host }),
     setModel: (id: string) => {
       const next = catalog?.models.find(item => item.id === id);
-      if (next) save({ ...prefs, [host]: { model: id, speed: next.supports_fast ? speed : "standard" } });
+      if (next) save({ ...prefs, [host]: { model: id, speed: next.supports_fast ? speed : "standard", effort: next.reasoning_efforts?.includes(effort ?? "") ? effort : undefined } });
     },
-    setSpeed: (speed: ChatSpeed) => save({ ...prefs, [host]: { model: model?.id, speed } }),
+    setSpeed: (speed: ChatSpeed) => save({ ...prefs, [host]: { model: model?.id, speed, effort } }),
+    setEffort: (effort: string | undefined) => save({ ...prefs, [host]: { model: model?.id, speed, effort } }),
+    autoApply, setAutoApply, updatingAutoApply,
     retry: () => { setResult(null); setAttempt(value => value + 1); },
   };
 }
@@ -89,6 +124,8 @@ const hosts: { id: ChatHost; label: string }[] = [
   { id: "local", label: computerLabel },
   { id: "hub", label: "Paired hub" },
 ];
+
+export const effortLabels: Record<string, string> = { none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Maximum", ultra: "Ultra" };
 
 /** Composer model picker: one trigger, a searchable model list, a host column and the speed switch. */
 export function ChatControls({ controls }: { controls: Controls }) {
@@ -273,6 +310,14 @@ export function ChatControls({ controls }: { controls: Controls }) {
               {!model ? "Choose a model first." : model.supports_fast ? "Fast requests Codex’s priority service tier." : `${model.label || model.id} runs at standard speed only.`}
             </span>
           </div>
+          {controls.efforts.length > 0 && <div className="model-speed model-reasoning" role="group" aria-label="Reasoning effort">
+            <span className="model-panel-label" aria-hidden="true">Reasoning</span>
+            <span className="seg reasoning-options">
+              <button type="button" aria-pressed={!controls.effort} onClick={() => controls.setEffort(undefined)}>Default</button>
+              {controls.efforts.map(effort => <button key={effort} type="button" aria-pressed={controls.effort === effort}
+                onClick={() => controls.setEffort(effort)}>{effortLabels[effort] ?? effort}</button>)}
+            </span>
+          </div>}
         </div>
       )}
       {error && !open && (

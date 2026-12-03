@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { HubClient } from "../api/hub";
 import { HubError, isTauri, native, NativeTransport } from "../api/transport";
-import { NativeChatStreamer, type ChatEvent, type ChatExecution, type ChatInput, type ChatStreamer } from "../api/chat";
+import { NativeChatStreamer, type ChatConnector, type ChatEvent, type ChatExecution, type ChatInput, type ChatStreamer } from "../api/chat";
 import { files as nativeFiles } from "../api/native";
 import type { Batch, Change, Client, ConnectorOverview, Domain, Edge, GraphNode, Operation } from "../api/types";
 import { DemoHub } from "../demo/demoHub";
@@ -38,6 +38,7 @@ export type FileCard = {
 
 export type UserTurn = { id: string; role: "user"; text: string; contextIds: string[]; fileName?: string; at: number };
 export type AssistantTurn = {
+  connectorContext?: ChatConnector[];
   execution?: ChatExecution;
   id: string;
   role: "assistant";
@@ -93,6 +94,7 @@ type State = {
   neighborhoodVersion: number;
   workspaceVersion: number;
   connectors: ConnectorOverview | null;
+  connectorFocus: string | null;
   connectorsError: string | null;
   loading: boolean;
   loadError: string | null;
@@ -111,6 +113,7 @@ type State = {
 type Actions = {
   boot(): Promise<void>;
   setView(v: View): void;
+  openConnector(id: string): void;
   select(id: string | null, opts?: { focus?: boolean; view?: View }): void;
   toggleDomain(id: string): void;
   reloadGraph(afterCurrent?: boolean): Promise<void>;
@@ -130,7 +133,7 @@ type Actions = {
   setHubPanel(open: boolean): void;
   setDraftContext(ids: string[]): void;
   setAttached(f: AttachedFile | null): void;
-  sendChat(message: string, execution?: ChatExecution): Promise<void>;
+  sendChat(message: string, execution?: ChatExecution, autoApply?: boolean): Promise<void>;
   cancelChat(turnId: string): void;
   applyGraph(turnId: string): Promise<void>;
   discardGraph(turnId: string): void;
@@ -308,6 +311,7 @@ export const useStore = create<State & Actions>((set, get) => {
       toasts: [],
       propertyWrites: new Map(),
       connectors: null,
+      connectorFocus: null,
       connectorsError: null,
       loadError: null,
       loading: true,
@@ -495,6 +499,7 @@ export const useStore = create<State & Actions>((set, get) => {
     neighborhoodVersion: 0,
     workspaceVersion: 0,
     connectors: null,
+    connectorFocus: null,
     connectorsError: null,
     loading: true,
     loadError: null,
@@ -528,7 +533,11 @@ export const useStore = create<State & Actions>((set, get) => {
     },
 
     setView(view) {
-      set({ view });
+      set({ view, connectorFocus: null });
+    },
+
+    openConnector(id) {
+      set({ view: "connectors", connectorFocus: id });
     },
 
     select(id, opts = {}) {
@@ -650,7 +659,7 @@ export const useStore = create<State & Actions>((set, get) => {
       set((s) => ({ turns: s.turns.filter((t) => t.role === "assistant" && t.status === "streaming") }));
     },
 
-    async sendChat(message, execution) {
+    async sendChat(message, execution, autoApply = false) {
       const text = message.trim();
       if (!text) return;
       const { draftContext, attached, domains, hiddenDomains, turns, workspaceVersion } = get();
@@ -691,6 +700,9 @@ export const useStore = create<State & Actions>((set, get) => {
       const onEvent = (e: ChatEvent) => {
         if (workspaceVersion !== get().workspaceVersion || turn(id)?.status !== "streaming") return;
         switch (e.type) {
+          case "connector_context":
+            patchTurn(id, () => ({ connectorContext: e.connectors }));
+            break;
           case "progress":
             patchTurn(id, (t) => ({ progress: [...t.progress, e.text] }));
             break;
@@ -718,8 +730,14 @@ export const useStore = create<State & Actions>((set, get) => {
             const t = turn(id)!;
             const includeContext = get().turns.some((candidate) => candidate.id === userId);
             patchTurn(id, () => ({ status: "done", contextId: includeContext ? contextId : undefined }));
-            if (t.pendingOps?.length) void previewGraph(id, t.pendingOps);
-            if (t.pendingFile && t.fileRef) void previewFile(id, t.fileRef, t.pendingFile);
+            const auto = autoApply && get().mode === "live";
+            const stillAllowed = async () => auto && await nativeFiles.autoApply().catch(() => false) && get().workspaceVersion === workspaceVersion;
+            if (t.pendingOps?.length) void previewGraph(id, t.pendingOps).then(async () => {
+              if (await stillAllowed()) await get().applyGraph(id);
+            });
+            if (t.pendingFile && t.fileRef) void previewFile(id, t.fileRef, t.pendingFile).then(async () => {
+              if (await stillAllowed()) await get().applyFile(id);
+            });
             break;
           }
         }

@@ -1,6 +1,6 @@
 [package]
 name = "recallos-connectors"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2024"
 
 [dependencies]
@@ -11,7 +11,9 @@ cap-std = "3"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"
 csv = "1.4"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 html2text = "0.16"
+httpdate = "1"
 ical = "0.11"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 mailparse = "0.16"
