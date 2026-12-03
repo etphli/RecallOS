@@ -94,9 +94,11 @@ fn standard_folder_pair_is_atomic_and_reuses_saved_watches() {
     assert!(hub.watches.add_group(pair(), &hub.stopped, true).is_err());
     assert_eq!(hub.watches.list().unwrap().len(), 1);
     hub.watches.stop(conflicting.settings.id).unwrap();
+    let mut saved_downloads = pair().remove(0);
+    saved_downloads.path = dunce::simplified(&saved_downloads.path).to_owned();
     let first = hub
         .watches
-        .add_group(vec![pair().remove(0)], &hub.stopped, true)
+        .add_group(vec![saved_downloads], &hub.stopped, true)
         .unwrap();
     assert_eq!(first.len(), 1);
     let rest = hub.watches.add_group(pair(), &hub.stopped, true).unwrap();

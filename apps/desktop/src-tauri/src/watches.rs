@@ -195,8 +195,14 @@ pub(crate) async fn sync_standard_folders(
     let scope = hub.probe(&desktop.client).await?;
     scope.require_ingest("school")?;
     scope.require_ingest("personal")?;
-    let downloads = app.path().download_dir().map_err(|_| cannot_watch())?;
-    let desktop_path = app.path().desktop_dir().map_err(|_| cannot_watch())?;
+    let downloads = app
+        .path()
+        .download_dir()
+        .map_err(|_| standard_folder_location("Downloads"))?;
+    let desktop_path = app
+        .path()
+        .desktop_dir()
+        .map_err(|_| standard_folder_location("Desktop"))?;
     let [downloads, desktop_root] = tauri::async_runtime::spawn_blocking(move || {
         Ok::<_, Error>([
             resolve_watch_root(&downloads)
@@ -338,15 +344,17 @@ impl Watches {
                 .chain(new_watches.iter())
                 .find(|watch| {
                     let existing = &watch.settings;
+                    let existing_path = dunce::simplified(&existing.path);
+                    let new_path = dunce::simplified(&settings.path);
                     existing.root == settings.root
-                        || existing.path.starts_with(&settings.path)
-                        || settings.path.starts_with(&existing.path)
+                        || existing_path.starts_with(new_path)
+                        || new_path.starts_with(existing_path)
                 });
             if let Some(watch) = existing {
                 let existing = &watch.settings;
                 if reuse_sorted
                     && existing.root == settings.root
-                    && existing.path == settings.path
+                    && dunce::simplified(&existing.path) == dunce::simplified(&settings.path)
                     && existing.persistent
                     && existing.sort_options.is_some()
                     && existing.client_id == settings.client_id
@@ -849,12 +857,22 @@ fn standard_folder_error(name: &str, error: io::Error) -> Error {
         io::ErrorKind::PermissionDenied => {
             "Allow RecallOS access in System Settings → Privacy & Security → Files and Folders, then try again."
         }
+        #[cfg(not(target_os = "macos"))]
         io::ErrorKind::PermissionDenied => "Check your account's access to the folder, then try again.",
         _ => "Check that the folder and its location are available, then try again.",
     };
     Error::new(
         "folder_access",
         &format!("RecallOS could not open {name}. {recovery}"),
+    )
+}
+
+fn standard_folder_location(name: &str) -> Error {
+    Error::new(
+        "folder_access",
+        &format!(
+            "RecallOS could not locate {name}. Check its location and your access, then try again."
+        ),
     )
 }
 

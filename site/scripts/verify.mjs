@@ -189,16 +189,23 @@ try {
   }
 
   await tap(".tabs button:nth-child(1)");
-  await sleep(400);
+  await app.waitForSelector('.tabs button:nth-child(1)[aria-current="page"]', { timeout: 5000 });
   await tap(".search-trigger");
-  await app.waitForSelector(".palette input", { timeout: 3000 }).catch(() => null);
-  const paletteOk = await inView(".palette");
-  await app.keyboard.type("prac");
-  await sleep(300);
-  const hits = await app.$$eval(".palette li", (li) => li.length).catch(() => 0);
+  let paletteOk = false;
+  let searchFailure = "";
+  try {
+    await app.waitForFunction(() => document.activeElement?.matches(".palette input"), { timeout: 5000 });
+    paletteOk = await inView(".palette");
+    await app.keyboard.type("prac");
+    await app.waitForFunction(() =>
+      Array.from(document.querySelectorAll(".palette [role=option] .title"))
+        .some(title => /prac/i.test(title.textContent)), { timeout: 5000 });
+  } catch (error) {
+    searchFailure = error.message;
+  }
   await app.keyboard.press("Escape");
-  await sleep(200);
-  check("mobile Search opens, finds nodes and closes", paletteOk && hits > 0 && !(await app.$(".palette")), `${hits} results`);
+  const closed = await app.waitForSelector(".palette", { hidden: true, timeout: 5000 }).then(() => true, () => false);
+  check("mobile Search opens, finds nodes and closes", paletteOk && !searchFailure && closed, searchFailure);
 
   await tap(".conn");
   await sleep(300);

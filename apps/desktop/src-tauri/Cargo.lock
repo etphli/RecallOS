@@ -4083,6 +4083,7 @@ dependencies = [
  "axum",
  "cap-fs-ext",
  "cap-std",
+ "dunce",
  "hmac",
  "keyring",
  "libc",
