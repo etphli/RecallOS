@@ -127,12 +127,7 @@ pub(crate) async fn start_file_watch(
     let Some(path) = local_files::pick(&app, true, "Choose a folder to watch").await else {
         return Ok(None);
     };
-    let path = path.canonicalize().map_err(|_| cannot_watch())?;
-    if path.to_str().is_none() {
-        return Err(cannot_watch());
-    }
-    let directory = open_root(&path).map_err(|_| cannot_watch())?;
-    let root = RootIdentity::read(&directory).map_err(|_| cannot_watch())?;
+    let (path, root) = resolve_watch_root(&path).map_err(|_| cannot_watch())?;
     let (title, files, duration) = if persistent {
         (
             "Sync existing files and keep watching this folder?",
@@ -200,13 +195,29 @@ pub(crate) async fn sync_standard_folders(
     let scope = hub.probe(&desktop.client).await?;
     scope.require_ingest("school")?;
     scope.require_ingest("personal")?;
-    let roots = [
-        app.path().download_dir().map_err(|_| cannot_watch())?,
-        app.path().desktop_dir().map_err(|_| cannot_watch())?,
-    ];
+    let downloads = app
+        .path()
+        .download_dir()
+        .map_err(|_| standard_folder_location("Downloads"))?;
+    let desktop_path = app
+        .path()
+        .desktop_dir()
+        .map_err(|_| standard_folder_location("Desktop"))?;
+    let [downloads, desktop_root] = tauri::async_runtime::spawn_blocking(move || {
+        Ok::<_, Error>([
+            resolve_watch_root(&downloads)
+                .map_err(|err| standard_folder_error("Downloads", err))?,
+            resolve_watch_root(&desktop_path)
+                .map_err(|err| standard_folder_error("Desktop", err))?,
+        ])
+    })
+    .await
+    .map_err(|_| cannot_watch())??;
     let message = format!(
         "RecallOS will scan existing, new and changed Markdown, text, CSV, JSON, PDF and DOCX files up to 2 MiB in these folders and their subfolders:\n\n{}\n{}\n\nYour Mac or PC sends each filename and up to 4,000 characters to OpenAI through Codex. The document text syncs to School or Personal on {}. Uncertain files go to Personal for review. Sync resumes after relaunch. You can stop either folder in Connectors.",
-        roots[0].display(), roots[1].display(), hub.origin
+        downloads.0.to_string_lossy().escape_debug(),
+        desktop_root.0.to_string_lossy().escape_debug(),
+        hub.origin
     );
     if !local_files::confirm(&app, "Sync Downloads and Desktop with AI sorting?", message).await {
         return Ok(None);
@@ -218,22 +229,26 @@ pub(crate) async fn sync_standard_folders(
     current.require_ingest("school")?;
     current.require_ingest("personal")?;
     let device = desktop.device_id()?;
+    let configs = [downloads, desktop_root]
+        .into_iter()
+        .map(|(path, root)| WatchSettings {
+            id: Uuid::new_v4(),
+            path,
+            root,
+            origin: hub.origin.to_string(),
+            client_id: scope.id.clone(),
+            domain_id: "personal".into(),
+            persistent: true,
+            max_bytes: DEFAULT_BYTES,
+            sort_options: Some(sort_options.clone()),
+        })
+        .collect();
     let created = tauri::async_runtime::spawn_blocking({
         let hub = Arc::clone(&hub);
-        move || {
-            let mut configs = Vec::new();
-            for path in roots {
-                let dir = open_root(&path).map_err(|_| Error::new("folder_access", "RecallOS could not open Downloads and Desktop. Check Files and Folders access in system settings."))?;
-                configs.push(WatchSettings {
-                    id: Uuid::new_v4(), root: RootIdentity::read(&dir).map_err(|_| cannot_watch())?,
-                    origin: hub.origin.to_string(), client_id: scope.id.clone(), path,
-                    domain_id: "personal".into(), persistent: true, max_bytes: DEFAULT_BYTES,
-                    sort_options: Some(sort_options.clone()),
-                });
-            }
-            hub.watches.add_group(configs, &hub.stopped, true)
-        }
-    }).await.map_err(|_| cannot_watch())??;
+        move || hub.watches.add_group(configs, &hub.stopped, true)
+    })
+    .await
+    .map_err(|_| cannot_watch())??;
     for watch in created {
         watch.launch(desktop.client.clone(), Arc::clone(&hub), device);
     }
@@ -329,15 +344,17 @@ impl Watches {
                 .chain(new_watches.iter())
                 .find(|watch| {
                     let existing = &watch.settings;
+                    let existing_path = dunce::simplified(&existing.path);
+                    let new_path = dunce::simplified(&settings.path);
                     existing.root == settings.root
-                        || existing.path.starts_with(&settings.path)
-                        || settings.path.starts_with(&existing.path)
+                        || existing_path.starts_with(new_path)
+                        || new_path.starts_with(existing_path)
                 });
             if let Some(watch) = existing {
                 let existing = &watch.settings;
                 if reuse_sorted
                     && existing.root == settings.root
-                    && existing.path == settings.path
+                    && dunce::simplified(&existing.path) == dunce::simplified(&settings.path)
                     && existing.persistent
                     && existing.sort_options.is_some()
                     && existing.client_id == settings.client_id
@@ -819,6 +836,44 @@ impl RootIdentity {
             created: metadata.created().ok().map(|created| created.into_std()),
         })
     }
+}
+
+fn resolve_watch_root(path: &Path) -> io::Result<(PathBuf, RootIdentity)> {
+    let path = path.canonicalize()?;
+    if path.to_str().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "non-UTF-8 folder path",
+        ));
+    }
+    let dir = open_root(&path)?;
+    drop(dir.entries()?);
+    Ok((path, RootIdentity::read(&dir)?))
+}
+
+fn standard_folder_error(name: &str, error: io::Error) -> Error {
+    let recovery = match error.kind() {
+        #[cfg(target_os = "macos")]
+        io::ErrorKind::PermissionDenied => {
+            "Allow RecallOS access in System Settings → Privacy & Security → Files and Folders, then try again."
+        }
+        #[cfg(not(target_os = "macos"))]
+        io::ErrorKind::PermissionDenied => "Check your account's access to the folder, then try again.",
+        _ => "Check that the folder and its location are available, then try again.",
+    };
+    Error::new(
+        "folder_access",
+        &format!("RecallOS could not open {name}. {recovery}"),
+    )
+}
+
+fn standard_folder_location(name: &str) -> Error {
+    Error::new(
+        "folder_access",
+        &format!(
+            "RecallOS could not locate {name}. Check its location and your access, then try again."
+        ),
+    )
 }
 
 fn open_root(path: &Path) -> std::io::Result<Dir> {

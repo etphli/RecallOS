@@ -1,6 +1,6 @@
 [package]
 name = "recallos-desktop"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 publish = false
 
@@ -11,6 +11,7 @@ tauri-build = { version = "2", features = [] }
 aes-gcm = "0.10"
 cap-fs-ext = "3"
 cap-std = "3"
+dunce = "1"
 hmac = "0.12"
 keyring = "3.6"
 notify = "8"

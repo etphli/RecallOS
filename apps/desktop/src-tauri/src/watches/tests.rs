@@ -94,9 +94,11 @@ fn standard_folder_pair_is_atomic_and_reuses_saved_watches() {
     assert!(hub.watches.add_group(pair(), &hub.stopped, true).is_err());
     assert_eq!(hub.watches.list().unwrap().len(), 1);
     hub.watches.stop(conflicting.settings.id).unwrap();
+    let mut saved_downloads = pair().remove(0);
+    saved_downloads.path = dunce::simplified(&saved_downloads.path).to_owned();
     let first = hub
         .watches
-        .add_group(vec![pair().remove(0)], &hub.stopped, true)
+        .add_group(vec![saved_downloads], &hub.stopped, true)
         .unwrap();
     assert_eq!(first.len(), 1);
     let rest = hub.watches.add_group(pair(), &hub.stopped, true).unwrap();
@@ -114,6 +116,35 @@ fn standard_folder_pair_is_atomic_and_reuses_saved_watches() {
     assert_eq!(restored.len(), 2);
     assert!(restored.iter().all(|w| w.persistent && w.ai_sorted));
     assert!(restored.iter().any(|w| w.id == first[0].settings.id));
+}
+
+#[cfg(unix)]
+#[test]
+fn redirected_desktop_watch_pins_the_resolved_folder() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let desktop = home.path().join("Desktop");
+    let cloud_desktop = home.path().join("Cloud/Desktop");
+    let other_desktop = home.path().join("Other");
+    fs::create_dir_all(&cloud_desktop).unwrap();
+    fs::create_dir(&other_desktop).unwrap();
+    std::os::unix::fs::symlink(&cloud_desktop, &desktop).unwrap();
+
+    let (path, root) = resolve_watch_root(&desktop).unwrap();
+    assert_eq!(path, cloud_desktop.canonicalize().unwrap());
+    let hub = test_hub::hub("http://127.0.0.1:7431".into(), data.path());
+    let mut watch = settings(&path, &hub, true);
+    watch.root = root;
+    watch.path = path;
+
+    fs::remove_file(&desktop).unwrap();
+    std::os::unix::fs::symlink(&other_desktop, &desktop).unwrap();
+    let opened = watch.open_checked_root().unwrap();
+    assert_eq!(RootIdentity::read(&opened).unwrap(), watch.root);
+
+    fs::rename(&cloud_desktop, home.path().join("Moved")).unwrap();
+    std::os::unix::fs::symlink(&other_desktop, &cloud_desktop).unwrap();
+    assert!(watch.open_checked_root().is_err());
 }
 
 #[test]
