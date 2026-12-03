@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import type { GraphNode } from "../api/types";
-import { useStore } from "../state/store";
+import { errText, useStore } from "../state/store";
 import { kindLabel } from "../lib/format";
+import { isTauri, revealWatchedFile } from "../api/native";
 
 const PAGE = 200;
 const ROW = ".tree-hit, .kind-row, .leaf-row";
@@ -22,7 +24,34 @@ export function Explorer({ onChoose }: { onChoose?: () => void }) {
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<Set<string>>(() => new Set(domains.map((d) => d.id)));
   const [shown, setShown] = useState<Record<string, number>>({});
+  const [menu, setMenu] = useState<{ nodeId: string; x: number; y: number; anchor: HTMLButtonElement } | null>(null);
   const selRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const workspace = useStore(s => s.workspaceVersion);
+
+  useEffect(() => {
+    setMenu(null);
+  }, [workspace, view]);
+  useEffect(() => {
+    if (!menu) return;
+    menuRef.current?.querySelector("button")?.focus();
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) setMenu(null);
+    };
+    const close = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setMenu(null);
+        menu.anchor.focus();
+      }
+    };
+    window.addEventListener("pointerdown", dismiss, true);
+    window.addEventListener("keydown", close, true);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss, true);
+      window.removeEventListener("keydown", close, true);
+    };
+  }, [menu]);
 
   const groups = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -170,6 +199,19 @@ export function Explorer({ onChoose }: { onChoose?: () => void }) {
                                 className="tree-row leaf-row"
                                 aria-selected={n.id === selectedId}
                                 onClick={() => choose(n.id)}
+                                onContextMenu={event => {
+                                  if (n.kind !== "file") return;
+                                  event.preventDefault();
+                                  const anchor = event.currentTarget;
+                                  const rect = anchor.getBoundingClientRect();
+                                  setMenu({ nodeId: n.id, x: event.clientX || rect.x, y: event.clientY || rect.bottom, anchor });
+                                }}
+                                onKeyDown={event => {
+                                  if (n.kind !== "file" || (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))) return;
+                                  event.preventDefault();
+                                  const rect = event.currentTarget.getBoundingClientRect();
+                                  setMenu({ nodeId: n.id, x: rect.x, y: rect.bottom, anchor: event.currentTarget });
+                                }}
                                 title={n.title}
                               >
                                 <span className="label">{n.title}</span>
@@ -192,6 +234,24 @@ export function Explorer({ onChoose }: { onChoose?: () => void }) {
           );
         })}
       </div>
+      {menu && createPortal(
+        <div ref={menuRef} className="file-actions-menu" role="group" aria-label="File actions" style={{
+          left: Math.max(8, Math.min(menu.x, innerWidth - 208)), top: Math.max(8, Math.min(menu.y, innerHeight - 115)),
+        }}>
+          {isTauri() && <button className="btn ghost" onClick={() => {
+            setMenu(null);
+            void revealWatchedFile(menu.nodeId).catch(error => useStore.getState().toast(errText(error), "error"));
+          }}>{/Mac/i.test(navigator.platform) ? "Reveal in Finder" : "Show in folder"}</button>}
+          <button className="btn ghost" onClick={() => {
+            setMenu(null);
+            select(menu.nodeId);
+            useStore.getState().setView("tree");
+          }}>Open in Tree</button>
+          <button className="btn danger ghost" onClick={() => {
+            setMenu(null);
+            void useStore.getState().manualEdit([{ op: "archive_node", id: menu.nodeId }], "File removed from RecallOS");
+          }}>Remove from RecallOS</button>
+        </div>, document.body)}
     </nav>
   );
 }

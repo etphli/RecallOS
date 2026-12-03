@@ -126,7 +126,7 @@ export class GraphScene {
   private pointer = new THREE.Vector2();
   private pointerInside = false;
   private pointerMoved = false;
-  private downAt: { x: number; y: number } | null = null;
+  private downAt: { x: number; y: number; id: number } | null = null;
   private fly: { from: THREE.Vector3; to: THREE.Vector3; tFrom: THREE.Vector3; tTo: THREE.Vector3; start: number; dur: number } | null = null;
 
   private labelLayer: HTMLDivElement;
@@ -185,6 +185,7 @@ export class GraphScene {
     el.addEventListener("pointermove", this.onPointerMove);
     el.addEventListener("pointerdown", this.onPointerDown);
     el.addEventListener("pointerup", this.onPointerUp);
+    el.addEventListener("pointercancel", this.onPointerCancel);
     el.addEventListener("pointerleave", this.onPointerLeave);
     el.addEventListener("dblclick", this.onDblClick);
 
@@ -407,6 +408,10 @@ export class GraphScene {
 
   // ── Input ──────────────────────────────────────────────────────────────
   private onPointerMove = (e: PointerEvent) => {
+    const down = this.downAt;
+    if (down?.id === e.pointerId && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) {
+      this.downAt = null;
+    }
     const r = this.renderer.domElement.getBoundingClientRect();
     this.pointer.set(e.clientX - r.left, e.clientY - r.top);
     this.pointerInside = true;
@@ -417,19 +422,37 @@ export class GraphScene {
     this.setHovered(-1);
   };
   private onPointerDown = (e: PointerEvent) => {
-    this.downAt = { x: e.clientX, y: e.clientY };
+    this.downAt = e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY, id: e.pointerId } : null;
   };
   private onPointerUp = (e: PointerEvent) => {
     const d = this.downAt;
+    if (!d || d.id !== e.pointerId) return;
     this.downAt = null;
-    if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return;
-    const hit = this.pick();
-    this.cb.onSelect(hit >= 0 ? this.ids[hit] : null);
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return;
+    this.cb.onSelect(this.nodeAt(e));
   };
-  private onDblClick = () => {
-    const hit = this.pick();
-    if (hit >= 0) this.cb.onOpen(this.ids[hit]);
+  private onPointerCancel = () => { this.downAt = null; };
+  private onDblClick = (e: MouseEvent) => {
+    const id = this.nodeAt(e);
+    if (id) this.cb.onOpen(id);
   };
+
+  private nodeAt(e: MouseEvent): string | null {
+    const bounds = this.renderer.domElement.getBoundingClientRect();
+    const x = e.clientX - bounds.left;
+    const y = e.clientY - bounds.top;
+    if (x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) return null;
+    const hit = this.pick(x, y);
+    if (hit >= 0) return this.ids[hit];
+    for (let i = this.labelPool.length - 1; i >= 0; i--) {
+      const label = this.labelPool[i];
+      const id = label.dataset.id;
+      if (!id || !this.index.has(id) || label.style.display === "none") continue;
+      const { left, top, right, bottom } = label.getBoundingClientRect();
+      if (e.clientX >= left && e.clientX <= right && e.clientY >= top && e.clientY <= bottom) return id;
+    }
+    return null;
+  }
 
   private setHovered(i: number) {
     if (i === this.hovered) return;
@@ -440,11 +463,11 @@ export class GraphScene {
   }
 
   /** GPU picking: render node IDs into a 1×1 target under the pointer. */
-  private pick(): number {
+  private pick(x = this.pointer.x, y = this.pointer.y): number {
     if (!this.pickPoints || !this.ids.length) return -1;
     const w = this.renderer.domElement.clientWidth;
     const h = this.renderer.domElement.clientHeight;
-    this.camera.setViewOffset(w, h, Math.floor(this.pointer.x), Math.floor(this.pointer.y), 1, 1);
+    this.camera.setViewOffset(w, h, Math.floor(x), Math.floor(y), 1, 1);
     this.renderer.setRenderTarget(this.pickTarget);
     this.renderer.clear();
     this.renderer.render(this.pickScene, this.camera);

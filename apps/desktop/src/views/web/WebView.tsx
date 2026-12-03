@@ -12,7 +12,7 @@ declare global {
 /** Frame rate and layout state for the status bar. */
 export const useWebStats = create<{ fps: number; settling: boolean }>(() => ({ fps: 0, settling: true }));
 
-export function WebView() {
+export function WebView({ onInspect }: { onInspect: () => void }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<GraphScene | null>(null);
   const nodes = useStore((s) => s.nodes);
@@ -36,8 +36,14 @@ export function WebView() {
   useEffect(() => {
     const scene = new GraphScene(stageRef.current!, {
       onHover: setHover,
-      onSelect: (id) => useStore.getState().select(id),
-      onOpen: (id) => useStore.getState().select(id, { focus: true }),
+      onSelect: (id) => {
+        useStore.getState().select(id);
+        if (id) onInspect();
+      },
+      onOpen: (id) => {
+        useStore.getState().select(id, { focus: true });
+        onInspect();
+      },
       onStats: (s) => useWebStats.setState(s),
     });
     sceneRef.current = scene;
@@ -47,7 +53,7 @@ export function WebView() {
       sceneRef.current = null;
       if (window.__recallos) window.__recallos.scene = null;
     };
-  }, []);
+  }, [onInspect]);
 
   useEffect(() => {
     sceneRef.current?.setData(visible.ns, visible.es, domains);

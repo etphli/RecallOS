@@ -18,6 +18,248 @@ fn setup(codex: Option<CodexRunner>) -> (Router, String) {
 }
 
 #[tokio::test]
+async fn chat_prepares_scoped_mail_and_github_evidence_with_real_connector_status() {
+    let (app, token) = setup(None);
+    let records = json!([
+        {"connector":"gmail","external_id":"promotion","domain_id":"personal","kind":"email",
+         "title":"Fixture catalogue","raw_text":"Synthetic catalogue discount","content_hash":"a",
+         "properties":{"messages":[{"from":"offers@example.invalid","labels":["CATEGORY_PROMOTIONS"]}]}},
+        {"connector":"gmail","external_id":"conversation","domain_id":"personal","kind":"email",
+         "title":"Fixture real conversation","content_hash":"b","properties":{"messages":[{"from":"student@example.invalid"}]}},
+        {"connector":"github","external_id":"repo:7","domain_id":"projects","kind":"project",
+         "title":"fixture/meteor","raw_text":"Project fixture data","content_hash":"c"},
+        {"connector":"fixture","external_id":"school","domain_id":"school","kind":"note",
+         "title":"Fixture note","content_hash":"d"}
+    ]);
+    request(
+        &app,
+        Method::POST,
+        "/v1/ingest",
+        Some(&token),
+        Some(json!({"records":records})),
+        StatusCode::OK,
+    )
+    .await;
+
+    let check = |message, domains| {
+        request(
+            &app,
+            Method::POST,
+            "/v1/chat/prepare",
+            Some(&token),
+            Some(json!({"message":message,"domains":domains})),
+            StatusCode::OK,
+        )
+    };
+    let mail = check(
+        "Load my school Outlook and all spam emails, I meant company emails that don't reply to me",
+        json!(["school", "personal"]),
+    )
+    .await;
+    let context = &mail["request"];
+    assert_eq!(context["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(context["nodes"][0]["title"], "Fixture catalogue");
+    assert_eq!(context["sources"][0]["connector"], "gmail");
+    let connectors = context["workspace"]["connectors"].as_array().unwrap();
+    assert!(connectors
+        .iter()
+        .any(|row| row["id"] == "outlook" && row["indexed_sources"] == 0));
+    assert!(connectors
+        .iter()
+        .any(|row| row["id"] == "gmail" && row["indexed_sources"] == 2));
+    assert!(!connectors.iter().any(|row| row["id"] == "github"));
+
+    let projects = check("What GitHub projects do I have?", json!(["projects"])).await;
+    assert_eq!(projects["request"]["nodes"][0]["title"], "fixture/meteor");
+    assert_eq!(projects["request"]["sources"][0]["connector"], "github");
+    let hidden = check("What GitHub projects do I have?", json!(["school"])).await;
+    assert_eq!(hidden["request"]["nodes"], json!([]));
+    let github = hidden["request"]["workspace"]["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "github")
+        .unwrap();
+    assert_eq!(github["indexed_sources"], 0);
+
+    let mut added = (0..16).map(|index| json!({
+        "connector":"github","external_id":format!("repo:new:{index}"),"domain_id":"projects","kind":"project",
+        "title":format!("fixture/new-{index}"),"content_hash":"fixture",
+    })).collect::<Vec<_>>();
+    added.extend([
+        json!({"connector":"outlook","external_id":"event","domain_id":"school","kind":"event",
+            "title":"Synthetic lab appointment","content_hash":"calendar"}),
+        json!({"connector":"outlook","external_id":"mail","domain_id":"school","kind":"email",
+            "title":"Synthetic no-reply notice","content_hash":"mail",
+            "properties":{"from":{"emailAddress":{"address":"noreply@example.invalid"}}}}),
+        json!({"connector":"github","external_id":"issue:foreign","domain_id":"projects","kind":"issue",
+            "title":"fixture/meteor","content_hash":"foreign",
+            "links":[{"relation":"BELONGS_TO","target":{"external_id":"repo:new:0"}}]}),
+        json!({"connector":"github","external_id":"issue:real","domain_id":"projects","kind":"issue",
+            "title":"Real meteor issue","content_hash":"correct",
+            "links":[{"relation":"BELONGS_TO","target":{"external_id":"repo:7"}}]}),
+    ]);
+    request(
+        &app,
+        Method::POST,
+        "/v1/ingest",
+        Some(&token),
+        Some(json!({"records":added})),
+        StatusCode::OK,
+    )
+    .await;
+    let named = check(
+        "What does GitHub repo fixture/meteor do?",
+        json!(["projects"]),
+    )
+    .await;
+    assert_eq!(named["request"]["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(named["request"]["nodes"][0]["title"], "fixture/meteor");
+    let calendar = check("What is my next Outlook meeting?", json!(["school"])).await;
+    assert_eq!(calendar["request"]["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(calendar["request"]["nodes"][0]["kind"], "event");
+    let outlook = check(
+        "Show my Outlook promotions and newsletters",
+        json!(["school", "personal"]),
+    )
+    .await;
+    assert_eq!(outlook["request"]["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        outlook["request"]["nodes"][0]["title"],
+        "Synthetic no-reply notice"
+    );
+    assert_eq!(
+        outlook["request"]["workspace"]["requested_connectors"],
+        json!(["outlook"])
+    );
+    let issues = check("Show GitHub issues for fixture/meteor", json!(["projects"])).await;
+    assert_eq!(issues["request"]["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(issues["request"]["nodes"][0]["title"], "Real meteor issue");
+}
+
+#[tokio::test]
+async fn chat_loads_the_next_page_of_automated_mail_from_a_recent_turn() {
+    let (app, token) = setup(None);
+    let records = (0..76).map(|index| json!({
+        "connector":"gmail","external_id":index.to_string(),"domain_id":"personal","kind":"email",
+        "title":format!("Fixture newsletter {index}"),"raw_text":"Synthetic company email",
+        "content_hash":format!("hash-{index}"),
+        "properties":{"messages":[{"from":"no-reply@example.invalid"}]}
+    })).collect::<Vec<_>>();
+    request(
+        &app,
+        Method::POST,
+        "/v1/ingest",
+        Some(&token),
+        Some(json!({"records":records})),
+        StatusCode::OK,
+    )
+    .await;
+    let prepare = |message, previous_turns| {
+        request(
+            &app,
+            Method::POST,
+            "/v1/chat/prepare",
+            Some(&token),
+            Some(json!({"message":message,"domains":["personal"],"previous_turns":previous_turns})),
+            StatusCode::OK,
+        )
+    };
+    let mut started = prepare("List my Gmail newsletters", json!([])).await;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut final_context = Value::Null;
+    for expected in [15, 15, 15, 15, 15, 1, 0] {
+        let nodes = started["request"]["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), expected);
+        for node in nodes {
+            assert!(seen.insert(node["id"].as_str().unwrap().to_owned()));
+        }
+        assert_eq!(started["request"]["workspace"]["automated_mail"], true);
+        assert_eq!(
+            started["request"]["workspace"]["search_exhausted"],
+            expected < 15
+        );
+        if seen.len() == 15 {
+            let unseen = (0..76)
+                .find(|index| {
+                    !nodes
+                        .iter()
+                        .any(|node| node["title"] == format!("Fixture newsletter {index}"))
+                })
+                .unwrap();
+            request(&app, Method::POST, "/v1/ingest", Some(&token), Some(json!({"records":[{
+                "connector":"gmail","external_id":unseen.to_string(),"domain_id":"personal","kind":"email",
+                "title":"Updated unseen newsletter","content_hash":"updated",
+                "properties":{"messages":[{"from":"no-reply@example.invalid"}]}
+            }]})), StatusCode::OK).await;
+        }
+        if expected == 0 {
+            break;
+        }
+        let complete = request(
+            &app,
+            Method::POST,
+            "/v1/chat/complete",
+            Some(&token),
+            Some(json!({"id":started["id"],"proposal":{"message":"Results page","operations":[]}})),
+            StatusCode::OK,
+        )
+        .await;
+        final_context = complete["context_id"].clone();
+        started = prepare("Show me more", json!([{"id":complete["context_id"]}])).await;
+    }
+    assert_eq!(seen.len(), 76);
+    request(
+        &app,
+        Method::POST,
+        "/v1/ingest",
+        Some(&token),
+        Some(json!({"records":[{
+            "connector":"gmail","external_id":"outside","domain_id":"school","kind":"email",
+            "title":"Newly visible school newsletter","content_hash":"outside",
+            "properties":{"messages":[{"from":"no-reply@example.invalid"}]}
+        }]})),
+        StatusCode::OK,
+    )
+    .await;
+    let expanded = request(&app, Method::POST, "/v1/chat/prepare", Some(&token), Some(json!({
+        "message":"Show me more","domains":["personal","school"],"previous_turns":[{"id":final_context}]
+    })), StatusCode::OK).await;
+    assert_eq!(
+        expanded["request"]["nodes"][0]["title"],
+        "Newly visible school newsletter"
+    );
+}
+
+#[tokio::test]
+async fn ai_status_reports_both_hub_jobs_and_requires_pairing() {
+    let (router, token) = setup(None);
+    let route = "/v1/ai/status";
+    request(
+        &router,
+        Method::GET,
+        route,
+        None,
+        None,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let status = request(
+        &router,
+        Method::GET,
+        route,
+        Some(&token),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        status,
+        json!({"chat":{"state":"disabled"},"background":{"state":"disabled"}})
+    );
+}
+
+#[tokio::test]
 async fn startup_clarifications_persist_and_reconcile_across_clients() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("hub.sqlite");
@@ -768,7 +1010,7 @@ async fn streams_scoped_chat_and_file_proposals_without_applying_them() {
             "default_model":"fixture",
             "models":[
                 {"id":"fixture","label":"Fixture","supports_fast":false},
-                {"id":"fixture-fast","label":"Fixture Fast","supports_fast":true}
+                {"id":"fixture-fast","label":"Fixture Fast","supports_fast":true,"reasoning_efforts":["low","high"]}
             ]
         })
     );

@@ -1,5 +1,6 @@
 mod history;
 mod paired;
+mod retrieval;
 
 use crate::{with_client, Authenticated, Hub, HubResult, Incoming, Outcome, Problem};
 use axum::{
@@ -14,7 +15,7 @@ pub(crate) use history::History;
 use history::{CompletedTurn, ContextIds, PreviousTurn, MAX_PREVIOUS_TURNS};
 pub(crate) use paired::{complete, prepare, Preparations};
 use recallos_codex::{
-    CancellationToken, ChatOptions, ChatTurn, CodexEvent, ContextEdge, ContextNode,
+    CancellationToken, ChatConnector, ChatOptions, ChatTurn, CodexEvent, ContextEdge, ContextNode,
     ProposalRequest, ProposalTask, SelectedDocument, SourceExcerpt,
 };
 use recallos_core::{Client, Error, Graph, Operation, Search, Source, Store, WritePolicy};
@@ -59,6 +60,7 @@ enum ChatEvent {
     Proposal { operations: Vec<Operation> },
     FileProposal { name: String, content: String },
     Context { id: String },
+    ConnectorContext { connectors: Vec<ChatConnector> },
     Done,
     Error { message: String },
 }
@@ -148,6 +150,7 @@ struct TurnScope {
     write_policy: WritePolicy,
     file: Option<[u8; 32]>,
     remember: bool,
+    retrieval: Option<retrieval::Intent>,
 }
 
 impl TurnScope {
@@ -191,6 +194,7 @@ impl TurnScope {
             node_ids: self.node_ids.clone(),
             file: self.file,
             turn,
+            retrieval: self.retrieval.clone(),
         };
         hub.chat_history
             .lock()
@@ -240,9 +244,19 @@ async fn build_request(
         let mut scoped_client = client.clone();
         scoped_client.allowed_domains = domains.clone();
         let mut previous = history::scoped(previous, db, &scoped_client);
+        let mut intent = retrieval::Intent::for_turn(&input.message, &domains, &previous);
         let node_ids: BTreeSet<_> = input.node_ids.into_iter().collect();
         let mut node_ids: Vec<_> = node_ids.into_iter().collect();
-        if node_ids.is_empty() {
+        let mut retrieval = None;
+        if node_ids.is_empty() && intent.requests_sources() {
+            node_ids = intent.lookup(db, &domains)?;
+            if intent.is_page_request() {
+                // The saved search has all the state needed for the next page.
+                // Old answer text would bring the previous pages back into context.
+                previous.clear();
+            }
+            retrieval = Some(intent.clone());
+        } else if node_ids.is_empty() {
             let search = Search {
                 query: input.message.chars().take(512).collect(),
                 limit: Some(16),
@@ -276,6 +290,7 @@ async fn build_request(
         }
         let graph = db.context_graph(&domains, &node_ids)?;
         let sources = db.context_sources(&domains, &node_ids)?;
+        let workspace = retrieval::workspace(db, &scoped_client, &intent)?;
         let mut request = proposal_context(
             ProposalTask::Chat {
                 message: input.message,
@@ -292,6 +307,7 @@ async fn build_request(
                 text: file.content,
             }),
         );
+        request.workspace = Some(workspace);
         if serde_json::to_vec(&request)?.len() > 120 * 1024 {
             request.sources.clear();
             for node in &mut request.nodes {
@@ -328,6 +344,7 @@ async fn build_request(
             write_policy: client.write_policy,
             file,
             remember,
+            retrieval,
         };
         Ok(PreparedChat {
             scope,
@@ -392,6 +409,12 @@ pub(crate) async fn start(
                 text: "Read scoped graph context".to_owned(),
             },
         );
+        if let Some(workspace) = &context.workspace {
+            let connectors = workspace.requested().cloned().collect::<Vec<_>>();
+            if !connectors.is_empty() {
+                send(&sender, ChatEvent::ConnectorContext { connectors });
+            }
+        }
         let mut has_text = false;
         let emit = |event| {
             let event = match event {
@@ -575,9 +598,11 @@ pub(crate) fn proposal_context(
             .map(|source| SourceExcerpt {
                 id: source.id,
                 domain_id: source.domain_hint,
+                connector: source.connector,
                 text: source.raw_text.chars().take(1400).collect(),
             })
             .collect(),
+        workspace: None,
         document,
     }
 }

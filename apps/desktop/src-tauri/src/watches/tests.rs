@@ -9,6 +9,20 @@ const REVOKED: &str =
     r#"{"id":"desktop","allowed_domains":[],"write_policy":"auto_with_undo","is_admin":false}"#;
 const DIFFERENT: &str = r#"{"id":"different","allowed_domains":["school"],"write_policy":"auto_with_undo","is_admin":false}"#;
 
+#[cfg(windows)]
+#[test]
+fn reveal_decodes_saved_drive_and_extended_paths() {
+    for stored in [
+        r"C:\Users\Study\report #2.md",
+        r"\\?\C:\Users\Study\report #2.md",
+        r"\\?\UNC\server\share\Study\report #2.md",
+    ] {
+        let mut uri = Url::parse("device://fixture").unwrap();
+        uri.set_path(&stored.replace('\\', "/"));
+        assert_eq!(watch_source_path(&uri).as_deref(), Some(Path::new(stored)));
+    }
+}
+
 fn settings(path: &Path, hub: &Hub, persistent: bool) -> WatchSettings {
     let path = path.canonicalize().unwrap();
     let root = RootIdentity::read(&open_root(&path).unwrap()).unwrap();
@@ -16,6 +30,7 @@ fn settings(path: &Path, hub: &Hub, persistent: bool) -> WatchSettings {
         id: Uuid::new_v4(),
         persistent,
         sort_options: None,
+        schedule: SyncSchedule::default(),
         path,
         root,
         origin: hub.origin.to_string(),
@@ -31,6 +46,61 @@ fn accepted() -> Reply {
 
 fn grant() -> Reply {
     Reply::json(ACCESS, 200, GRANTED)
+}
+
+#[tokio::test]
+async fn a_scheduled_scan_finishes_and_keeps_upload_receipts_after_rescheduling() {
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("note.md"), "Existing approved note").unwrap();
+    let (url, server) = test_hub::serve(vec![grant(), grant(), accepted()]);
+    let profile = Profile::new(url, "test-token".into());
+    let hub = Arc::new(Hub::new(&profile, data.path()).unwrap());
+    let watch = hub
+        .watches
+        .add(settings(folder.path(), &hub, true), &hub.stopped)
+        .unwrap();
+    let hourly = SyncSchedule {
+        cadence: Cadence::Hourly,
+        plugged_in_only: false,
+    };
+    hub.watches.update(watch.settings.id, hourly, None).unwrap();
+    let preferences = watch.preferences.borrow().clone();
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        watch.run_connected(
+            &crate::transport::client().unwrap(),
+            &hub,
+            Uuid::nil(),
+            &preferences,
+            &mut Duration::from_secs(3),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.join().unwrap();
+
+    let daily = SyncSchedule {
+        cadence: Cadence::Daily,
+        plugged_in_only: true,
+    };
+    hub.watches.update(watch.settings.id, daily, None).unwrap();
+    drop(hub);
+    let reopened = Hub::new(&profile, data.path()).unwrap();
+    let list = reopened.watches.list().unwrap();
+    assert_eq!(list[0].id, watch.settings.id);
+    assert!(list[0].schedule.plugged_in_only);
+    assert!(matches!(list[0].schedule.cadence, Cadence::Daily));
+    let path = watch.settings.path.join("note.md");
+    let receipt = Receipt {
+        path: Sha256::digest(path.to_str().unwrap().as_bytes()).into(),
+        content: Sha256::digest(b"Existing approved note").into(),
+    };
+    assert!(reopened
+        .watches
+        .contains(watch.settings.id, &receipt)
+        .unwrap());
 }
 
 fn observed_text(body: &[u8]) -> Vec<String> {
@@ -390,11 +460,13 @@ async fn requires_the_same_identity_and_a_live_domain_grant_before_ingest() {
             "watch_identity",
         );
         let watch = hub.watches.add(settings, &hub.stopped).unwrap();
+        let preferences = watch.preferences.borrow().clone();
         let error = watch
             .run_connected(
                 &crate::transport::client().unwrap(),
                 &hub,
                 Uuid::nil(),
+                &preferences,
                 &mut Duration::from_secs(3),
             )
             .await

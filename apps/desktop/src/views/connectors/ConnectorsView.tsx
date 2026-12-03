@@ -1,7 +1,9 @@
 import { localSortOptions } from "../chat/ChatControls";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ConnectorStatus, ConnectorWorker } from "../../api/types";
-import { isTauri, openPiViewer, openSourceUrl, watches, type Watcher } from "../../api/native";
+import { isTauri, openPiViewer, openSourceUrl, piBrowserSignIns, startPiBrowser, watches, type PiBrowserStatus, type SchoolService, type SyncSchedule, type Watcher } from "../../api/native";
+import { getChatModels, type ChatCatalog } from "../../api/chat";
+import { HubError } from "../../api/transport";
 import { errText, services, useStore } from "../../state/store";
 import { ago } from "../../lib/format";
 import { ConnectorLogo } from "./ConnectorLogo";
@@ -21,7 +23,10 @@ const IGNORES = ["**/.git/**", "**/node_modules/**", "**/target/**", "**/build/*
 type Instance =
   | { kind: "worker"; worker: ConnectorWorker }
   | { kind: "legacy"; status: ConnectorStatus }
+  | { kind: "browser" }
   | { kind: "unconfigured" };
+
+const schoolService = (id: string) => id === "outlook" || id === "onenote" ? id : undefined;
 
 const instanceKey = (entry: Entry, instance: Instance) => {
   const id = instance.kind === "worker" ? instance.worker.device
@@ -34,13 +39,32 @@ export function ConnectorsView() {
   const offline = useStore((s) => s.offline);
   const overview = useStore((s) => s.connectors);
   const error = useStore((s) => s.connectorsError);
+  const connectorFocus = useStore((s) => s.connectorFocus);
   const [open, setOpen] = useState<string | null>(null);
   const [signIn, setSignIn] = useState<Entry | null>(null);
-  const [query, setQuery] = useState("");
+  const workspaceVersion = useStore(s => s.workspaceVersion);
+  const [confirmed, setConfirmed] = useState<{ workspace: number; status: PiBrowserStatus } | null>(null);
+  const [query, setQuery] = useState(() => CATALOG.find((entry) => entry.id === connectorFocus)?.name ?? "");
+  const [focusedConnector, setFocusedConnector] = useState(connectorFocus);
   const [coverage, setCoverage] = useState<Coverage | "all">("all");
   const [category, setCategory] = useState("all");
   const search = useRef<HTMLInputElement>(null);
   const stale = offline || !!error;
+  const browserStatus = confirmed?.workspace === workspaceVersion ? confirmed.status : null;
+  const confirmedAt = (entry: Entry) => {
+    const service = schoolService(entry.id);
+    return service ? browserStatus?.signIns[service] : undefined;
+  };
+
+  useEffect(() => {
+    if (mode !== "live" || !isTauri()) return;
+    let active = true;
+    void piBrowserSignIns().then(next => {
+      if (active) setConfirmed({ workspace: workspaceVersion, status: next });
+    }, () => {});
+    return () => { active = false; };
+  }, [mode, workspaceVersion]);
+
 
   // Workers can report connector IDs this build doesn't describe; list them rather than hide them.
   const entries = useMemo(() => {
@@ -54,6 +78,7 @@ export function ConnectorsView() {
     const legacy = (overview?.connectors ?? []).filter((status) => status.connector === entry.id);
     if (workers.length > 0) return workers.map((worker) => ({ kind: "worker", worker }));
     if (legacy.length > 0) return legacy.map((status) => ({ kind: "legacy", status }));
+    if (confirmedAt(entry)) return [{ kind: "browser" }];
     return [{ kind: "unconfigured" }];
   };
   const inUse = (entry: Entry) => instances(entry)[0].kind !== "unconfigured";
@@ -65,11 +90,12 @@ export function ConnectorsView() {
   const scoped = filterCatalog(entries, { query, coverage: "all", category });
   const counts = coverageCounts(scoped);
   const filtered = !!query.trim() || coverage !== "all" || category !== "all";
-  const availableNote = overview ? "No worker has reported these yet." : stale ? "Worker status unavailable." : "Checking for workers…";
+  const availableNote = overview ? "Sources ready to set up." : stale ? "Worker status unavailable." : "Checking for workers…";
   const clear = () => {
     setQuery("");
     setCoverage("all");
     setCategory("all");
+    setFocusedConnector(null);
     search.current?.focus();
   };
 
@@ -89,11 +115,13 @@ export function ConnectorsView() {
 
   const rows = (list: Entry[]) => list.flatMap((entry) => instances(entry).map((instance) => {
     const key = instanceKey(entry, instance);
+    const expanded = open === key || entry.id === focusedConnector;
     return (
       <ConnectorRow
         key={key} entry={entry} instance={instance}
-        readOnly={stale || mode !== "live"} open={open === key}
-        onToggle={() => setOpen(open === key ? null : key)}
+        readOnly={stale || mode !== "live"} open={expanded}
+        confirmedAt={confirmedAt(entry)}
+        onToggle={() => { setFocusedConnector(null); setOpen(expanded ? null : key); }}
         onSignIn={() => setSignIn(entry)}
       />
     );
@@ -173,7 +201,15 @@ export function ConnectorsView() {
           )}
         </div>
       </div>
-      {signIn && <SignInModal entry={signIn} onClose={() => setSignIn(null)} />}
+      {signIn && <SignInModal entry={signIn} onClose={() => setSignIn(null)}
+        confirmedAt={confirmedAt(signIn)}
+        onConfirmation={mode === "live" && browserStatus ? async (service, value) => {
+          const next = await piBrowserSignIns({ pairingId: browserStatus.pairingId, service, confirmed: value });
+          if (useStore.getState().workspaceVersion === workspaceVersion) {
+            setConfirmed({ workspace: workspaceVersion, status: next });
+          }
+        } : undefined}
+      />}
     </div>
   );
 }
@@ -200,11 +236,12 @@ function CoverageTags({ entry }: { entry: Entry }) {
   );
 }
 
-function ConnectorRow({ entry, instance, readOnly, open, onToggle, onSignIn }: {
+function ConnectorRow({ entry, instance, readOnly, open, confirmedAt, onToggle, onSignIn }: {
   entry: Entry;
   instance: Instance;
   readOnly: boolean;
   open: boolean;
+  confirmedAt?: number;
   onToggle: () => void;
   onSignIn: () => void;
 }) {
@@ -226,7 +263,11 @@ function ConnectorRow({ entry, instance, readOnly, open, onToggle, onSignIn }: {
     : worker?.activity === "running" ? "Running"
     : worker?.activity === "queued" ? "Queued"
     : worker?.activity === "expired" ? "Sync request expired"
-    : worker?.continuous ? worker.online ? "Online" : "Worker offline"
+    : worker?.continuous ? worker.online ? state === "connected" ? "Connected"
+      : state === "needs_reauth" ? "Sign-in needed"
+      : state === "error" ? last?.message?.startsWith("Provider rate limit reached") ? "Rate limited" : "Sync failed"
+      : "Ready to sync"
+      : "Worker offline"
     : worker ? "One-time import" : "Status report";
   const tone = worker?.continuous && !worker.online ? "none" : state ?? "none";
 
@@ -271,7 +312,10 @@ function ConnectorRow({ entry, instance, readOnly, open, onToggle, onSignIn }: {
                 ? <span className="muted">{paired ? "Import once from this desktop, or set up a worker to re-import it." : "Not set up"}</span>
                 : <><span className="muted">Needs </span>{lowerFirst(entry.auth)}</>}
             </div>
+          ) : instance.kind === "browser" ? (
+            <span className="status" data-s="connected"><span className="dot" />Pi browser sign-in confirmed</span>
           ) : <span className="status" data-s={tone}><span className="dot" />{activity}</span>}
+          {confirmedAt && <div className="conn-msg">Last confirmed {ago(new Date(confirmedAt * 1000).toISOString())}. Export import.</div>}
           {last && <div className="conn-msg" title={new Date(last.finished_at).toLocaleString()}>Last run {ago(last.finished_at)}. {STATUS_TEXT[last.status]}.</div>}
           {last?.message && <div className="conn-msg">{last.message}</div>}
           {worker && !last && <div className="conn-msg">No completed run yet</div>}
@@ -306,6 +350,7 @@ const BUILT_IN_EXPORTS: Record<string, { format: string; instruction: string }> 
   onenote: { format: "OneNote export", instruction: "Choose a PDF or document exported from OneNote." },
   claude: { format: "Claude export", instruction: "Choose conversations.json from your Claude export." },
   breezer: { format: "bookmarks HTML", instruction: "Export your bookmarks as HTML from Breezer’s Bookmark Manager." },
+  canva: { format: "PDF", instruction: "In Canva, open your design, choose Share, then Download and PDF Standard. Leave Flatten PDF off so RecallOS can read the text." },
 };
 
 function ConnectorDetail({ entry, instance, readOnly, onSignIn }: {
@@ -316,18 +361,28 @@ function ConnectorDetail({ entry, instance, readOnly, onSignIn }: {
   const exported = BUILT_IN_EXPORTS[entry.id];
   const showConnect = entry.coverage.includes("sync") && (!connection || !worker || connection.device === worker.device);
   const showAdvanced = entry.where === "pi" && !entry.unknown && instance.kind === "unconfigured" && !connection;
+  const schoolMicrosoft = entry.reauth === "microsoft";
   return (
     <div className="conn-detail">
-      {showConnect && <section className="connector-quick">
+      {schoolMicrosoft && <section className="connector-quick">
+        <h3>Sign in on your Pi</h3>
+        <p>Open your school account in the Pi’s browser, then import the files you choose to export.</p>
+        <button className="btn primary" onClick={onSignIn}>Sign in to {entry.name}</button>
+      </section>}
+      {showConnect && !schoolMicrosoft && <section className="connector-quick">
         <h3>{connection ? `Update ${entry.name} credential` : `Connect ${entry.name}`}</h3>
         {worker && !connection && <p>Starts a separate connection alongside {worker.device}.</p>}
         <ConnectProvider entry={entry} connection={connection} readOnly={readOnly} />
       </section>}
+      {showConnect && schoolMicrosoft && <details className="connector-advanced">
+        <summary>Use approved Microsoft Graph access for scheduled sync</summary>
+        <ConnectProvider entry={entry} connection={connection} readOnly={readOnly} />
+      </details>}
       {exported && <section className="connector-quick">
         <h3>Import a file</h3>
         <p>{exported.instruction}</p>
+        {entry.docsUrl && <p><DocsLink entry={entry} url={entry.docsUrl} /></p>}
         <div className="export-import"><ImportExportButton provider={entry.id} format={exported.format} /></div>
-        {entry.reauth === "microsoft" && <button className="btn small ghost" onClick={onSignIn}>Open Pi browser for school sign-in</button>}
       </section>}
       <div className="grid">
         {!showConnect && !exported && !entry.preset && <div>
@@ -433,6 +488,7 @@ function sourceConfig(entry: Entry, state: string): { source: Record<string, unk
     case "gcal": return { source: { type: id, credential: oauth("YOUR_GOOGLE_CLIENT_ID") }, secrets: [], oauth: true };
     case "outlook": return { source: { type: "outlook_export", path: `${state}/inbox/message.eml` }, secrets: [], oauth: false };
     case "onenote": return { source: { type: "onenote_export", path: `${state}/inbox/section.pdf`, import_id: "notebook-section" }, secrets: [], oauth: false };
+    case "canva": return { source: { type: "canva_export", path: `${state}/inbox/design.pdf`, import_id: "canva-design" }, secrets: [], oauth: false };
     case "claude": return { source: { type: "claude", path: `${state}/inbox/conversations.json` }, secrets: [], oauth: false };
     case "breezer": return { source: { type: "breezer", path: `${state}/inbox/bookmarks.html` }, secrets: [], oauth: false };
     default: return { source: { type: id }, secrets: [], oauth: false };
@@ -448,6 +504,7 @@ const SOURCE_NOTE: Record<string, string> = {
   gcal: "Register a Google Desktop app OAuth client with the Calendar API enabled and replace YOUR_GOOGLE_CLIENT_ID.",
   outlook: "Copy an EML message or ICS calendar file you're allowed to export into the inbox folder. If your school approves Microsoft Graph, use the outlook_graph source instead.",
   onenote: "Copy a OneNote PDF export into the inbox folder. Give each page or section its own import_id.",
+  canva: "Download a PDF with selectable text from Canva, then copy it to the inbox. Replace the PDF to update the tracked design.",
   claude: "Extract conversations.json from your Claude data export and copy it into the inbox folder.",
   breezer: "Export bookmarks from Breezer's Bookmark Manager as HTML and copy the file into the inbox folder.",
 };
@@ -642,12 +699,15 @@ function Watchers() {
         <p>Automatically find both folders, sort existing files into School or Personal with AI, and keep syncing after relaunch.</p>
       </div>}
       {list.map((w) => (
+        <div key={w.id}>
         <div className="watch-row" key={w.id}>
           <span className="p mono" title={w.path}>{w.path}</span>
           <span className="chip">{w.aiSorted ? "School / Personal · AI" : domains.find((d) => d.id === w.domainId)?.display_name ?? w.domainId}</span>
           <span className="muted">{w.persistent ? "Resumes after relaunch" : "Until quit"}</span>
           <button className="btn small ghost" disabled={!native} onClick={() => stop(w.id)}>Stop</button>
           {w.lastError && <span className="form-error" style={{ margin: 0 }}>{w.lastError}</span>}
+        </div>
+        {native && <WatchPreferences watch={w} onSave={updated => setList(current => current.map(watch => watch.id === updated.id ? updated : watch))} />}
         </div>
       ))}
       <h4 style={{ marginTop: 14 }}>Add another folder</h4>
@@ -669,6 +729,62 @@ function Watchers() {
   );
 }
 
+const WATCH_CADENCE: { id: SyncSchedule["cadence"]; label: string }[] = [
+  { id: "live", label: "As files change" },
+  { id: "quarter_hour", label: "Every 15 minutes" },
+  { id: "hourly", label: "Every hour" },
+  { id: "daily", label: "Every day" },
+];
+
+function WatchPreferences({watch, onSave}: {watch: Watcher; onSave: (watch: Watcher) => void}) {
+  const [open, setOpen] = useState(false);
+  const [catalog, setCatalog] = useState<ChatCatalog>();
+  const [schedule, setSchedule] = useState<SyncSchedule>(watch.schedule ?? { cadence: "live", pluggedInOnly: false });
+  const [model, setModel] = useState(watch.sortOptions?.model ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!open || !watch.aiSorted || catalog) return;
+    let current = true;
+    void getChatModels("local").then(value => { if (current) setCatalog(value); }, () => {
+      if (current) setError("The local Codex model catalog is unavailable. You can still change the schedule.");
+    });
+    return () => { current = false; };
+  }, [open, watch.aiSorted, catalog]);
+
+  return <details className="connector-advanced" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Sync settings · {WATCH_CADENCE.find(choice => choice.id === watch.schedule?.cadence)?.label ?? WATCH_CADENCE[0].label}{watch.schedule?.pluggedInOnly ? " · Plugged in only" : ""}</summary>
+    <form className="connector-form" onSubmit={event => {
+      event.preventDefault();
+      setBusy(true);
+      setError("");
+      const nextModel = model !== (watch.sortOptions?.model ?? "") ? { model: model || undefined, speed: "standard" as const } : undefined;
+      void watches.update(watch.id, schedule, nextModel).then(updated => {
+        onSave(updated);
+        useStore.getState().toast("Folder sync settings saved.", "success");
+      }, failure => setError(errText(failure))).finally(() => setBusy(false));
+    }}>
+      <label>Sync frequency<select className="field" value={schedule.cadence} disabled={busy}
+        onChange={event => {
+          const choice = WATCH_CADENCE.find(choice => choice.id === event.target.value);
+          if (choice) setSchedule({ ...schedule, cadence: choice.id });
+        }}>
+        {WATCH_CADENCE.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
+      </select></label>
+      <label className="inline"><input type="checkbox" checked={schedule.pluggedInOnly} disabled={busy}
+        onChange={event => setSchedule({ ...schedule, pluggedInOnly: event.target.checked })} /> Sync only when plugged in</label>
+      {watch.aiSorted && <label>Folder sorting model<select className="field" value={model} disabled={busy || !catalog}
+        onChange={event => setModel(event.target.value)}>
+        <option value="">Codex default{catalog ? ` · ${catalog.default_model}` : ""}</option>
+        {model && !catalog?.models.some(item => item.id === model) && <option value={model}>{model}</option>}
+        {catalog?.models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+      </select></label>}
+      {error && <p className="form-error" role="status">{error}</p>}
+      <button className="btn small" disabled={busy}>{busy ? "Saving…" : "Save sync settings"}</button>
+    </form>
+  </details>;
+}
+
 const PI_PORT = 16081;
 const remember = (k: string, v?: string) => {
   try {
@@ -681,11 +797,36 @@ const remember = (k: string, v?: string) => {
 };
 
 /** docs/pi-interactive.md#desktop-connectors-contract: SSH tunnel + isolated Chromium on the Pi. */
-function SignInModal({ entry, onClose }: { entry: Entry; onClose: () => void }) {
+function SignInModal({ entry, onClose, confirmedAt, onConfirmation }: {
+  entry: Entry; onClose: () => void; confirmedAt?: number;
+  onConfirmation?: (service: SchoolService, confirmed: boolean) => Promise<void>;
+}) {
   const toast = useStore((s) => s.toast);
+  const hubUrl = useStore(s => s.conn.url);
   const [user, setUser] = useState(() => remember("piUser"));
-  const [host, setHost] = useState(() => remember("piHost"));
+  const [host, setHost] = useState(() => {
+    const paired = hubUrl ? URL.parse(hubUrl)?.hostname : undefined;
+    return remember("piHost") || (paired?.endsWith(".ts.net") ? paired : "");
+  });
   const [port, setPort] = useState(() => remember("piLocalPort") || String(PI_PORT));
+  const [started, setStarted] = useState(false);
+  const [viewerOpened, setViewerOpened] = useState(false);
+  const [sessionPort, setSessionPort] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+  const service = schoolService(entry.id);
+
+  const confirm = async (value: boolean) => {
+    if (!service || !onConfirmation) return;
+    setSaving(true);
+    try {
+      await onConfirmation(service, value);
+      if (value) onClose();
+    } catch (error) {
+      toast(errText(error), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -693,13 +834,36 @@ function SignInModal({ entry, onClose }: { entry: Entry; onClose: () => void }) 
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
 
+  useEffect(() => {
+    if (sessionPort === null || viewerOpened || !isTauri()) return;
+    let active = true;
+    let retry: ReturnType<typeof setTimeout>;
+    const end = Date.now() + 5 * 60_000;
+    const check = async () => {
+      try {
+        await openPiViewer(sessionPort);
+        if (active) setViewerOpened(true);
+      } catch (failure) {
+        if (!active) return;
+        if (failure instanceof HubError && failure.code === "pi_viewer_waiting" && Date.now() < end) {
+          retry = setTimeout(check, 1500);
+        } else if (!(failure instanceof HubError && failure.code === "pi_viewer_waiting")) {
+          toast(errText(failure), "error");
+        }
+      }
+    };
+    void check();
+    return () => { active = false; clearTimeout(retry); };
+  }, [sessionPort, toast, viewerOpened]);
+
   const validPort = /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535;
   const localPort = validPort ? String(Number(port)) : String(PI_PORT);
   const username = /^[a-zA-Z0-9_][a-zA-Z0-9_-]*$/.test(user.trim()) ? user.trim() : "";
   const hostname = /^(?:[a-zA-Z0-9][a-zA-Z0-9.-]*|[a-fA-F0-9]*:[a-fA-F0-9:]+)$/.test(host.trim()) ? host.trim() : "";
-  const command = `ssh -t -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:${localPort}:127.0.0.1:${PI_PORT} ${username || "PI_USER"}@${hostname || "PI_TAILSCALE_HOST"} '~/.local/bin/recallos-pi-interactive open'`;
+  const target = `${username ? `${username}@` : ""}${hostname || "PI_TAILSCALE_HOST"}`;
+  const command = `ssh -t -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:${localPort}:127.0.0.1:${PI_PORT} -- ${target} '~/.local/bin/recallos-pi-interactive open'`;
   const viewer = `http://127.0.0.1:${localPort}/vnc.html`;
-  const ready = !!username && !!hostname && validPort;
+  const ready = (!user.trim() || !!username) && !!hostname && validPort;
 
   const copy = (text: string, what: string) =>
     navigator.clipboard.writeText(text).then(
@@ -714,6 +878,18 @@ function SignInModal({ entry, onClose }: { entry: Entry; onClose: () => void }) 
     }
     try {
       await openPiViewer(Number(localPort));
+      setViewerOpened(true);
+    } catch (e) {
+      toast(errText(e), "error");
+    }
+  };
+
+  const startSession = async () => {
+    try {
+      await startPiBrowser(hostname, username || undefined, Number(localPort));
+      setStarted(true);
+      setViewerOpened(false);
+      setSessionPort(Number(localPort));
     } catch (e) {
       toast(errText(e), "error");
     }
@@ -722,18 +898,17 @@ function SignInModal({ entry, onClose }: { entry: Entry; onClose: () => void }) 
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal wide" role="dialog" aria-modal="true" aria-labelledby="signin-title">
-        <h2 id="signin-title">Sign in to School Microsoft</h2>
+        <h2 id="signin-title">Sign in to {entry.name}</h2>
         <p className="muted" style={{ margin: 0 }}>
-          Use the Pi browser to sign in and export files your school permits. Install the optional Pi interactive workspace first.
-          If your school approves Microsoft Graph, use the worker’s delegated OAuth setup for scheduled sync.
+          Use the browser workspace on your Pi. Your Microsoft password and verification codes go in Microsoft’s sign-in page.
         </p>
         <div className="inline" style={{ marginTop: 16 }}>
           <div className="form-row" style={{ flex: 1, minWidth: 140, margin: 0 }}>
-            <label htmlFor="pi-user">Pi username</label>
-            <input id="pi-user" className="field mono" placeholder="pi" value={user} onChange={(e) => setUser(remember("piUser", e.target.value))} />
+            <label htmlFor="pi-user">SSH username</label>
+            <input id="pi-user" className="field mono" placeholder="Optional for an SSH alias" value={user} onChange={(e) => setUser(remember("piUser", e.target.value))} />
           </div>
           <div className="form-row" style={{ flex: 2, minWidth: 200, margin: 0 }}>
-            <label htmlFor="pi-host">Tailscale host</label>
+            <label htmlFor="pi-host">Pi host or SSH alias</label>
             <input id="pi-host" className="field mono" placeholder="recallos-pi.tailnet.ts.net" value={host} onChange={(e) => setHost(remember("piHost", e.target.value))} />
           </div>
           <div className="form-row" style={{ width: 96, margin: 0 }}>
@@ -743,23 +918,28 @@ function SignInModal({ entry, onClose }: { entry: Entry; onClose: () => void }) 
         </div>
         <ol className="steps">
           <li>
-            Run this in Terminal. It opens a tunnel to the Pi, asks you to unlock the vault, and prints a one-time viewer code.
-            <div className="token-box" style={{ borderColor: "var(--line)" }}>
-              <code>{command}</code>
-              <button className="btn small" disabled={!ready} onClick={() => copy(command, "Command")}>Copy</button>
+            Open a session and follow the vault prompt in Terminal. On first use, create a private passphrase and save the recovery key.
+            <div className="inline" style={{ marginTop: 8 }}>
+              <button className="btn primary" disabled={!ready || !isTauri()} onClick={startSession}>Start Pi session</button>
+              <button className="btn small ghost" disabled={!ready} onClick={() => copy(command, "SSH command")}>Copy SSH command</button>
             </div>
+            <details className="connector-advanced">
+              <summary>Show SSH command</summary>
+              <div className="token-box"><code>{command}</code></div>
+            </details>
+            {started && <p role="status">{viewerOpened ? "The Pi sign-in window is open. Use the code from Terminal to connect." : "Unlock the vault in Terminal. RecallOS will open the Pi sign-in window when it is ready."}</p>}
           </li>
           <li>
-            With the tunnel running, open the browser workspace and enter the viewer code.
+            When Terminal says the workspace is ready, open the Pi viewer and enter the temporary code from Terminal.
             <div className="inline" style={{ marginTop: 8 }}>
-              <button className="btn" disabled={!ready} onClick={openViewer}>Open browser workspace</button>
+              <button className="btn" disabled={!ready} onClick={openViewer}>Open Pi viewer</button>
               <span className="mono muted" style={{ fontSize: 12.5 }}>{viewer}</span>
             </div>
           </li>
           <li>Sign in and finish MFA. Download {entry.id === "outlook" ? "an approved EML message or ICS calendar file" : "an approved OneNote export, such as a PDF or scanned image"} to the workspace’s Downloads folder.</li>
           <li>
-            Keep the tunnel open and run <code>~/.local/bin/recallos-pi-interactive import CONFIG.json 'download filename'</code> in a second
-            SSH session. The worker reports the import result here. Press Ctrl+C in the original terminal when you’re done to lock the vault.
+            Follow the Pi export guide to import a file while the vault is open. Press Ctrl+C in Terminal when you’re done to lock it.
+            <p><DocsLink entry={entry} url="https://github.com/etphli/RecallOS/blob/main/docs/pi-interactive.md#import-an-approved-export" /></p>
           </li>
         </ol>
         <p className="muted" style={{ fontSize: 13 }}>
@@ -767,6 +947,12 @@ function SignInModal({ entry, onClose }: { entry: Entry; onClose: () => void }) 
           the new viewer address in your browser.
         </p>
         <div className="actions">
+          {onConfirmation && service && <>
+            {confirmedAt && <button type="button" className="btn ghost" disabled={saving} onClick={() => void confirm(false)}>Clear confirmation</button>}
+            <button type="button" className="btn primary" disabled={saving} onClick={() => void confirm(true)}>
+              {confirmedAt ? "Confirm again" : "I’m signed in"}
+            </button>
+          </>}
           <button className="btn ghost" onClick={onClose}>Close</button>
         </div>
       </div>

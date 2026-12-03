@@ -98,17 +98,47 @@ try {
   const t3Queries = [];
   const watchRequests = [];
   const standardRequests = [];
+  const scheduleUpdates = [];
+  const googleSignIns = [];
+  let googleConfigured = false;
+  let piViewerAttempts = 0;
+  const piSignIns = {};
   let watchedFolders = [];
   let delayedPropertySave;
   let delayedSearch;
   page.on("pageerror", error => errors.push(error.message));
   await page.exposeFunction("fixtureIPC", async (name, args) => {
     if (name === "connection_info") return { url: origin, status: "online" };
+    if (name === "list_t3_projects") return args.query ? [] : [{ id: "study", title: "Study" }];
     if (name === "search_t3_threads") {
       t3Queries.push(args.query);
       return [{id:"thread", title:"Homework tracker", project:"Study", excerpt:"Biology worksheet feedback"}];
     }
     if (name === "list_file_watches") return watchedFolders;
+    if (name === "update_file_watch") {
+      scheduleUpdates.push(args);
+      watchedFolders = watchedFolders.map(watch => watch.id === args.id ? { ...watch, schedule: args.schedule } : watch);
+      return watchedFolders.find(watch => watch.id === args.id);
+    }
+    if (name === "google_client_setup") {
+      if (args.configure) googleConfigured = true;
+      return googleConfigured;
+    }
+    if (name === "connect_google") {
+      assert.ok(googleConfigured);
+      googleSignIns.push(args.connector);
+      return true;
+    }
+    if (name === "start_pi_browser") return null;
+    if (name === "pi_browser_sign_ins") {
+      if (args?.change?.confirmed) piSignIns[args.change.service] = Math.floor(Date.now() / 1000);
+      return { pairingId: "fixture-pairing", signIns: piSignIns };
+    }
+    if (name === "open_pi_viewer") {
+      if (++piViewerAttempts === 1) throw { code: "pi_viewer_waiting", message: "Waiting for the test workspace." };
+      return null;
+    }
+    if (name === "get_chat_models") return { default_model: "local-fixture", models: [{ id: "local-fixture", label: "Local fixture", supports_fast: false }] };
     if (name === "sync_standard_folders") {
       standardRequests.push(args);
       watchedFolders = ["Downloads", "Desktop"].map(path => ({ path, id: path, aiSorted: true,
@@ -213,6 +243,33 @@ try {
     await page.click(searchConnector, { count: 3 });
     await page.type(searchConnector, query);
   };
+  await replaceQuery("Google Drive");
+  await page.click('button[aria-label="Connect Google Drive"]');
+  const signGoogle = 'button::-p-text(Sign in with Google)';
+  await page.waitForSelector('button::-p-text(Import Google OAuth client JSON)');
+  assert.equal(await page.$eval(signGoogle, button => button.disabled), true);
+  await page.click('button::-p-text(Import Google OAuth client JSON)');
+  await page.waitForFunction(() => [...document.querySelectorAll(".connector-form button")].some(button => button.textContent === "Sign in with Google" && !button.disabled));
+  await page.click(signGoogle);
+  await page.waitForFunction(() => document.body.innerText.includes("Google Drive connected."));
+  await replaceQuery("Gmail");
+  await page.click('button[aria-label="Connect Gmail"]');
+  await page.waitForFunction(() => [...document.querySelectorAll(".connector-form button")].some(button => button.textContent === "Sign in with Google" && !button.disabled));
+  await page.click(signGoogle);
+  await page.waitForFunction(() => document.body.innerText.includes("Gmail connected."));
+  assert.deepEqual(googleSignIns, ["gdrive", "gmail"]);
+
+  await replaceQuery("Outlook");
+  await page.click('button[aria-label="Connect School Outlook"], button[aria-label="Details for School Outlook"]');
+  await page.click('button::-p-text(Sign in to School Outlook)');
+  await page.type("#pi-host", "fixture-pi");
+  await page.click("button::-p-text(Start Pi session)");
+  await page.waitForFunction(() => document.body.innerText.includes("The Pi sign-in window is open."));
+  assert.equal(piViewerAttempts, 2);
+  await page.click('button::-p-text(I’m signed in)');
+  await page.waitForSelector(".modal", { hidden: true });
+  await page.waitForFunction(() => document.querySelector('.conn-row[data-kind="browser"]')?.textContent.includes("Pi browser sign-in confirmed"));
+
   await replaceQuery("Organato");
   await page.click('button[aria-label="Connect Organato"]');
   const form = ".connector-form";
@@ -274,6 +331,13 @@ try {
   assert.equal(standardRequests.length, 1);
   assert.ok(standardRequests[0].sortOptions);
   assert.deepEqual(await page.$$eval(".watch-row .mono", els => els.map(el => el.textContent)), ["Downloads", "Desktop"]);
+  const syncSettings = ".watch-row + details";
+  await page.click(syncSettings + " summary");
+  await page.select(syncSettings + " select", "hourly");
+  await page.click(syncSettings + " input[type=checkbox]");
+  await page.click(syncSettings + " button::-p-text(Save sync settings)");
+  await page.waitForFunction(sel => document.querySelector(sel)?.textContent.includes("Every hour · Plugged in only"), {}, syncSettings + " summary");
+  assert.deepEqual(scheduleUpdates, [{ id: "Downloads", schedule: { cadence: "hourly", pluggedInOnly: true } }]);
   await page.select(folder, "projects");
   await page.click("button::-p-text(Choose folder…)");
   await page.waitForFunction(() => !document.querySelector('.conn-detail select[aria-label="Domain for new folder"]')?.disabled);
@@ -282,8 +346,13 @@ try {
   await (await page.$(".conn-detail")).screenshot({ path: "smoke-output/standard-and-custom-folders.png" });
   await page.click(".search-trigger");
   await page.click('button::-p-text(Search T3 Code)');
+  await (await page.waitForSelector('button::-p-text(Study)')).click();
+  await page.waitForFunction(() => [...document.querySelectorAll(".palette button")].some(button => button.textContent.includes("Homework tracker")));
+  assert.equal(t3Queries.at(-1), "");
   await page.type('input[aria-label="Search T3 Code"]', "biology");
-  await (await page.waitForSelector('button::-p-text(Homework tracker)')).click();
+  await page.waitForSelector('.palette button::-p-text(Homework tracker)');
+  await page.click('.palette button::-p-text(Homework tracker)');
+  await page.waitForSelector('.t3-excerpt');
   assert.match(await page.$eval(".t3-excerpt", el => el.innerText), /Biology worksheet feedback/);
   assert.equal(t3Queries.at(-1), "biology");
   assert.ok(!searches.some(query => query.get("q") === "biology"));

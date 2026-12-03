@@ -22,6 +22,8 @@ type ChatRequest = {
 
 The hub can serve paired-Mac Chat with `--without-codex`. It retains up to 128 preparations in memory for five minutes and evicts the oldest when the cache fills. Only the preparing client can complete a turn. The hub consumes the preparation before validating the proposal and rechecks the selected domains, write policy, and visibility of its graph context. An expired, evicted, or already consumed preparation returns HTTP 404.
 
+The hub includes a scoped `workspace` snapshot in the prepared request. It lists whether the caller can edit the graph, connector states, and indexed source counts for the selected domains. It includes no provider credentials. Chat retrieves a bounded page of evidence for explicit mail and GitHub requests. A follow-up resumes its scoped search from the previous page and can report when the index has no more matching results. Automated mail matching uses promotion labels, mailing-list markers, and no-reply senders. A Pi browser sign-in requires selected Outlook or OneNote exports before Chat can read their contents.
+
 Complete validates proposed operations against the prepared graph and the current database. Graph proposals still go through the authenticated batch preview and apply flow. The desktop binds file proposals to the original native file handle and content hash. The user must preview and confirm a file edit, and the desktop rechecks the file before writing.
 
 ## Run Chat on the hub
@@ -33,6 +35,7 @@ Complete validates proposed operations against the prepared graph and the curren
 ```ts
 type ChatEvent =
   | {type: "progress"; text: string}
+  | {type: "connector_context"; connectors: ChatConnector[]}
   | {type: "summary_delta"; text: string}
   | {type: "text_delta"; text: string}
   | {type: "proposal"; operations: Operation[]}
@@ -41,6 +44,8 @@ type ChatEvent =
   | {type: "done"}
   | {type: "error"; message: string}
 ```
+
+`connector_context` contains the status and indexed source count of connectors requested in the turn. `can_sync` indicates that one visible worker is eligible, identified by `sync_device`. A client can offer the authenticated connector sync action using that device. Model-generated text cannot trigger it.
 
 `Operation` uses the definition in api.md. The client appends text deltas in order. A summary delta carries a provider's user-facing reasoning summary when available. Progress events describe observable actions, such as reading the selected context or validating changes. Raw model reasoning is private. A disconnect cancels the request. A stream that ends before a terminal event is interrupted and its partial proposals cannot be applied.
 

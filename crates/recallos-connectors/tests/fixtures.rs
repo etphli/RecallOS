@@ -83,6 +83,7 @@ async fn organato_follows_cursor_preserves_versions_and_reads_capped_briefs() {
             Response::builder().header("content-type","text/plain")
                 .body(Body::from(vec![b'x'; MAX_FILE_BYTES + 1])).unwrap()
         },
+        "/api/v1/canvas/resources" => Response::builder().status(404).body(Body::empty()).unwrap(),
         _ => panic!("Unexpected Organato request {path}?{query}"),
     }).await;
     let connector =
@@ -101,6 +102,43 @@ async fn organato_follows_cursor_preserves_versions_and_reads_capped_briefs() {
     assert_eq!(sync.records[2].raw_text, "Test instructions");
     assert_eq!(sync.records[2].links[0].target.external_id, "item:w1");
     assert_eq!(sync.records, connector.sync(None).await.unwrap().records);
+}
+
+#[tokio::test]
+async fn organato_imports_opt_in_canvas_pages_with_stable_links() {
+    let base = serve(|path, query| match (path.as_str(), query.as_str()) {
+        ("/api/v1/subjects", "") => json_response(json!({"subjects":[
+            {"id":"s1","canvasCourseId":"42","displayName":"Science"}
+        ]})),
+        ("/api/v1/items", _) => json_response(json!({"items":[{
+            "id":"w1","kind":"work","displayName":"Assignment","subjectId":"s1",
+            "canvasCourseId":"42","canvasAssignmentId":"7"
+        }],"nextCursor":null})),
+        ("/api/v1/canvas/resources", "limit=50") => json_response(json!({"resources":[{
+            "kind":"assignments","courseId":"42","id":"7","title":"Assignment rubric",
+            "observedAt":"2035-05-21T10:00:00Z","data":{"rubric":"Reference your field notes"}
+        }],"nextCursor":"assignments/42/7"})),
+        ("/api/v1/canvas/resources", "limit=50&cursor=assignments%2F42%2F7") => json_response(json!({
+            "resources":[{"kind":"calendar","courseId":null,"id":"7","title":"Whole-school event",
+                "date":"2035-05-22T09:00:00Z","data":{}}],"nextCursor":null
+        })),
+        _ => panic!("Unexpected Organato request {path}?{query}"),
+    }).await;
+    let source = Organato::new(&format!("{base}/api/v1"), "sample-token".into(), scope()).unwrap();
+    let sync = source.sync(None).await.unwrap();
+    let [_, _, rubric, event] = sync.records.as_slice() else {
+        panic!("Expected four records")
+    };
+    assert_eq!(rubric.kind, "note");
+    assert!(rubric.raw_text.contains("Reference your field notes"));
+    assert_eq!(rubric.metadata["observedAt"], "2035-05-21T10:00:00Z");
+    assert_eq!(rubric.links[0].target.external_id, "subject:s1");
+    assert_eq!(rubric.links[1].target.external_id, "item:w1");
+    assert_eq!(event.kind, "event");
+    assert_eq!(event.properties["start_at"], "2035-05-22T09:00:00Z");
+    assert!(event.links.is_empty());
+    assert_ne!(event.external_id, rubric.external_id);
+    assert_eq!(source.sync(None).await.unwrap().records, sync.records);
 }
 
 #[tokio::test]
@@ -441,7 +479,16 @@ fn manual_exports_use_stable_keys_and_preserve_provenance() {
 #[tokio::test]
 async fn google_gmail_and_calendar_decode_bodies_and_keep_sync_tokens() {
     let base = serve(|path, query| match path.as_str() {
-        "/gmail/v1/users/me/threads" => json_response(json!({"threads":[{"id":"t1"}]})),
+        "/gmail/v1/users/me/profile" => json_response(json!({"historyId":"100"})),
+        "/gmail/v1/users/me/threads" if query == "maxResults=50" => json_response(json!({
+            "threads":[{"id":"t1"}],"nextPageToken":"old-page"
+        })),
+        "/gmail/v1/users/me/threads" if query.contains("pageToken=old-page") => json_response(json!({"threads":[{"id":"older"}]})),
+        "/gmail/v1/users/me/threads/older" => json_response(json!({"id":"older","messages":[]})),
+        "/gmail/v1/users/me/history" if query.contains("startHistoryId=100") => json_response(json!({
+            "historyId":"101","history":[{"id":"101","messagesAdded":[{"message":{"threadId":"t1"}}]}]
+        })),
+        "/gmail/v1/users/me/history" if query.contains("startHistoryId=101") => json_response(json!({"historyId":"102"})),
         "/gmail/v1/users/me/threads/t1" if query == "format=full" => json_response(json!({
             "id":"t1","messages":[{
                 "id":"m1","payload":{"mimeType":"multipart/alternative",
@@ -466,12 +513,20 @@ async fn google_gmail_and_calendar_decode_bodies_and_keep_sync_tokens() {
     )
     .unwrap();
     let result = gmail.sync(None).await.unwrap();
+    assert_eq!(result.follow_up_seconds, Some(60));
     assert_eq!(result.records[0].title, "Fixture subject");
     assert!(result.records[0].raw_text.contains("Plain fixture"));
     assert_eq!(
         result.records[0].properties["messages"][0]["from"],
         "fixture@example.invalid"
     );
+    let older = gmail.sync(result.next_cursor.as_deref()).await.unwrap();
+    assert_eq!(older.records[0].external_id, "older");
+    let changed = gmail.sync(older.next_cursor.as_deref()).await.unwrap();
+    assert_eq!(changed.records[0].external_id, "t1");
+    let unchanged = gmail.sync(changed.next_cursor.as_deref()).await.unwrap();
+    assert!(unchanged.records.is_empty());
+    assert_eq!(unchanged.follow_up_seconds, None);
 
     let calendar = Google::with_base(
         GoogleService::Calendar,
@@ -487,6 +542,217 @@ async fn google_gmail_and_calendar_decode_bodies_and_keep_sync_tokens() {
     let incremental = calendar.sync(result.next_cursor.as_deref()).await.unwrap();
     assert!(incremental.records.is_empty());
     assert_eq!(incremental.next_cursor.as_deref(), Some("incremental"));
+}
+
+#[tokio::test]
+async fn gmail_advances_a_large_history_page_without_storing_thread_lists() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let arrived = Arc::new(AtomicBool::new(false));
+    let incoming = arrived.clone();
+    let thread_ids: Vec<_> = (0..1_201)
+        .map(|index| format!("thread-{index:04}-with-a-synthetic-long-identifier"))
+        .collect();
+    let events: Vec<_> = thread_ids
+        .iter()
+        .map(|id| json!({"message":{"threadId":id}}))
+        .collect();
+    let base = serve(move |path, query| {
+        if path.ends_with("/history") {
+            if query.starts_with("startHistoryId=100&") {
+                let mut rows = vec![json!({"id":"101","messagesAdded":events})];
+                let history_id = if incoming.load(Ordering::Relaxed) {
+                    rows.push(json!({"id":"102","messagesAdded":[{"message":{"threadId":"arrived-during-sync"}}]}));
+                    "102"
+                } else {
+                    "101"
+                };
+                return json_response(json!({"historyId":history_id,"history":rows}));
+            }
+            assert!(query.starts_with("startHistoryId=101&"), "{query}");
+            return json_response(json!({
+                "historyId":"102", "history":[{"id":"102","messagesAdded":[{"message":{"threadId":"arrived-during-sync"}}]}]
+            }));
+        }
+        let thread = path.strip_prefix("/gmail/v1/users/me/threads/").unwrap();
+        json_response(json!({"id":thread,"messages":[]}))
+    }).await;
+    let gmail = Google::with_base(
+        GoogleService::Gmail,
+        &format!("{base}/gmail/v1"),
+        "sample-token".into(),
+        scope(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let mut cursor = r#"{"phase":"history","history_id":"100"}"#.to_owned();
+    let mut imported = Vec::new();
+    for index in 0..thread_ids.len().div_ceil(50) {
+        let result = gmail.sync(Some(&cursor)).await.unwrap();
+        assert_eq!(result.follow_up_seconds, Some(60));
+        assert!(!result.records.is_empty() && result.records.len() <= 50);
+        imported.extend(result.records.into_iter().map(|record| record.external_id));
+        cursor = result.next_cursor.unwrap();
+        assert!(cursor.len() < 256);
+        if index == 0 {
+            arrived.store(true, Ordering::Relaxed);
+        }
+    }
+    assert_eq!(imported, thread_ids);
+    let newer = gmail.sync(Some(&cursor)).await.unwrap();
+    assert_eq!(newer.records[0].external_id, "arrived-during-sync");
+    assert_eq!(newer.follow_up_seconds, None);
+}
+
+#[tokio::test]
+async fn gmail_reduces_the_history_page_when_the_response_exceeds_the_limit() {
+    let base = serve(|path, query| match path.as_str() {
+        "/gmail/v1/users/me/history" => {
+            assert!(query.contains("fields=historyId"));
+            if query.contains("maxResults=25") {
+                Response::new(Body::from(vec![b' '; 8 * 1024 * 1024 + 1]))
+            } else {
+                assert!(query.contains("maxResults=5"));
+                json_response(json!({
+                    "historyId":"120","nextPageToken":"more","history":[
+                        {"id":"101","messagesAdded":[{"message":{"threadId":"remaining"}}]}
+                    ]
+                }))
+            }
+        }
+        "/gmail/v1/users/me/threads/remaining" => {
+            json_response(json!({"id":"remaining","messages":[]}))
+        }
+        _ => panic!("Unexpected Google request {path}?{query}"),
+    })
+    .await;
+    let gmail = Google::with_base(
+        GoogleService::Gmail,
+        &format!("{base}/gmail/v1"),
+        "sample-token".into(),
+        scope(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let result = gmail.sync(Some(
+        r#"{"phase":"history","history_id":"100","partial":{"through_history_id":"119","after_thread_id":"z-previous"}}"#,
+    )).await.unwrap();
+    assert_eq!(result.records[0].external_id, "remaining");
+    assert_eq!(result.follow_up_seconds, Some(60));
+    let cursor: Value = serde_json::from_str(result.next_cursor.as_deref().unwrap()).unwrap();
+    assert_eq!(cursor["history_id"], "101");
+    assert!(cursor["partial"].is_null());
+}
+
+#[tokio::test]
+async fn gmail_reads_headers_for_a_large_thread_and_advances_its_batch() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let dropped = Arc::new(AtomicBool::new(false));
+    let base = serve(move |path, query| match path.as_str() {
+        "/gmail/v1/users/me/profile" => json_response(json!({"historyId":"100"})),
+        "/gmail/v1/users/me/threads" => json_response(json!({"threads":[{"id":"large"},{"id":"normal"}]})),
+        "/gmail/v1/users/me/threads/large" if query == "format=full" =>
+            Response::new(Body::from(vec![b' '; 8 * 1024 * 1024 + 1])),
+        "/gmail/v1/users/me/threads/large" if !dropped.swap(true, Ordering::Relaxed) =>
+            Response::new(Body::from_stream(futures_util::stream::iter([
+                Err::<axum::body::Bytes, _>(std::io::Error::other("fixture connection dropped")),
+            ]))),
+        "/gmail/v1/users/me/threads/large" if query.contains("format=metadata") =>
+            json_response(json!({"id":"large","messages":[{
+                "id":"m1","payload":{"headers":[{"name":"Subject","value":"Large fixture newsletter"}]}
+            }]})),
+        "/gmail/v1/users/me/threads/normal" => json_response(json!({"id":"normal","messages":[]})),
+        _ => panic!("Unexpected Google request {path}?{query}"),
+    }).await;
+    let source = Google::with_base(
+        GoogleService::Gmail,
+        &format!("{base}/gmail/v1"),
+        "sample-token".into(),
+        scope(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(matches!(source.sync(None).await, Err(Error::Transport)));
+    let result = source.sync(None).await.unwrap();
+    assert_eq!(result.records[0].title, "Large fixture newsletter");
+    assert_eq!(result.records[0].properties["body_unavailable"], true);
+    assert_eq!(result.records[1].external_id, "normal");
+    let cursor: Value = serde_json::from_str(result.next_cursor.as_deref().unwrap()).unwrap();
+    assert_eq!(cursor["phase"], "history");
+}
+
+#[tokio::test]
+async fn organato_retains_work_and_cooldown_for_a_throttled_canvas_catalogue() {
+    let retry_at =
+        httpdate::fmt_http_date(std::time::SystemTime::now() + std::time::Duration::from_secs(120));
+    let base = serve(move |path, _| match path.as_str() {
+        "/api/v1/subjects" => json_response(json!({
+            "subjects":[{"id":"s1","displayName":"Science"}]
+        })),
+        "/api/v1/items" => json_response(json!({"items":[],"nextCursor":null})),
+        "/api/v1/canvas/resources" => Response::builder()
+            .status(429)
+            .header("retry-after", &retry_at)
+            .body(Body::empty())
+            .unwrap(),
+        _ => panic!("Unexpected Organato request {path}"),
+    })
+    .await;
+    let source = Organato::new(&format!("{base}/api/v1"), "sample-token".into(), scope()).unwrap();
+    let result = source.sync(None).await.unwrap();
+    assert_eq!(result.records[0].external_id, "subject:s1");
+    assert!(matches!(result.retry_after_seconds, Some(110..=121)));
+    assert!(
+        result
+            .warning_message
+            .unwrap()
+            .contains("optional Canvas catalogue")
+    );
+}
+
+#[tokio::test]
+async fn provider_limits_preserve_retry_after_and_classify_google_quota() {
+    let base = serve(|path, _| {
+        let (status, retry, body) = if path == "/api/v1/subjects" {
+            (429, "75", "{}")
+        } else {
+            (
+                403,
+                "90",
+                r#"{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}"#,
+            )
+        };
+        Response::builder()
+            .status(status)
+            .header("retry-after", retry)
+            .body(Body::from(body))
+            .unwrap()
+    })
+    .await;
+    let organato =
+        Organato::new(&format!("{base}/api/v1"), "sample-token".into(), scope()).unwrap();
+    assert!(matches!(
+        organato.sync(None).await,
+        Err(Error::RateLimited(75))
+    ));
+    let gmail = Google::with_base(
+        GoogleService::Gmail,
+        &format!("{base}/gmail/v1"),
+        "sample-token".into(),
+        scope(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(matches!(
+        gmail.sync(None).await,
+        Err(Error::RateLimited(90))
+    ));
 }
 
 #[tokio::test]

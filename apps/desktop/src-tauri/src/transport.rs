@@ -156,7 +156,9 @@ impl<'a> Route<'a> {
             ) => true,
             (
                 &Method::GET,
-                ["clarifications" | "connectors" | "proposals"] | ["access", "clients" | "audit"],
+                ["clarifications" | "connectors" | "proposals"]
+                | ["access", "clients" | "audit"]
+                | ["ai", "status"],
             )
             | (
                 &Method::POST,

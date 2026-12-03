@@ -4018,7 +4018,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "recallos-codex"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "axum",
  "recallos-core",
@@ -4033,7 +4033,7 @@ dependencies = [
 
 [[package]]
 name = "recallos-connectors"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4042,7 +4042,9 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "csv",
+ "futures-util",
  "html2text",
+ "httpdate",
  "ical",
  "image",
  "libc",
@@ -4064,7 +4066,7 @@ dependencies = [
 
 [[package]]
 name = "recallos-core"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -4077,12 +4079,13 @@ dependencies = [
 
 [[package]]
 name = "recallos-desktop"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "aes-gcm",
  "axum",
  "cap-fs-ext",
  "cap-std",
+ "core-foundation 0.10.1",
  "dunce",
  "hmac",
  "keyring",
@@ -4090,11 +4093,13 @@ dependencies = [
  "notify",
  "open",
  "pdf-extract",
+ "percent-encoding",
  "quick-xml",
  "recallos-codex",
  "recallos-connectors",
  "recallos-core",
  "recallos-hub",
+ "recallos-pi-browser-bridge",
  "reqwest 0.12.28",
  "rusqlite",
  "same-file",
@@ -4111,13 +4116,14 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
  "zip 8.6.0",
 ]
 
 [[package]]
 name = "recallos-hub"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "axum",
  "clap",
@@ -4139,7 +4145,7 @@ dependencies = [
 
 [[package]]
 name = "recallos-pi-browser-bridge"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

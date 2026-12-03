@@ -349,6 +349,7 @@ mod tests {
             }],
             edges: vec![],
             sources: vec![],
+            workspace: None,
             document: None,
         }
     }
@@ -408,6 +409,7 @@ mod tests {
         chat.sources.push(SourceExcerpt {
             id: "secret".into(),
             domain_id: "personal".into(),
+            connector: "fixture".into(),
             text: "Private".into(),
         });
         assert!(check_request(&chat).is_err());

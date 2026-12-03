@@ -1,16 +1,17 @@
 use crate::{
+    Client, Edge, Entity, Error, IngestBatch, IngestResult, IngestStatus, IngestedRecord, Node,
+    Result, Source, Store,
     access::Scope,
     id,
-    mutation::{edge_for_pair, note_edge_domains, Journal, NodeSource},
+    mutation::{Journal, NodeSource, edge_for_pair, note_edge_domains},
     normalize_embedding, now, require_text,
     storage::{
-        edge_row, node_row, save_edge, save_node, save_source, stored_source_row, StoredSource,
-        EDGE_COLUMNS, ENDPOINTS, NODE_COLUMNS, SOURCE_COLUMNS,
+        EDGE_COLUMNS, ENDPOINTS, NODE_COLUMNS, SOURCE_COLUMNS, StoredSource, edge_row, node_row,
+        save_edge, save_node, save_source, stored_source_row,
     },
-    validate_confidence, validate_weight, Client, Edge, Entity, Error, IngestBatch, IngestResult,
-    IngestStatus, IngestedRecord, Node, Result, Source, Store,
+    validate_confidence, validate_weight,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -203,9 +204,24 @@ impl Store {
                 } else {
                     None
                 };
+                let retain_gmail_body = preserve_domains
+                    && record.connector == "gmail"
+                    && record
+                        .metadata
+                        .get("body_unavailable")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+                    && existing
+                        .source
+                        .metadata
+                        .get("body_unavailable")
+                        .and_then(serde_json::Value::as_bool)
+                        != Some(true)
+                    && !existing.source.raw_text.trim().is_empty();
                 if &existing.source.domain_hint == domain_id
                     && (existing.source.content_hash == record.content_hash
-                        || retained_pdf.is_some())
+                        || retained_pdf.is_some()
+                        || retain_gmail_body)
                 {
                     results.push(IngestResult {
                         source_id: existing.source.id.clone(),

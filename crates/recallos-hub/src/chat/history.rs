@@ -67,6 +67,7 @@ pub(super) struct CompletedTurn {
     pub node_ids: Vec<String>,
     pub file: Option<[u8; 32]>,
     pub turn: ChatTurn,
+    pub retrieval: Option<super::retrieval::Intent>,
 }
 
 impl History {

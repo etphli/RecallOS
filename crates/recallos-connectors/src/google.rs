@@ -6,6 +6,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
 use url::Url;
 
+mod gmail;
+
 use crate::{
     ApiClient, ConnectorSync, Error, IngestedRecord, MAX_FILE_BYTES, Result, Scope, SyncResult,
     document, fields, http::MAX_PAGES, id, list, string,
@@ -71,7 +73,7 @@ impl Google {
         folder_domains: BTreeMap<String, String>,
     ) -> Result<Self> {
         Ok(Self {
-            api: ApiClient::new(base, token)?,
+            api: ApiClient::new(base, token)?.with_google_errors(),
             scope,
             service,
             folder_domains,
@@ -309,62 +311,6 @@ impl Google {
         Ok(result)
     }
 
-    async fn gmail(&self) -> Result<SyncResult> {
-        let mut url = self.api.endpoint(&["users", "me", "threads"])?;
-        url.query_pairs_mut().append_pair("maxResults", "100");
-        let (threads, _) = self.pages(url, "threads").await?;
-        let mut result = SyncResult::default();
-        for ref_thread in threads {
-            let thread_id = id(&ref_thread, "id")?;
-            let mut url = self.api.endpoint(&["users", "me", "threads", &thread_id])?;
-            url.query_pairs_mut().append_pair("format", "full");
-            let thread = match self.api.json(url).await {
-                Ok(thread) => thread,
-                Err(Error::Http(404)) => {
-                    result.warnings += 1;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            let messages = list(&thread, "messages")?;
-            let mut subject = "";
-            let mut body = String::new();
-            let mut envelope = Vec::new();
-            for message in messages {
-                let payload = &message["payload"];
-                let headers = list(payload, "headers")?;
-                let header = |key: &str| {
-                    headers
-                        .iter()
-                        .find(|header| string(header, "name").eq_ignore_ascii_case(key))
-                        .map(|header| string(header, "value"))
-                        .unwrap_or_default()
-                };
-                if subject.is_empty() {
-                    subject = header("Subject");
-                }
-                let text = gmail_text(payload, 0)?;
-                body.push_str(if text.is_empty() {
-                    string(message, "snippet")
-                } else {
-                    &text
-                });
-                body.push_str("\n\n");
-                envelope.push(serde_json::json!({
-                    "id": message["id"], "from": header("From"), "to": header("To"),
-                    "date": header("Date"), "labels": message["labelIds"],
-                }));
-            }
-            let mut record = self.record(&thread, "email", subject, "")?;
-            record.raw_text = body;
-            record
-                .properties
-                .insert("messages".into(), Value::Array(envelope));
-            result.push(record)?;
-        }
-        Ok(result)
-    }
-
     async fn calendar(&self, cursor: Option<&str>) -> Result<SyncResult> {
         let (events, last) = match self.calendar_pages(cursor).await {
             Err(Error::Http(410)) if cursor.is_some() => self.calendar_pages(None).await?,
@@ -418,7 +364,7 @@ impl ConnectorSync for Google {
     async fn sync(&self, cursor: Option<&str>) -> Result<SyncResult> {
         match self.service {
             GoogleService::Drive => self.drive(cursor).await,
-            GoogleService::Gmail => self.gmail().await,
+            GoogleService::Gmail => self.gmail(cursor).await,
             GoogleService::Calendar => self.calendar(cursor).await,
         }
     }

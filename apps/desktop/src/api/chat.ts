@@ -4,10 +4,10 @@ import { toHubError } from "./transport";
 
 export type ChatHost = "local" | "hub";
 export type ChatSpeed = "standard" | "fast";
-export type ChatExecution = { host: ChatHost; model?: string; speed: ChatSpeed };
+export type ChatExecution = { host: ChatHost; model?: string; speed: ChatSpeed; effort?: string };
 export type ChatCatalog = {
   default_model: string;
-  models: { id: string; label: string; supports_fast: boolean }[];
+  models: { id: string; label: string; supports_fast: boolean; reasoning_efforts?: string[] }[];
 };
 
 export async function getChatModels(host: ChatHost): Promise<ChatCatalog> {
@@ -30,7 +30,16 @@ export type ChatRequest = {
 
 type PreviousTurn = { id: string; pending_graph?: boolean; pending_file?: boolean };
 
+export type ChatConnector = {
+  id: string;
+  indexed_sources: number;
+  worker_status?: "offline" | "connected" | "sign_in_needed" | "last_sync_failed" | "ready";
+  can_sync: boolean;
+  sync_device?: string;
+};
+
 export type ChatEvent =
+  | { type: "connector_context"; connectors: ChatConnector[] }
   | { type: "progress"; text: string }
   | { type: "summary_delta"; text: string }
   | { type: "text_delta"; text: string }

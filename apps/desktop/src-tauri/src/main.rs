@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browser_sign_in;
 mod cache;
 mod chat;
 mod connection;
@@ -7,6 +8,8 @@ mod credentials;
 mod edits;
 mod export_import;
 mod local_files;
+mod pi_browser;
+mod power;
 mod t3_search;
 mod transport;
 mod watch_store;
@@ -98,7 +101,11 @@ async fn open_source_url(url: String) -> Result<()> {
 #[tauri::command]
 async fn open_pi_viewer(port: Option<std::num::NonZeroU16>) -> Result<()> {
     let port = port.map_or(16081, std::num::NonZeroU16::get);
-    open::that_detached(format!("http://127.0.0.1:{port}/vnc.html")).map_err(|_| {
+    let url = format!("http://127.0.0.1:{port}/vnc.html");
+    if !pi_browser::viewer_ready(&url).await {
+        return Err(Error::new("pi_viewer_waiting", "Unlock the Pi vault in Terminal. Open the viewer when Terminal says the workspace is ready."));
+    }
+    open::that_detached(url).map_err(|_| {
         Error::new(
             "pi_viewer",
             "Could not open the Pi viewer in the system browser.",
@@ -155,11 +162,15 @@ fn main() {
             watches::sync_standard_folders,
             watches::list_file_watches,
             t3_search::search_t3_threads,
+            t3_search::list_t3_projects,
             watches::stop_file_watch,
+            watches::update_file_watch,
+            watches::reveal_watched_file,
             autostart_status,
             set_autostart,
             edits::pick_edit_file,
             edits::preview_file_edit,
+            edits::chat_auto_apply,
             edits::apply_file_edit,
             edits::undo_file_edit,
             export_import::import_provider_export,
@@ -167,6 +178,11 @@ fn main() {
             chat::stream_chat,
             chat::cancel_chat,
             open_pi_viewer,
+            pi_browser::start_pi_browser,
+            pi_browser::pi_browser_sign_ins,
+            browser_sign_in::connect_google,
+            browser_sign_in::google_client_setup,
+            browser_sign_in::connect_notion,
             open_source_url,
         ])
         .setup(|app| {
@@ -260,8 +276,17 @@ fn bundled_main_webview_can_run_local_connector_commands() {
     for command in [
         "sync_standard_folders",
         "start_file_watch",
+        "update_file_watch",
+        "reveal_watched_file",
+        "chat_auto_apply",
         "search_t3_threads",
+        "list_t3_projects",
         "import_provider_export",
+        "start_pi_browser",
+        "pi_browser_sign_ins",
+        "connect_google",
+        "google_client_setup",
+        "connect_notion",
     ] {
         assert!(
             acl.resolve_access(command, "main", "main", &Origin::Local)

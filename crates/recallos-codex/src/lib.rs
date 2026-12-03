@@ -48,6 +48,8 @@ pub struct ChatOptions {
     pub model: Option<String>,
     #[serde(default)]
     pub speed: ChatSpeed,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +57,8 @@ pub struct ChatModel {
     pub id: String,
     pub label: String,
     pub supports_fast: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +104,8 @@ pub struct ProposalRequest {
     pub edges: Vec<ContextEdge>,
     #[serde(default)]
     pub sources: Vec<SourceExcerpt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<ChatWorkspace>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document: Option<SelectedDocument>,
 }
@@ -128,7 +134,39 @@ pub struct ContextEdge {
 pub struct SourceExcerpt {
     pub id: String,
     pub domain_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub connector: String,
     pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatWorkspace {
+    pub can_edit_graph: bool,
+    pub connectors: Vec<ChatConnector>,
+    pub requested_connectors: Vec<String>,
+    #[serde(default)]
+    pub search_exhausted: bool,
+    #[serde(default)]
+    pub automated_mail: bool,
+}
+
+impl ChatWorkspace {
+    pub fn requested(&self) -> impl Iterator<Item = &ChatConnector> {
+        self.connectors
+            .iter()
+            .filter(|connector| self.requested_connectors.contains(&connector.id))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatConnector {
+    pub id: String,
+    pub indexed_sources: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_status: Option<String>,
+    pub can_sync: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync_device: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +226,7 @@ mod tests {
         let options = ChatOptions {
             model: Some("quick".into()),
             speed: ChatSpeed::Fast,
+            effort: None,
         };
         assert_eq!(
             serde_json::to_value(options).unwrap(),

@@ -84,6 +84,22 @@ pub struct SearchResult {
     pub sources: Vec<Source>,
 }
 
+pub struct SourceLookup<'a> {
+    pub connector: &'a str,
+    pub kinds: &'a [&'a str],
+    pub topic: &'a str,
+    pub repository: Option<&'a str>,
+    pub automated_mail: bool,
+    pub after: Option<&'a SourcePageAfter>,
+    pub limit: usize,
+}
+
+#[derive(Clone)]
+pub struct SourcePageAfter {
+    pub created_at: String,
+    pub id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Operation {

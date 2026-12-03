@@ -26,9 +26,9 @@ describe("parsePresets", () => {
 });
 
 describe("buildCatalog", () => {
-  it("adds presets as exported-file sources", () => {
+  it("keeps Notion exports available alongside browser sign-in", () => {
     const entry = buildCatalog([preset()]).find((e) => e.id === "notion")!;
-    expect(entry.coverage).toEqual(["export"]);
+    expect(entry.coverage).toEqual(["sync", "export"]);
     expect(entry.preset?.examplePath).toBe("/var/lib/recallos-notion/inbox/notion.zip");
     expect(entry.docsUrl).toBe("https://www.notion.so/help/export-your-content");
   });
@@ -81,7 +81,7 @@ describe("search and filters", () => {
   it("counts sources that offer both sync and export in each", () => {
     const counts = coverageCounts(entries);
     expect(counts.all).toBe(entries.length);
-    expect(counts.sync + counts.export + counts.folder).toBe(entries.length + 2);
+    expect(counts.sync + counts.export + counts.folder).toBe(entries.length + 3);
   });
   it("groups by category with Other last", () => {
     const groups = byCategory([...entries, unknownEntry("mystery")]);

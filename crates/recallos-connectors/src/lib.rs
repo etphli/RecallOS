@@ -4,6 +4,7 @@ pub mod github;
 pub mod google;
 pub mod imports;
 pub mod microsoft;
+pub mod notion;
 pub mod organato;
 pub mod provider_exports;
 
@@ -29,6 +30,10 @@ pub enum Error {
     GitHubRepositories,
     #[error("upstream returned HTTP {0}")]
     Http(u16),
+    #[error("provider rate limit reached (retry after {0}s)")]
+    RateLimited(u64),
+    #[error("the Google API is disabled for the OAuth project")]
+    GoogleApiDisabled,
     #[error("request timed out or failed")]
     Transport,
     #[error(
@@ -136,6 +141,8 @@ pub struct SyncResult {
     pub next_cursor: Option<String>,
     pub warnings: usize,
     pub warning_message: Option<String>,
+    pub follow_up_seconds: Option<u64>,
+    pub retry_after_seconds: Option<u64>,
     bytes: usize,
     positions: HashMap<String, (usize, usize)>,
 }

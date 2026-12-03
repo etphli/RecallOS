@@ -27,6 +27,7 @@ pub(crate) struct Desktop {
 
 pub(crate) struct Hub {
     pub origin: Url,
+    pub pairing_id: Uuid,
     pub authorization: HeaderValue,
     pub stopped: CancellationToken,
     pub watches: Watches,
@@ -178,6 +179,7 @@ impl Hub {
         let watches = Watches::new(data_dir, profile, &stopped);
         Ok(Self {
             origin,
+            pairing_id: profile.id,
             authorization,
             stopped,
             watches,
@@ -196,6 +198,10 @@ impl Hub {
         self.watches.forget();
         self.state.lock().await.cache = None;
         let _ = std::fs::remove_file(&self.cache_path);
+        let _ = std::fs::remove_file(
+            self.cache_path
+                .with_file_name(format!("pi-browser-{}.json", self.pairing_id)),
+        );
     }
 
     pub async fn probe(&self, client: &Client) -> Result<Scope> {

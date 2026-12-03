@@ -62,10 +62,15 @@ try {
   const page = await browser.newPage();
   const dispatched = [];
   let localLoads = 0;
+  let autoApply = false;
   await page.exposeFunction("fixtureIPC", async (name, args) => {
     if (name === "connection_info") return { url: origin, status: "online" };
     if (name === "hub_request") return { data: await request(args.method, args.path, args.body), offline: false };
     if (name === "autostart_status") return false;
+    if (name === "chat_auto_apply") {
+      if (args?.enable !== undefined) autoApply = args.enable;
+      return autoApply;
+    }
     if (name === "get_chat_models") {
       if (args.host === "hub") return request("GET", "/v1/chat/models");
       if (!localLoads++) throw new Error("Codex is not signed in on this computer.");
@@ -73,10 +78,10 @@ try {
     }
     if (name === "stream_chat") {
       assert.match(args.id, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
-      const { message, nodeIds, domains, previousTurns, host, model, speed } = args.request;
+      const { message, nodeIds, domains, previousTurns, host, model, speed, effort } = args.request;
       assert.equal(host, "hub");
-      dispatched.push({ model, speed });
-      return request("POST", "/v1/chat/stream", { message, node_ids: nodeIds, domains, previous_turns: previousTurns, options: { model, speed } });
+      dispatched.push({ model, speed, effort });
+      return request("POST", "/v1/chat/stream", { message, node_ids: nodeIds, domains, previous_turns: previousTurns, options: { model, speed, effort } });
     }
     throw new Error("Unexpected native command: " + name);
   });
@@ -111,6 +116,19 @@ try {
     active: item.hasAttribute("data-active"), id: item.id,
   })));
   const turnsSent = () => page.$$eval(".msg-user", items => items.length);
+  const checkComposer = async () => {
+    const composer = await page.$(".composer-inner");
+    assert.ok(composer);
+    const bounds = await composer.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      const send = element.querySelector(".composer-send").getBoundingClientRect();
+      const attach = element.querySelector(".composer-attach").getBoundingClientRect();
+      return { trailing: box.right - send.right, rowOffset: Math.abs(send.bottom - attach.bottom) };
+    });
+    assert.ok(bounds.trailing > 0 && bounds.trailing < 13, "Send stays at the right edge");
+    assert.ok(bounds.rowOffset < 9, "Attach and Send stay on the same row");
+    if (process.env.CHAT_COMPOSER_SCREENSHOT) await composer.screenshot({ path: process.env.CHAT_COMPOSER_SCREENSHOT });
+  };
   async function openPicker() {
     await page.click(trigger);
     await page.waitForSelector(search);
@@ -169,22 +187,26 @@ try {
   assert.equal(await turnsSent(), 0, "Enter in the picker sent nothing");
   await openPicker();
   await page.click(panel + ' button::-p-text(Fast)');
+  await page.click(panel + ' button::-p-text(High)');
   assert.equal(await page.$eval(panel + ' button::-p-text(Fast)', button => button.getAttribute("aria-pressed")), "true");
   await closeWithEscape();
   assert.equal(await label(), "Model: Fixture Fast, Fast speed, on Paired hub");
   await page.click("button.conn");
   await page.waitForFunction(() => document.querySelectorAll("fieldset select")[1]?.value === "fixture-fast");
   const settings = await page.$$("fieldset select");
-  assert.equal(settings.length, 3);
-  await settings[2].select("standard");
-  await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-label")?.includes("Standard speed"), {}, trigger);
+  assert.equal(settings.length, 4);
+  await settings[1].select("fixture");
+  await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-label") === "Model: Fixture, Standard speed, on Paired hub", {}, trigger);
+  await settings[1].select("fixture-fast");
   await settings[2].select("fast");
+  await settings[3].select("high");
   await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-label")?.includes("Fixture Fast, Fast speed"), {}, trigger);
   await page.click("button.conn");
   // Pointer-down outside closes without moving focus.
   await openPicker();
   await page.click(".chat-intro h1");
   await page.waitForSelector(panel, { hidden: true });
+  await checkComposer();
   timings.keyboard = performance.now() - started;
 
   await page.reload({ waitUntil: "networkidle0" });
@@ -199,6 +221,7 @@ try {
   await page.type(message, "Draft a title");
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.body.innerText.includes("Proposed title"));
+  assert.match(await page.$eval(".reasoning[open]", block => block.innerText), /Reviewing one note/);
   await openPicker();
   await page.keyboard.press("Home");
   await page.keyboard.press("Enter");
@@ -215,7 +238,17 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('[aria-label="Proposed graph edit"]')].some(card =>
     card.textContent.includes("School note") && card.textContent.includes("Short")));
   assert.equal((await request("GET", "/v1/nodes/" + node)).node.title, "School note");
-  assert.deepEqual(dispatched, [{ model: "fixture-fast", speed: "fast" }, { model: "fixture", speed: "standard" }]);
+  assert.deepEqual(dispatched, [{ model: "fixture-fast", speed: "fast", effort: "high" }, { model: "fixture", speed: "standard", effort: undefined }]);
+  await page.click('label.chat-auto-apply input');
+  await page.waitForFunction(() => document.querySelector("label.chat-auto-apply input").checked);
+  await page.type(message, "Automatically apply the title");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".chat-markdown strong");
+  await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent === "Undo"));
+  assert.equal((await request("GET", "/v1/nodes/" + node)).node.title, "Proposed title");
+  await page.click("button::-p-text(Undo)");
+  await page.waitForFunction(() => document.body.innerText.includes("Undone"));
+  assert.equal((await request("GET", "/v1/nodes/" + node)).node.title, "School note");
 
   // 390 px touch: the popover fits, and taps choose the model and speed.
   started = performance.now();
@@ -240,10 +273,10 @@ try {
   await page.tap(".chat-intro h1");
   await page.waitForSelector(panel, { hidden: true });
   assert.equal(await label(), "Model: Fixture Fast, Fast speed, on Paired hub");
-  assert.equal(dispatched.length, 2, "Touch selection sent nothing");
+  assert.equal(dispatched.length, 3, "Touch selection sent nothing");
   timings.touch = performance.now() - started;
   console.log("Picker timings (ms):", Object.fromEntries(Object.entries(timings).map(([key, value]) => [key, Math.round(value)])));
-  console.log("Chat follow-up passed with the selected model and speed on both turns, including after reload.");
+  console.log("Chat passed with persisted model and reasoning choices, Markdown, and an automatically applied and undone graph edit.");
 } finally {
   await browser?.close();
   if (ui) await new Promise(resolve => ui.httpServer.close(resolve));

@@ -19,6 +19,7 @@ pub struct ApiClient {
     base: Url,
     token: Option<String>,
     headers: HeaderMap,
+    google_errors: bool,
 }
 
 impl ApiClient {
@@ -61,11 +62,17 @@ impl ApiClient {
             token,
             client: client()?,
             headers: HeaderMap::new(),
+            google_errors: false,
         })
     }
 
     pub(crate) fn with_headers(mut self, headers: HeaderMap) -> Self {
         self.headers = headers;
+        self
+    }
+
+    pub(crate) fn with_google_errors(mut self) -> Self {
+        self.google_errors = true;
         self
     }
 
@@ -116,6 +123,9 @@ impl ApiClient {
             .await
             .map_err(|_| Error::Transport)?;
         let headers = response.headers().clone();
+        if self.google_errors && response.status().as_u16() == 403 {
+            return Err(google_forbidden(response).await);
+        }
         let bytes = response_bytes(response, max).await?;
         Ok((headers, bytes))
     }
@@ -130,6 +140,35 @@ impl ApiClient {
 
     pub(crate) async fn json(&self, url: Url) -> Result<Value> {
         Ok(self.json_with_headers(url).await?.1)
+    }
+
+    pub(crate) async fn retry_limited_json(
+        &self,
+        method: Method,
+        url: Url,
+        document: Option<&Value>,
+    ) -> Result<Value> {
+        self.check_url(&url)?;
+        for attempt in 0..3 {
+            let mut request = self
+                .request(method.clone(), url.clone())
+                .headers(self.headers.clone());
+            if let Some(body) = document {
+                request = request.json(body);
+            }
+            let response = request.send().await.map_err(|_| Error::Transport)?;
+            if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS || attempt == 2 {
+                return serde_json::from_slice(&response_bytes(response, MAX_JSON).await?)
+                    .map_err(|_| Error::Format);
+            }
+            let seconds = retry_seconds(response.headers(), 1);
+            if seconds > 30 {
+                return Err(Error::RateLimited(seconds));
+            }
+            drop(response);
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+        }
+        Err(Error::RateLimited(60))
     }
 
     async fn json_with_headers(&self, url: Url) -> Result<(HeaderMap, Value)> {
@@ -205,10 +244,64 @@ pub(crate) fn client() -> Result<Client> {
         .map_err(|_| Error::Configuration)
 }
 
-pub(crate) async fn response_bytes(mut response: Response, max: usize) -> Result<Vec<u8>> {
+fn retry_seconds(headers: &HeaderMap, default: u64) -> u64 {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            value.parse().ok().or_else(|| {
+                let retry_at = httpdate::parse_http_date(value).ok()?;
+                let delay = retry_at
+                    .duration_since(std::time::SystemTime::now())
+                    .unwrap_or_default();
+                Some(delay.as_secs() + u64::from(delay.subsec_nanos() != 0))
+            })
+        })
+        .unwrap_or(default)
+}
+
+async fn google_forbidden(response: Response) -> Error {
+    let retry = retry_seconds(response.headers(), 60);
+    let Ok(bytes) = bounded_bytes(response, 64 * 1024).await else {
+        return Error::Http(403);
+    };
+    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+        return Error::Http(403);
+    };
+    for key in ["details", "errors"] {
+        for item in body["error"][key].as_array().into_iter().flatten() {
+            match item["reason"].as_str() {
+                Some(
+                    "userRateLimitExceeded"
+                    | "rateLimitExceeded"
+                    | "RATE_LIMIT_EXCEEDED"
+                    | "QUOTA_EXCEEDED"
+                    | "dailyLimitExceeded",
+                ) => return Error::RateLimited(retry),
+                Some("SERVICE_DISABLED" | "accessNotConfigured") => {
+                    return Error::GoogleApiDisabled;
+                }
+                Some("ACCESS_TOKEN_SCOPE_INSUFFICIENT" | "insufficientPermissions") => {
+                    return Error::Reauth;
+                }
+                _ => {}
+            }
+        }
+    }
+    Error::Http(403)
+}
+
+pub(crate) async fn response_bytes(response: Response, max: usize) -> Result<Vec<u8>> {
+    if response.status().as_u16() == 429 {
+        return Err(Error::RateLimited(retry_seconds(response.headers(), 60)));
+    }
     if !response.status().is_success() {
         return Err(Error::Http(response.status().as_u16()));
     }
+    bounded_bytes(response, max).await
+}
+
+async fn bounded_bytes(mut response: Response, max: usize) -> Result<Vec<u8>> {
     if response
         .content_length()
         .is_some_and(|length| length > max as u64)

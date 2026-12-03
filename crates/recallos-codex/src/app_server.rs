@@ -1,4 +1,7 @@
-use std::{collections::VecDeque, process::Stdio};
+use std::{
+    collections::{HashSet, VecDeque},
+    process::Stdio,
+};
 
 use serde::Serialize;
 use serde_json::{Value, json, value::RawValue};
@@ -7,7 +10,7 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout, Command},
 };
 
-use crate::{ChatSpeed, CodexError, CodexEvent, message_stream::MessageStream};
+use crate::{ChatOptions, ChatSpeed, CodexError, CodexEvent, message_stream::MessageStream};
 
 impl ChatSpeed {
     pub(crate) fn service_tier(self) -> &'static str {
@@ -62,7 +65,7 @@ impl AppServer {
         instructions: &str,
         input: &str,
         schema: &RawValue,
-        speed: Option<ChatSpeed>,
+        options: Option<&ChatOptions>,
     ) -> Result<(String, String), CodexError> {
         let thread = self
             .call(
@@ -95,13 +98,20 @@ impl AppServer {
             summary: &'static str,
             #[serde(skip_serializing_if = "Option::is_none")]
             service_tier_for_turn: Option<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            effort: Option<&'a str>,
         }
         let params = TurnParams {
             thread_id: &thread_id,
             input: json!([{ "type": "text", "text": input }]),
             output_schema: schema,
-            summary: "auto",
-            service_tier_for_turn: speed.map(ChatSpeed::service_tier),
+            summary: if options.is_some() {
+                "detailed"
+            } else {
+                "auto"
+            },
+            service_tier_for_turn: options.map(|options| options.speed.service_tier()),
+            effort: options.and_then(|options| options.effort.as_deref()),
         };
         let result = self.call("turn/start", params).await?;
         let turn_id = result["turn"]["id"]
@@ -121,6 +131,7 @@ impl AppServer {
         let mut streamed_item = None;
         let mut emitted = String::new();
         let mut answer = None;
+        let mut streamed_summaries = HashSet::new();
         let mut bytes = 0;
         loop {
             let event = match self.queued.pop_front() {
@@ -147,6 +158,9 @@ impl AppServer {
                 "item/reasoning/summaryTextDelta" => {
                     if let Some(delta) = params["delta"].as_str().filter(|text| !text.is_empty()) {
                         count_bytes(&mut bytes, delta)?;
+                        if let Some(id) = params["itemId"].as_str() {
+                            streamed_summaries.insert(id.to_owned());
+                        }
                         emit(CodexEvent::ReasoningSummaryDelta(delta.to_owned()));
                     }
                 }
@@ -168,6 +182,22 @@ impl AppServer {
                 }
                 "item/completed" => {
                     let item = &params["item"];
+                    if item["type"] == "reasoning"
+                        && item["id"]
+                            .as_str()
+                            .is_some_and(|id| !streamed_summaries.contains(id))
+                    {
+                        if let Some(summary) = item["summary"].as_array() {
+                            for part in summary
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                count_bytes(&mut bytes, part)?;
+                                emit(CodexEvent::ReasoningSummaryDelta(format!("\n\n{part}")));
+                            }
+                        }
+                    }
                     if item["type"] == "agentMessage"
                         && item["phase"] != "commentary"
                         && item["phase"] != "partial_answer"
@@ -270,13 +300,18 @@ case "$turn" in
   *'"outputSchema":{"properties":{"op":{},"confidence":{}}}'*) ;;
   *) exit 1 ;;
 esac
+case "$turn" in
+  *'"summary":"detailed"'*'"effort":"high"'*) ;;
+  *) exit 1 ;;
+esac
 printf '%s\n' '{"id":3,"result":{"turn":{"id":"turn-1"}}}'
-printf '%s\n' '{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"thread-1","turnId":"turn-1","delta":"Checking the note."}}'
+printf '%s\n' '{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"live-summary","delta":"Checking the note."}}'
 printf '%s\n' '{"method":"item/reasoning/textDelta","params":{"threadId":"thread-1","turnId":"turn-1","delta":"PRIVATE"}}'
 printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"answer","delta":"{\"message\": \"Hello"}}'
 while [ ! -e "$1" ]; do sleep 0.01; done
 printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"answer","delta":" there!\",\"operations\":[],\"replacement_text\":null}"}}'
-printf '%s\n' '{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"reasoning","content":["PRIVATE"]}}}'
+printf '%s\n' '{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"id":"live-summary","type":"reasoning","summary":["Checking the note."],"content":["PRIVATE"]}}}'
+printf '%s\n' '{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"id":"completed-summary","type":"reasoning","summary":["Found matching evidence."],"content":["PRIVATE"]}}}'
 printf '%s\n' '{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","phase":"final_answer","text":"{\"message\": \"Hello there!\",\"operations\":[],\"replacement_text\":null}"}}}'
 printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}'
 "#).arg("fixture").arg(&ack);
@@ -288,7 +323,10 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-1","turn"
                 "Say hello",
                 "Fixture",
                 serde_json::from_str(r#"{"properties":{"op":{},"confidence":{}}}"#).unwrap(),
-                None,
+                Some(&ChatOptions {
+                    effort: Some("high".into()),
+                    ..Default::default()
+                }),
             )
             .await
             .unwrap();
@@ -323,6 +361,10 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-1","turn"
         assert_eq!(
             serde_json::from_str::<Value>(&raw).unwrap()["message"],
             text
+        );
+        assert_eq!(
+            recv.try_recv().unwrap(),
+            CodexEvent::ReasoningSummaryDelta("\n\nFound matching evidence.".into())
         );
         assert!(recv.try_recv().is_err());
     }

@@ -17,8 +17,8 @@ use zeroize::Zeroizing;
 
 use crate::{with_client, Authenticated, Hub, HubResult, Incoming, Outcome, Problem};
 
-const PROVIDERS: [&str; 8] = [
-    "organato", "canvas", "github", "gdrive", "gmail", "gcal", "outlook", "onenote",
+const PROVIDERS: [&str; 9] = [
+    "organato", "canvas", "github", "gdrive", "gmail", "gcal", "outlook", "onenote", "notion",
 ];
 
 pub(crate) struct ManagedConnectors {
@@ -37,6 +37,8 @@ pub(crate) struct Connection {
     base_url: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     needs_reconnect: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    browser_signin: bool,
 }
 
 #[derive(Deserialize)]
@@ -45,16 +47,47 @@ struct Input {
     client_id: String,
     domain_id: String,
     base_url: Option<String>,
-    #[serde(deserialize_with = "read_credential")]
-    credential: Zeroizing<String>,
+    #[serde(default, deserialize_with = "read_optional_credential")]
+    credential: Option<Zeroizing<String>>,
+    browser_oauth: Option<BrowserOAuth>,
     #[serde(default)]
     reconnect: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserOAuth {
+    client_id: String,
+    #[serde(deserialize_with = "read_credential")]
+    client_secret: Zeroizing<String>,
+    #[serde(deserialize_with = "read_credential")]
+    refresh_token: Zeroizing<String>,
 }
 
 fn read_credential<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Zeroizing<String>, D::Error> {
     String::deserialize(deserializer).map(Zeroizing::new)
+}
+
+fn read_optional_credential<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Zeroizing<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(|value| value.map(Zeroizing::new))
+}
+
+fn valid_secret(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 16 * 1024
+        && value.bytes().all(|byte| (33..127).contains(&byte))
+}
+
+fn supports_client(connector: &str, id: &str) -> bool {
+    match connector {
+        "gdrive" | "gmail" | "gcal" => id.ends_with(".apps.googleusercontent.com"),
+        "notion" => id.len() == 36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'),
+        _ => false,
+    }
 }
 
 pub(crate) async fn connect(
@@ -66,7 +99,7 @@ pub(crate) async fn connect(
     if !PROVIDERS.contains(&connector.as_str()) {
         return Err(Error::Invalid("This source uses a file or folder").into());
     }
-    let input: Input = request.json(24 * 1024).await?;
+    let input: Input = request.json(48 * 1024).await?;
     let managed = hub.managed_connectors.clone().ok_or(Error::NotFound(
         "Quick setup is unavailable on this hub. Upgrade the hub or use Advanced setup.",
     ))?;
@@ -76,12 +109,15 @@ pub(crate) async fn connect(
         if client.id != input.client_id || !client.allowed_domains.contains(&input.domain_id) {
             return Err(Error::Forbidden("The pairing or destination domain changed").into());
         }
-        let token = input.credential.trim();
-        if token.is_empty()
-            || token.len() > 16 * 1024
-            || token.bytes().any(|byte| !(33..127).contains(&byte))
-        {
-            return Err(Error::Invalid("Paste a valid API key or access token").into());
+        match (&input.credential, &input.browser_oauth) {
+            (Some(token), None) if valid_secret(token.trim()) => {}
+            (None, Some(auth))
+                if supports_client(&connector, &auth.client_id)
+                    && input.base_url.is_none()
+                    && valid_secret(&auth.client_id)
+                    && valid_secret(&auth.client_secret)
+                    && valid_secret(&auth.refresh_token) => {}
+            _ => return Err(Error::Invalid("Supply one supported provider credential").into()),
         }
         let (connection, domains) = managed.save(store, client, connector, input)?;
         Ok(Outcome::json(connection)?.domains(Some(domains)))
@@ -238,9 +274,13 @@ impl ManagedConnectors {
             source,
         };
         let secrets = open_secrets(&config)?;
-        secrets
-            .write(&token_file, input.credential.trim().as_bytes())
-            .map_err(storage_error)?;
+        if let Some(auth) = &input.browser_oauth {
+            configure_oauth(&mut config, auth, &secrets)?;
+        } else if let Some(token) = &input.credential {
+            secrets
+                .write(&token_file, token.trim().as_bytes())
+                .map_err(storage_error)?;
+        }
         issue_worker(db, admin, &mut config, &secrets)?;
 
         let result = connection(&config, false);
@@ -305,12 +345,43 @@ impl ManagedConnectors {
             require_domains(client, &domains)?;
         }
 
+        if let Some(auth) = &input.browser_oauth {
+            let mut updated = config.clone();
+            configure_oauth(&mut updated, auth, &secrets)?;
+            match worker_client {
+                None => issue_worker(db, admin, &mut updated, &secrets)?,
+                Some(client) => {
+                    if !hub_token_valid {
+                        rotate_credential(db, admin, &client.id, config)?;
+                    }
+                    persist_config(&updated)?;
+                }
+            }
+            let result = connection(&updated, false);
+            let paths = updated.credential_paths();
+            let retired = config
+                .credential_paths()
+                .into_iter()
+                .skip(1)
+                .filter(|path| !paths.contains(path))
+                .collect::<Vec<_>>();
+            worker.send_replace(Arc::new(updated));
+            for old in retired {
+                let _ = fs::remove_file(old);
+            }
+            return Ok((result, domains));
+        }
+
         let credential_paths = config.credential_paths();
         let [_, token_file] = credential_paths.as_slice() else {
-            return Err(Problem::internal());
+            return Err(Error::Invalid("Use browser sign-in to update this connection").into());
         };
         let current_token = Zeroizing::new(secrets.read(token_file).map_err(storage_error)?);
-        let token = input.credential.trim();
+        let token = input
+            .credential
+            .as_ref()
+            .ok_or_else(Problem::internal)?
+            .trim();
         if hub_token_valid && changed_address.is_none() && token == current_token.as_str() {
             return Ok((connection(config, false), domains));
         }
@@ -370,6 +441,47 @@ fn open_secrets(config: &Config) -> HubResult<Secrets> {
         .as_deref()
         .ok_or_else(Problem::internal)?;
     Secrets::open(Some(key)).map_err(storage_error)
+}
+
+fn configure_oauth(config: &mut Config, auth: &BrowserOAuth, secrets: &Secrets) -> HubResult<()> {
+    let mut digest = Sha256::new();
+    for part in [
+        auth.client_id.as_str(),
+        auth.client_secret.as_str(),
+        auth.refresh_token.as_str(),
+    ] {
+        digest.update(part);
+        digest.update([0]);
+    }
+    let version = format!("{:x}", digest.finalize());
+    let client_secret_file = config.state_dir.join(format!("oauth-client-{version}"));
+    let refresh_token_file = config.state_dir.join(format!("oauth-refresh-{version}"));
+    let credential = Credential::OAuth {
+        client_id: auth.client_id.clone(),
+        client_secret_file: Some(client_secret_file.clone()),
+        tenant: None,
+        refresh_token_file: refresh_token_file.clone(),
+    };
+    let existing = match &mut config.source {
+        Source::Gdrive { credential, .. }
+        | Source::Gmail { credential }
+        | Source::Gcal { credential }
+        | Source::Notion { credential } => credential,
+        _ => return Err(Problem::internal()),
+    };
+    // A replay for the current grant must preserve a refresh token rotated by the worker.
+    if matches!(existing, Credential::OAuth { refresh_token_file: current, .. } if *current == refresh_token_file)
+    {
+        return Ok(());
+    }
+    secrets
+        .write(&client_secret_file, auth.client_secret.as_bytes())
+        .map_err(storage_error)?;
+    secrets
+        .write(&refresh_token_file, auth.refresh_token.as_bytes())
+        .map_err(storage_error)?;
+    *existing = credential;
+    Ok(())
 }
 
 fn hub_credential(db: &Store, config: &Config) -> HubResult<Client> {
@@ -478,6 +590,19 @@ fn connection(config: &Config, needs_reconnect: bool) -> Connection {
         domain_id: config.domain.clone(),
         base_url: source_address(&config.source).map(str::to_owned),
         needs_reconnect,
+        browser_signin: matches!(
+            &config.source,
+            Source::Gdrive {
+                credential: Credential::OAuth { .. },
+                ..
+            } | Source::Gmail {
+                credential: Credential::OAuth { .. }
+            } | Source::Gcal {
+                credential: Credential::OAuth { .. }
+            } | Source::Notion {
+                credential: Credential::OAuth { .. }
+            }
+        ),
     }
 }
 
@@ -513,6 +638,9 @@ fn provider(connector: &str, url: Option<&str>, token_file: PathBuf) -> HubResul
             credential: token(),
         },
         "gcal" => Source::Gcal {
+            credential: token(),
+        },
+        "notion" => Source::Notion {
             credential: token(),
         },
         "outlook" => Source::OutlookGraph {
