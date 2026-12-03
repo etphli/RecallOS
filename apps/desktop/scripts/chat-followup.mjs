@@ -65,6 +65,7 @@ try {
   let localAvailable = false;
   let paired = true;
   let hubOffline = false;
+  let dropHubOnChat = false;
   let autoApply = false;
   const pickedFile = { fileId: "fixture-file", name: "draft.md", path: "/fixture/draft.md", text: "Old draft" };
   await page.exposeFunction("fixtureIPC", async (name, args) => {
@@ -90,6 +91,11 @@ try {
     }
     if (name === "stream_chat") {
       assert.match(args.id, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+      if (dropHubOnChat && !args.request.standalone) {
+        dropHubOnChat = false;
+        assert.equal(args.request.host, "local");
+        return { error: { code: "offline", message: "The hub is unreachable." } };
+      }
       if (args.request.standalone) {
         assert.equal(args.request.host, "local");
         assert.equal(args.request.model, "local-test");
@@ -125,6 +131,7 @@ try {
       async invoke(name, args) {
         if (name !== "stream_chat") return window.fixtureIPC(name, args);
         const events = await window.fixtureIPC(name, { id: args.id, request: args.request });
+        if (events.error) throw events.error;
         const id = args.onEvent.id;
         events.forEach((message, index) => callbacks.get(id)({ message, index }));
         callbacks.get(id)({ end: true, index: events.length });
@@ -279,9 +286,25 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes("Undone"));
   assert.equal((await request("GET", "/v1/nodes/" + node)).node.title, "School note");
 
-  // A paired user can opt out of hub context without inheriting graph Chat history.
+  // The hub can disappear after the composer last reported it was online.
   await openPicker();
   await host(await page.evaluate(() => /Mac/i.test(navigator.platform)) ? "This Mac" : "This computer");
+  await closeWithEscape();
+  await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-label")?.includes("Local fixture"), {}, trigger);
+  dropHubOnChat = true;
+  await page.type(message, "Continue when the hub drops");
+  await page.keyboard.press("Enter");
+  const fallback = await page.waitForFunction(() => {
+    const last = [...document.querySelectorAll(".msg-ai")].at(-1)?.textContent;
+    if (last?.includes("The hub is unreachable.")) return "unreachable";
+    if (last?.includes("Local Codex reply.") && last?.includes("without hub")) return "standalone";
+    return null;
+  });
+  assert.equal(await fallback.jsonValue(), "standalone", "An unreachable hub should fall back on the same turn");
+  assert.deepEqual(standaloneRequests[0].previousTurns, []);
+
+  // A paired user can opt out of hub context and continue the standalone conversation.
+  await openPicker();
   const contextToggle = await page.waitForSelector(panel + " label.model-hub-context input");
   await contextToggle.click();
   await closeWithEscape();
@@ -289,8 +312,8 @@ try {
   await page.click('label.chat-auto-apply input');
   await page.type(message, "Use local Chat while paired");
   await page.keyboard.press("Enter");
-  await page.waitForFunction(() => [...document.querySelectorAll(".chat-markdown strong")].some(el => el.textContent === "Local Codex reply."));
-  assert.deepEqual(standaloneRequests[0].previousTurns, []);
+  await page.waitForFunction(() => [...document.querySelectorAll(".chat-markdown strong")].filter(el => el.textContent === "Local Codex reply.").length === 2);
+  assert.deepEqual(standaloneRequests[1].previousTurns.map(turn => turn.id), ["standalone-1"]);
   await openPicker();
   await host("Paired hub");
   await closeWithEscape();
@@ -340,9 +363,9 @@ try {
   await page.type(message, "Edit the attached draft");
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.body.innerText.includes("New draft"));
-  assert.deepEqual(standaloneRequests[2].previousTurns.map(turn => turn.id), ["standalone-2"]);
-  assert.equal(standaloneRequests[2].fileId, pickedFile.fileId);
-  assert.equal(standaloneRequests[2].file, undefined);
+  assert.deepEqual(standaloneRequests[3].previousTurns.map(turn => turn.id), ["standalone-3"]);
+  assert.equal(standaloneRequests[3].fileId, pickedFile.fileId);
+  assert.equal(standaloneRequests[3].file, undefined);
 
   // A saved pairing with an unavailable hub and no cached graph must still open Chat.
   paired = true;
@@ -353,7 +376,7 @@ try {
   await page.type(message, "Continue while the hub is offline");
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.querySelector(".chat-markdown strong")?.textContent === "Local Codex reply.");
-  assert.equal(standaloneRequests.length, 4);
+  assert.equal(standaloneRequests.length, 5);
   console.log("Picker timings (ms):", Object.fromEntries(Object.entries(timings).map(([key, value]) => [key, Math.round(value)])));
   console.log("Chat passed with persisted model and reasoning choices, Markdown, and an automatically applied and undone graph edit.");
   console.log("Standalone Chat passed without pairing or a reachable hub, including history and a native file proposal.");

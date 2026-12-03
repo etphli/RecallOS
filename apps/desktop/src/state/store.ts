@@ -664,8 +664,8 @@ export const useStore = create<State & Actions>((set, get) => {
       const text = message.trim();
       if (!text) return;
       const { draftContext, attached: pickedFile, domains, hiddenDomains, turns, workspaceVersion } = get();
-      const standalone = execution?.standalone === true;
-      if (standalone && (!isTauri() || execution.host !== "local")) return;
+      let standalone = execution?.standalone === true;
+      if (standalone && (!isTauri() || execution?.host !== "local")) return;
       const streamer = standalone ? nativeStreamer : services.streamer;
       const attached = standalone && pickedFile?.demo ? null : pickedFile;
       const contextIds = standalone ? [] : draftContext;
@@ -673,17 +673,20 @@ export const useStore = create<State & Actions>((set, get) => {
       const id = `t${++turnSeq}`;
       const streamId = crypto.randomUUID();
       const visible = domains.map((d) => d.id).filter((d) => !hiddenDomains.has(d));
-      const previous = [];
-      for (let i = turns.length - 1; i >= 0 && previous.length < 4; i--) {
-        const earlier = turns[i];
-        if (earlier.role !== "assistant" || earlier.status !== "done" || !earlier.contextId) continue;
-        if ((earlier.execution?.standalone === true) !== standalone) continue;
-        if (earlier.fileRef && (!attached || earlier.fileRef.path !== attached.path || earlier.fileRef.text !== attached.text)) continue;
-        previous.push({
-          id: earlier.contextId,
-          pending_graph: earlier.graph?.state === "previewing" || earlier.graph?.state === "ready",
-          pending_file: earlier.file?.state === "previewing" || earlier.file?.state === "ready",
-        });
+      function previousTurns(withoutHub: boolean) {
+        const previous = [];
+        for (let i = turns.length - 1; i >= 0 && previous.length < 4; i--) {
+          const earlier = turns[i];
+          if (earlier.role !== "assistant" || earlier.status !== "done" || !earlier.contextId) continue;
+          if ((earlier.execution?.standalone === true) !== withoutHub) continue;
+          if (earlier.fileRef && (!attached || earlier.fileRef.path !== attached.path || earlier.fileRef.text !== attached.text)) continue;
+          previous.push({
+            id: earlier.contextId,
+            pending_graph: earlier.graph?.state === "previewing" || earlier.graph?.state === "ready",
+            pending_file: earlier.file?.state === "previewing" || earlier.file?.state === "ready",
+          });
+        }
+        return previous.reverse();
       }
       set((s) => ({
         turns: [
@@ -693,18 +696,21 @@ export const useStore = create<State & Actions>((set, get) => {
         ],
         attached: null,
       }));
+      const file = attached ? { fileId: attached.fileId, name: attached.name, content: demoFiles.get(attached.fileId) ?? attached.text } : undefined;
       const request: ChatInput = {
         message: text,
         execution,
         ...(contextIds.length ? { node_ids: contextIds } : {}),
         ...(!standalone && domains.length ? { domains: visible } : {}),
-        ...(attached ? { file: { fileId: attached.fileId, name: attached.name, content: demoFiles.get(attached.fileId) ?? attached.text } } : {}),
-        ...(previous.length ? { previous_turns: previous.reverse() } : {}),
+        file,
+        previous_turns: previousTurns(standalone),
       };
       let terminal = false;
+      let receivedEvent = false;
       let contextId: string | undefined;
       const onEvent = (e: ChatEvent) => {
         if ((!standalone && workspaceVersion !== get().workspaceVersion) || turn(id)?.status !== "streaming") return;
+        receivedEvent = true;
         switch (e.type) {
           case "connector_context":
             if (!standalone) patchTurn(id, () => ({ connectorContext: e.connectors }));
@@ -750,7 +756,24 @@ export const useStore = create<State & Actions>((set, get) => {
         }
       };
       try {
-        await streamer.start(streamId, request, onEvent);
+        try {
+          await streamer.start(streamId, request, onEvent);
+        } catch (error) {
+          // Paired local Chat emits graph progress before starting Codex. Only retry a failed preparation.
+          if (standalone || execution?.host !== "local" || streamer !== nativeStreamer || receivedEvent
+              || workspaceVersion !== get().workspaceVersion || turn(id)?.status !== "streaming"
+              || !(error instanceof HubError) || !["offline", "not_connected"].includes(error.code)) throw error;
+          standalone = true;
+          const localExecution: ChatExecution = { ...execution, standalone: true };
+          set((s) => ({ turns: s.turns.map((t) => {
+            if (t.id === userId && t.role === "user") return { ...t, contextIds: [], standalone: true };
+            if (t.id === id && t.role === "assistant") return { ...t, execution: localExecution, progress: ["Continuing without hub context"] };
+            return t;
+          }) }));
+          await nativeStreamer.start(streamId, {
+            message: text, file, execution: localExecution, previous_turns: previousTurns(true),
+          }, onEvent);
+        }
         if (!terminal && turn(id)?.status === "streaming") patchTurn(id, () => ({ status: "interrupted", error: "The stream ended early, so its proposed edits can't be applied." }));
       } catch (e) {
         if (e instanceof HubError && e.code === "cancelled") {
