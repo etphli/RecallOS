@@ -6,7 +6,7 @@ import { isTauri, toHubError } from "./transport";
 export type PickedFile = { fileId: string; path: string; name: string; text: string };
 export type FilePreview = { id: string; path: string; diff: string };
 export type FileApplied = { path: string; undoId: string };
-export type Watcher = { id: string; path: string; domainId: string; maxBytes: number; lastError: string | null; persistent: boolean };
+export type Watcher = { aiSorted?: boolean; id: string; path: string; domainId: string; maxBytes: number; lastError: string | null; persistent: boolean };
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
@@ -26,8 +26,8 @@ export const files = {
 export const watches = {
   list: () => call<Watcher[]>("list_file_watches"),
   /** persistent: sync existing files and continue after relaunch; otherwise watch new and changed files until quit. */
-  start: (domainId: string, opts: { maxBytes?: number; persistent?: boolean } = {}) =>
-    call<Watcher | null>("start_file_watch", { domainId, ...(opts.maxBytes ? { maxBytes: opts.maxBytes } : {}), ...(opts.persistent ? { persistent: true } : {}) }),
+  start: (domainId: string, opts: { maxBytes?: number; persistent?: boolean; sortOptions?: { model?: string; speed: "standard" | "fast" } } = {}) =>
+    call<Watcher | null>("start_file_watch", { domainId, ...(opts.maxBytes ? { maxBytes: opts.maxBytes } : {}), ...(opts.persistent ? { persistent: true } : {}), ...(opts.sortOptions ? { sortOptions: opts.sortOptions } : {}) }),
   stop: (id: string) => call<null>("stop_file_watch", { id }),
 };
 

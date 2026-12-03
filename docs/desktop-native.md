@@ -65,3 +65,12 @@ Include a file handle only after the user approves using that file for the turn.
 Channel messages use the public streaming event types. `file_proposal` also carries `preview: { id, path, diff }`. Use that ID for `apply_file_edit`. Hosted proposals require the upstream `done` event. Local proposals require successful validation by the paired hub. Call `cancel_chat` with `{ id }` to cancel a running stream. Cancellation rejects the stream command with `cancelled`. Stream or terminal errors reject the command. Graph proposals use the normal hub batch preview and apply commands. [Streaming Chat](streaming.md)
 
 Clicking a source URL calls `open_source_url` from the bundled desktop window. HTTP and HTTPS addresses open in the system browser. Local file paths remain selectable text.
+
+
+### Local search and AI preferences
+
+In Search, choose **Search T3 Code** to find thread titles and indexed messages from this computer’s T3 Code v2 history. Enter three or more characters, then select a result to read the matching excerpt in RecallOS. Local searches use its read-only SQLite index and do not send queries or messages to the RecallOS hub.
+
+Open **Settings → AI settings** to choose the Codex host, model and speed for Chat. The composer uses the same preferences. Fast mode requires a model with priority-tier support. Folder sorting uses the local host’s model and speed at the time the watch is approved.
+
+For a mixed folder, choose **Sort School and Personal with AI** in the folder destination menu. The native confirmation covers both domains and the use of OpenAI. Each new or changed document sends its filename and up to 4,000 characters to Codex. New uncertain items go to Personal with low confidence for the startup review. An unavailable model pauses uploads until retry. Existing items follow the hub’s existing source routing and manual locks.

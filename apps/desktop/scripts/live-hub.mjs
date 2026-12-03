@@ -77,15 +77,27 @@ try {
   });
   const page = await browser.newPage();
   page.setDefaultTimeout(8000);
+  page.setDefaultNavigationTimeout(60000);
   const errors = [];
   const searches = [];
   const reverts = [];
   const imports = [];
+  const t3Queries = [];
+  const watchRequests = [];
   let delayedPropertySave;
   let delayedSearch;
   page.on("pageerror", error => errors.push(error.message));
   await page.exposeFunction("fixtureIPC", async (name, args) => {
     if (name === "connection_info") return { url: origin, status: "online" };
+    if (name === "search_t3_threads") {
+      t3Queries.push(args.query);
+      return [{id:"thread", title:"Homework tracker", project:"Study", excerpt:"Biology worksheet feedback"}];
+    }
+    if (name === "list_file_watches") return [];
+    if (name === "start_file_watch") {
+      watchRequests.push(args);
+      return null;
+    }
     if (name === "import_provider_export") {
       imports.push(args.request);
       return null; // Native picker cancellation. The on-disk path is tested in Rust.
@@ -185,6 +197,7 @@ try {
   const secret = form + ' input[type="password"]';
   await page.waitForSelector(secret);
   assert.equal(await page.$eval(".connector-advanced", (element) => element.open), false);
+  await (await page.$(".conn-detail")).screenshot({ path: "smoke-output/quick-connect.png" });
   await page.type(form + ' input[type="url"]', providerUrl);
   await page.type(secret, rejectedKey);
   await page.click(form + " button.primary");
@@ -209,6 +222,33 @@ try {
   await page.click(".conn-detail .export-import button");
   await page.waitForFunction(() => !document.querySelector(".conn-detail .export-import button")?.disabled);
   assert.equal(imports.at(-1).provider, "breezer");
+  await replaceQuery("Files on this device");
+  await page.click('button[aria-label="Watch folders Files on this device"]');
+  const folder = 'select[aria-label="Domain for new folder"]';
+  const choose = ".conn-detail button.btn.small";
+  const persist = '.conn-detail input[type="checkbox"]';
+  assert.ok(await page.$eval(choose, (button) => button.disabled));
+  assert.ok(await page.$eval(persist, (checkbox) => checkbox.checked));
+  await page.select(folder, "personal");
+  await page.click(choose);
+  await page.waitForFunction((s) => !document.querySelector(s)?.disabled, {}, choose);
+  assert.deepEqual(watchRequests, [{ domainId: "personal", persistent: true }]);
+  await page.click(persist);
+  await page.click(choose);
+  await page.waitForFunction((s) => !document.querySelector(s)?.disabled, {}, choose);
+  assert.deepEqual(watchRequests.at(-1), { domainId: "personal" });
+  await page.select(folder, "@sort");
+  await page.click(choose);
+  await page.waitForFunction((s) => !document.querySelector(s)?.disabled, {}, choose);
+  assert.deepEqual(watchRequests.at(-1), { domainId: "personal", sortOptions: {speed: "standard"} });
+  await page.click(".search-trigger");
+  await page.click('button::-p-text(Search T3 Code)');
+  await page.type('input[aria-label="Search T3 Code"]', "biology");
+  await (await page.waitForSelector('button::-p-text(Homework tracker)')).click();
+  assert.match(await page.$eval(".t3-excerpt", el => el.innerText), /Biology worksheet feedback/);
+  assert.equal(t3Queries.at(-1), "biology");
+  assert.ok(!searches.some(query => query.get("q") === "biology"));
+  await page.keyboard.press("Escape");
   await page.click('.tabs button[title^="Web"]');
 
   // Import after the graph has loaded to exercise opening a search hit outside the snapshot.

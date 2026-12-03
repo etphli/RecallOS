@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 mod local;
 pub(crate) use local::LocalChat;
+pub(crate) use local::{runner as desktop_runner, runner_error as desktop_runner_error};
 
 const MAX_EVENT_BYTES: usize = 1024 * 1024;
 const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;

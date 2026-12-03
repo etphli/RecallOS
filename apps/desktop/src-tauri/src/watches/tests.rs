@@ -15,6 +15,7 @@ fn settings(path: &Path, hub: &Hub, persistent: bool) -> WatchSettings {
     WatchSettings {
         id: Uuid::new_v4(),
         persistent,
+        sort_options: None,
         path,
         root,
         origin: hub.origin.to_string(),
@@ -461,4 +462,19 @@ fn extracts_docx_text_and_builtin_entities() {
     zip.write_all(b"<document xmlns:w=\"urn:word\"><w:p><w:r><w:t>School &amp; research &#x2713;</w:t></w:r></w:p></document>").unwrap();
     let bytes = zip.finish().unwrap().into_inner();
     assert_eq!(docx_text(&bytes).as_deref(), Some("School & research ✓\n"));
+}
+
+#[tokio::test]
+#[ignore = "uses the signed-in local Codex CLI with synthetic excerpts"]
+async fn codex_sorts_school_personal_and_uncertain_files() {
+    for (text, expected, confidence) in [
+        ("Year 11 Physics assessment task. Submit your projectile motion lab report to your teacher by Friday. Marking rubric attached.", "school", 0.9),
+        ("My weekend grocery list for home: milk, eggs and cat food.", "personal", 0.9),
+        ("Tuesday. 4pm.", "personal", 0.4),
+    ] {
+        let mut record = json!({"title":"note.txt","raw_text":text});
+        sort_file(&mut record, &Default::default(), &CancellationToken::new()).await.unwrap();
+        assert_eq!(record["domain_id"], expected);
+        assert_eq!(record["confidence"], confidence);
+    }
 }

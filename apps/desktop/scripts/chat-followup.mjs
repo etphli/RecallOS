@@ -172,6 +172,15 @@ try {
   assert.equal(await page.$eval(panel + ' button::-p-text(Fast)', button => button.getAttribute("aria-pressed")), "true");
   await closeWithEscape();
   assert.equal(await label(), "Model: Fixture Fast, Fast speed, on Paired hub");
+  await page.click("button.conn");
+  await page.waitForFunction(() => document.querySelectorAll("fieldset select")[1]?.value === "fixture-fast");
+  const settings = await page.$$("fieldset select");
+  assert.equal(settings.length, 3);
+  await settings[2].select("standard");
+  await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-label")?.includes("Standard speed"), {}, trigger);
+  await settings[2].select("fast");
+  await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-label")?.includes("Fixture Fast, Fast speed"), {}, trigger);
+  await page.click("button.conn");
   // Pointer-down outside closes without moving focus.
   await openPicker();
   await page.click(".chat-intro h1");

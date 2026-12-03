@@ -1,3 +1,4 @@
+import { localSortOptions } from "../chat/ChatControls";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ConnectorStatus, ConnectorWorker } from "../../api/types";
 import { isTauri, openPiViewer, openSourceUrl, watches, type Watcher } from "../../api/native";
@@ -218,7 +219,7 @@ function ConnectorRow({ entry, instance, readOnly, open, onToggle, onSignIn }: {
   const domainName = (id: string) => domains.find((domain) => domain.id === id)?.display_name ?? id;
   const canManage = !!worker?.available_domains.length && !readOnly;
   const queuedOrRunning = worker?.activity === "queued" || worker?.activity === "running";
-  const action = open ? "Hide" : instance.kind !== "unconfigured" ? "Details"
+  const action = open ? "Hide" : entry.id === "local_fs" ? "Watch folders" : instance.kind !== "unconfigured" ? "Details"
     : entry.coverage.includes("sync") ? "Connect" : entry.coverage.includes("export") ? "Import" : "Details";
   const actionLabel = action === "Details" ? "Details for" : action === "Import" ? "Import from" : action;
   const activity = worker && !worker.worker_authorized ? "Worker permissions needed"
@@ -266,7 +267,7 @@ function ConnectorRow({ entry, instance, readOnly, open, onToggle, onSignIn }: {
         <div>
           {instance.kind === "unconfigured" ? (
             <div className="conn-how">
-              {entry.preset
+              {entry.id === "local_fs" ? "Choose which folders to sync." : entry.preset
                 ? <span className="muted">{paired ? "Import once from this desktop, or set up a worker to re-import it." : "Not set up"}</span>
                 : <><span className="muted">Needs </span>{lowerFirst(entry.auth)}</>}
             </div>
@@ -553,8 +554,15 @@ function Watchers() {
       { id: "w2", path: "~/code", domainId: "projects", maxBytes: 2 << 20, lastError: null, persistent: true },
     ] : [],
   );
-  const [domain, setDomain] = useState(domains[0]?.id ?? "school");
-  const [persistent, setPersistent] = useState(false);
+  const me = useStore((s) => s.me);
+  const online = useStore((s) => s.conn.status === "online");
+  const available = me?.write_policy === "auto_with_undo" ? domains.filter((d) => me.allowed_domains.includes(d.id)) : [];
+  const [domain, setDomain] = useState("");
+  const [persistent, setPersistent] = useState(true);
+  const [picking, setPicking] = useState(false);
+  const sortable = ["school", "personal"].every(id => available.some(d => d.id === id));
+  const sort = domain === "@sort" && sortable;
+  const destination = available.find((d) => d.id === (sort ? "personal" : domain));
   const [watchError, setWatchError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -578,11 +586,15 @@ function Watchers() {
   }, [native]);
 
   const add = async () => {
+    if (!destination || !online || picking) return;
+    setPicking(true);
     try {
-      const w = await watches.start(domain, { persistent });
+      const w = await watches.start(destination.id, { persistent, sortOptions: sort ? localSortOptions(useStore.getState().conn.url) : undefined });
       if (w) setList((l) => [...l.filter((watch) => watch.id !== w.id), w]);
     } catch (e) {
       toast(errText(e), "error");
+    } finally {
+      setPicking(false);
     }
   };
   const stop = async (id: string) => {
@@ -599,24 +611,28 @@ function Watchers() {
       <h4>Watched folders</h4>
       {watchError && <p className="form-error">{watchError}</p>}
       {!native && <p className="muted">Folder watching runs in the connected desktop app.</p>}
-      {list.length === 0 && <p className="muted" style={{ margin: "0 0 8px" }}>No folders yet.</p>}
+      {native && !online && <p className="muted">Reconnect to your hub to add a folder. Saved watches catch up when it reconnects.</p>}
+      {native && online && !available.length && <p className="muted">Watching a folder requires write access to a domain.</p>}
+      {list.length === 0 && !watchError && <p className="muted" style={{ margin: "0 0 8px" }}>No folders are being watched. Choose where to file your documents, then pick a folder to scan.</p>}
       {list.map((w) => (
         <div className="watch-row" key={w.id}>
           <span className="p mono" title={w.path}>{w.path}</span>
-          <span className="chip">{domains.find((d) => d.id === w.domainId)?.display_name ?? w.domainId}</span>
+          <span className="chip">{w.aiSorted ? "School / Personal · AI" : domains.find((d) => d.id === w.domainId)?.display_name ?? w.domainId}</span>
           <span className="muted">{w.persistent ? "Resumes after relaunch" : "Until quit"}</span>
           <button className="btn small ghost" disabled={!native} onClick={() => stop(w.id)}>Stop</button>
           {w.lastError && <span className="form-error" style={{ margin: 0 }}>{w.lastError}</span>}
         </div>
       ))}
       <div className="inline" style={{ marginTop: 10 }}>
-        <select className="field" style={{ width: "auto" }} value={domain} onChange={(e) => setDomain(e.target.value)} aria-label="Domain for new folder">
-          {domains.map((d) => <option key={d.id} value={d.id}>{d.display_name}</option>)}
+        <select className="field" style={{ width: "auto" }} value={sort ? "@sort" : destination?.id ?? ""} disabled={!native || !online || picking} onChange={(e) => setDomain(e.target.value)} aria-label="Domain for new folder">
+          <option value="" disabled>Choose a domain</option>
+          {sortable && <option value="@sort">Sort School and Personal with AI</option>}
+          {available.map((d) => <option key={d.id} value={d.id}>{d.display_name}</option>)}
         </select>
-        <button className="btn small" disabled={!native || !domains.length} onClick={add}>Choose folder…</button>
+        <button className="btn small" disabled={!native || !online || !destination || picking} onClick={add}>Choose folder…</button>
       </div>
       {native && <label className="inline" style={{ marginTop: 8 }}>
-        <input type="checkbox" checked={persistent} onChange={(e) => setPersistent(e.target.checked)} />
+        <input type="checkbox" checked={persistent} disabled={picking} onChange={(e) => setPersistent(e.target.checked)} />
         Sync existing files and continue after relaunch
       </label>}
       <h4 style={{ marginTop: 14 }}>Always skipped</h4>

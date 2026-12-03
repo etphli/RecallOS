@@ -371,7 +371,7 @@ fn invalid_context() -> Error {
     )
 }
 
-pub(super) fn runner() -> Result<CodexRunner> {
+pub(crate) fn runner() -> Result<CodexRunner> {
     let home = env::home_dir().filter(|path| path.is_absolute());
     let binary = env::var_os("RECALLOS_CODEX_BIN")
         .map(PathBuf::from)
@@ -407,7 +407,7 @@ pub(super) fn runner() -> Result<CodexRunner> {
     })
 }
 
-pub(super) fn runner_error(error: CodexError) -> Error {
+pub(crate) fn runner_error(error: CodexError) -> Error {
     match error {
         CodexError::Cancelled => cancelled(),
         CodexError::Authentication => Error::new(

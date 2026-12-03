@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HubClient } from "../api/hub";
-import { HubError } from "../api/transport";
+import { T3Search } from "./T3Search";
+import { HubError, isTauri } from "../api/transport";
 import type { GraphNode, SearchResult } from "../api/types";
 import { kindLabel } from "../lib/format";
 import { matchingExcerpt, searchCachedNodes, searchWords } from "../lib/search";
@@ -23,10 +24,15 @@ const optionId = (item: Item) => item.type === "view" ? `palette-view-${item.vie
 
 export function CommandPalette() {
   const open = useStore((s) => s.paletteOpen);
-  return open ? <Palette /> : null;
+  return open ? <SearchDialog /> : null;
 }
 
-function Palette() {
+function SearchDialog() {
+  const [local, setLocal] = useState(false);
+  return local ? <T3Search back={() => setLocal(false)} /> : <Palette onLocal={() => setLocal(true)} />;
+}
+
+function Palette({ onLocal }: { onLocal: () => void }) {
   const domains = useStore((s) => s.domains);
   const hidden = useStore((s) => s.hiddenDomains);
   const me = useStore((s) => s.me);
@@ -164,7 +170,7 @@ function Palette() {
               e.preventDefault();
               choose(selected);
             } else if (e.key === "Escape") close();
-            else if (e.key === "Tab") e.preventDefault();
+            else if (e.key === "Tab" && !isTauri()) e.preventDefault();
           }}
         />
         <ul id="palette-list" ref={listRef} role="listbox" aria-label="Search results" aria-busy={pending}>
@@ -193,6 +199,7 @@ function Palette() {
         </ul>
         {status && <div className="empty" role="status">{status}</div>}
         <footer>
+          {isTauri() && <button className="btn small" onClick={onLocal}>Search T3 Code</button>}
           <span><span className="kbd">↑↓</span> move</span>
           <span><span className="kbd">Enter</span> open</span>
           <span><span className="kbd">Esc</span> close</span>

@@ -576,7 +576,7 @@ select.field.catalog-category { width: auto; max-width: 220px; height: 34px; bac
 
 /* ── Overlays ─────────────────────────────────────────────────────────── */
 .popover {
-  position: absolute; top: 6px; right: 10px; width: 360px; z-index: 40;
+  position: absolute; top: 6px; right: 10px; width: 360px; max-height: calc(100dvh - 60px); overflow-y: auto; z-index: 40;
   background: var(--bg-1); border: 1px solid var(--line-2); border-radius: 10px;
   box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.9); padding: 16px;
 }
@@ -695,3 +695,5 @@ select.field.catalog-category { width: auto; max-width: 220px; height: 34px; bac
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.t3-excerpt { padding: 12px; max-height: 24vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
