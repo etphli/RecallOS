@@ -125,6 +125,10 @@ fn background_launch() -> bool {
     std::env::args_os().any(|arg| arg == "--background")
 }
 
+fn desktop_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 fn main() {
     let autostart = tauri_plugin_autostart::Builder::new().args(["--background"]);
     #[cfg(target_os = "macos")]
@@ -237,7 +241,7 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .build(tauri::generate_context!())
+        .build(desktop_context())
         .expect("could not start RecallOS")
         .run(|_app, _event| {
             #[cfg(target_os = "macos")]
@@ -245,4 +249,33 @@ fn main() {
                 show_main(_app);
             }
         });
+}
+
+#[test]
+fn bundled_main_webview_can_run_local_connector_commands() {
+    use tauri::ipc::Origin;
+
+    let mut context = desktop_context();
+    let acl = context.runtime_authority_mut();
+    for command in [
+        "sync_standard_folders",
+        "start_file_watch",
+        "search_t3_threads",
+        "import_provider_export",
+    ] {
+        assert!(
+            acl.resolve_access(command, "main", "main", &Origin::Local)
+                .is_some(),
+            "missing main webview permission for {command}"
+        );
+        assert!(acl
+            .resolve_access(command, "other", "other", &Origin::Local)
+            .is_none());
+        let remote = Origin::Remote {
+            url: "https://example.org/".parse().unwrap(),
+        };
+        assert!(acl
+            .resolve_access(command, "main", "main", &remote)
+            .is_none());
+    }
 }
