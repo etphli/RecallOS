@@ -101,6 +101,15 @@ impl ManagedConnectors {
                 if config.source.name() != connector || config.device != device_id(connector) {
                     return Err(io::Error::other("Invalid managed connector config"));
                 }
+                let approved = match &config.source {
+                    Source::Organato { base, .. } => base_url(Some(base), true).is_ok(),
+                    Source::Canvas { base, .. } => base_url(Some(base), false).is_ok(),
+                    _ => true,
+                };
+                if !approved {
+                    eprintln!("Skipped {connector}: its saved address is outside the hub's approved origins.");
+                    continue;
+                }
                 managed
                     .configured
                     .get_mut()
@@ -293,12 +302,61 @@ fn base_url(input: Option<&str>, organato: bool) -> HubResult<String> {
     {
         return Err(invalid().into());
     }
+    let setting = if organato {
+        "RECALLOS_ORGANATO_ORIGINS"
+    } else {
+        "RECALLOS_CANVAS_ORIGINS"
+    };
+    if !approved_origin(&url, organato, &std::env::var(setting).unwrap_or_default()) {
+        return Err(Error::Forbidden(
+            "This provider address has not been approved by the hub operator",
+        )
+        .into());
+    }
     match (organato, url.path().trim_end_matches('/')) {
         (true, "" | "/api/v1") => url.set_path("/api/v1"),
         (false, "" | "/api/v1") => url.set_path("/"),
         _ => return Err(Error::Invalid("Use the provider's server address").into()),
     }
     Ok(url.to_string())
+}
+
+fn approved_origin(url: &Url, organato: bool, extra: &str) -> bool {
+    let origin = url.origin().ascii_serialization();
+    if extra.split(',').any(|allowed| allowed.trim() == origin) {
+        return true;
+    }
+    if url.scheme() != "https" || url.port().is_some() {
+        return false;
+    }
+    let host = url.host_str().unwrap_or_default();
+    if organato {
+        matches!(host, "organato.etphli.workers.dev" | "organato.vercel.app")
+    } else {
+        host.ends_with(".instructure.com")
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    #[test]
+    fn managed_connections_use_provider_specific_trusted_origins() {
+        let ok =
+            |s: &str, organato, extra| approved_origin(&Url::parse(s).unwrap(), organato, extra);
+        assert!(ok("https://school.instructure.com", false, ""));
+        assert!(ok("https://organato.etphli.workers.dev", true, ""));
+        assert!(!ok(
+            "https://school.instructure.com.attacker.invalid",
+            false,
+            ""
+        ));
+        assert!(!ok("https://school.instructure.com:9000", false, ""));
+        assert!(!ok("https://school.instructure.com", true, ""));
+        assert!(!ok("http://127.0.0.1:1234", true, ""));
+        assert!(ok("http://127.0.0.1:1234", true, "http://127.0.0.1:1234"));
+        assert!(!ok("http://127.0.0.1:1255", true, "http://127.0.0.1:1234"));
+    }
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {

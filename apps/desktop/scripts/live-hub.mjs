@@ -26,9 +26,22 @@ try {
   const address = "127.0.0.1:" + port;
   const origin = "http://" + address;
   const managedRoot = join(directory, "managed");
+  const acceptedKey = "synthetic-organato-access";
+  const rejectedKey = "synthetic-rejected-access";
+  let authenticatedSyncs = 0;
+  provider = createHttpServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${acceptedKey}`) return res.writeHead(401).end();
+    if (req.url === "/api/v1/subjects") authenticatedSyncs++;
+    const body = req.url === "/api/v1/subjects"
+      ? { subjects: [{ id: "fixture", displayName: "Managed Organato fixture" }] }
+      : { items: [], nextCursor: null };
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+  }).listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  const providerUrl = `http://127.0.0.1:${provider.address().port}`;
   const startHub = () => spawn(hub, [...db, "serve", "--without-codex", "--bind", address], {
     stdio: "inherit",
-    env: { ...process.env, RECALLOS_MANAGED_CONNECTORS_DIR: managedRoot },
+    env: { ...process.env, RECALLOS_MANAGED_CONNECTORS_DIR: managedRoot, RECALLOS_ORGANATO_ORIGINS: providerUrl },
   });
   const waitForHub = async () => {
     for (let tries = 0; tries < 100; tries++) {
@@ -163,22 +176,15 @@ try {
   const currentClient = await request("GET", "/v1/access/me");
   assert.deepEqual(imports, [{ provider: "jira", domainId: "projects", clientId: currentClient.id, hubUrl: origin }]);
 
-  const acceptedKey = "synthetic-organato-access";
-  const rejectedKey = "synthetic-rejected-access";
-  let authenticatedSyncs = 0;
-  provider = createHttpServer((req, res) => {
-    if (req.headers.authorization !== `Bearer ${acceptedKey}`) return res.writeHead(401).end();
-    if (req.url === "/api/v1/subjects") authenticatedSyncs++;
-    const body = req.url === "/api/v1/subjects"
-      ? { subjects: [{ id: "fixture", displayName: "Managed Organato fixture" }] }
-      : { items: [], nextCursor: null };
-    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(body));
-  }).listen(0, "127.0.0.1");
-  await once(provider, "listening");
-  const providerUrl = `http://127.0.0.1:${provider.address().port}`;
   const limited = await request("POST", "/v1/access/clients", {
     name: "Fixture non-admin", allowed_domains: ["school"], write_policy: "auto_with_undo",
   });
+  const unapproved = await fetch(origin + "/v1/connectors/organato/connection", {
+    method: "PUT",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({ client_id: currentClient.id, domain_id: "school", base_url: origin, credential: rejectedKey }),
+  });
+  assert.equal(unapproved.status, 403, "Even administrators may only connect an approved provider origin");
   const denied = await fetch(origin + "/v1/connectors/organato/connection", {
     method: "PUT",
     headers: { Authorization: "Bearer " + limited.token, "Content-Type": "application/json" },

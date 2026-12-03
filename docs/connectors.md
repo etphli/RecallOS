@@ -4,6 +4,9 @@ Open **Connectors** on a paired desktop and click **Connect** beside an API sour
 
 Quick setup requires a hub administrator with write access to the destination. The Pi installer enables it and the hub stores the credentials encrypted in its private state directory. Existing workers continue to appear in Connectors. On a self-hosted Unix hub, set `RECALLOS_MANAGED_CONNECTORS_DIR` to a private directory with a writable parent and run the hub on a loopback listener.
 
+Managed setup accepts the official Organato hosts and HTTPS Canvas tenants under `instructure.com`. For a self-hosted provider, the Pi operator can add its exact trusted origin to the comma-separated `RECALLOS_ORGANATO_ORIGINS` or `RECALLOS_CANVAS_ORIGINS` service environment and restart the hub. An origin includes scheme, host and any nondefault port.
+
+
 For export sources, choose a destination and select the file on your desktop. Use **Advanced worker setup** for scheduled file imports, OAuth refresh, or a custom worker configuration. The [REST API](api.md#ingestion-and-connectors) also supports standalone workers on the Pi or on the machine that owns a watched folder.
 
 | Source type | What it reads |
