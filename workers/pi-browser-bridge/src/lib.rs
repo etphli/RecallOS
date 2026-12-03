@@ -3,7 +3,7 @@ pub use config::{Config, Credential, Source};
 mod oauth;
 mod secrets;
 
-use std::{path::Path, time::Duration};
+use std::{future::pending, path::Path, sync::Arc, time::Duration};
 
 use config::State;
 use recallos_connectors::{ApiClient, Error, IngestedRecord, files::LocalFiles};
@@ -12,6 +12,7 @@ pub use secrets::{Secrets, generate_key, write_private};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -70,31 +71,41 @@ struct Plan {
 }
 
 pub async fn run(config: &Config, once: bool) -> Result<()> {
+    run_worker(config, once, None).await
+}
+
+pub async fn run_managed(mut changes: watch::Receiver<Arc<Config>>) -> Result<()> {
+    let initial = changes.borrow_and_update().clone();
+    run_worker(&initial, false, Some(changes)).await
+}
+
+async fn run_worker(
+    initial: &Config,
+    once: bool,
+    mut changes: Option<watch::Receiver<Arc<Config>>>,
+) -> Result<()> {
+    let config = initial;
     let state = State::open(config)?;
     let secrets = Secrets::open(config.credential_key_file.as_deref())?;
-    let hub = ApiClient::new(&config.hub, secrets.read(&config.hub_token_file)?)?;
+    let hub = HubClient {
+        api: ApiClient::without_token(&config.hub)?,
+        secrets: &secrets,
+        token_file: &config.hub_token_file,
+    };
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).map_err(|_| "Could not create worker session ID")?;
     let session = format!("{:032x}", u128::from_be_bytes(random));
-    let state_key = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(
-            &config.hub,
-            &config.domain,
-            &config.device,
-            &config.source,
-        ))?)
-    );
-    let folder_domains = match &config.source {
-        Source::Gdrive { folder_domains, .. } => folder_domains.values().collect::<Vec<_>>(),
-        _ => vec![],
-    };
-
     let (sender, mut changed) = tokio::sync::mpsc::channel(1);
     let mut watcher = None;
     let mut next_sync = tokio::time::Instant::now();
     let mut due = true;
+    let mut replacement = None;
     loop {
+        let config = replacement.as_deref().unwrap_or(initial);
+        let folder_domains = match &config.source {
+            Source::Gdrive { folder_domains, .. } => folder_domains.values().collect::<Vec<_>>(),
+            _ => vec![],
+        };
         let request = json!({
             "device": config.device, "action": "poll", "session": session,
             "domain_id": config.domain, "folder_domains": folder_domains,
@@ -108,6 +119,15 @@ pub async fn run(config: &Config, once: bool) -> Result<()> {
                 domain_id,
                 run_id: Some(run_id),
             }) => {
+                let state_key = format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&(
+                        &config.hub,
+                        &config.domain,
+                        &config.device,
+                        &config.source,
+                    ))?)
+                );
                 let result = sync(
                     &hub, config, &state, &secrets, &state_key, domain_id, &run_id,
                 )
@@ -158,22 +178,54 @@ pub async fn run(config: &Config, once: bool) -> Result<()> {
                 while changed.try_recv().is_ok() {}
                 due = true;
             }
+            changed = async {
+                match changes.as_mut() {
+                    Some(changes) => {
+                        changes.changed().await.ok()?;
+                        Some(changes.borrow_and_update().clone())
+                    }
+                    None => pending().await,
+                }
+            } => {
+                let Some(config) = changed else { return Ok(()); };
+                replacement = Some(config);
+                due = true;
+            }
         }
     }
 }
 
-async fn worker_request(hub: &ApiClient, config: &Config, body: Value) -> Result<Value> {
-    Ok(hub
-        .send_json(
-            Method::POST,
-            &["v1", "connectors", config.source.name(), "worker"],
-            &body,
-        )
-        .await?)
+struct HubClient<'a> {
+    api: ApiClient,
+    secrets: &'a Secrets,
+    token_file: &'a Path,
+}
+
+async fn worker_request(hub: &HubClient<'_>, config: &Config, body: Value) -> Result<Value> {
+    let token = hub.secrets.read(hub.token_file)?;
+    let endpoint = &["v1", "connectors", config.source.name(), "worker"];
+    let result = hub
+        .api
+        .clone()
+        .with_token(token.clone())
+        .send_json(Method::POST, endpoint, &body)
+        .await;
+    if matches!(result, Err(Error::Http(401))) {
+        let current = hub.secrets.read(hub.token_file)?;
+        if current != token {
+            return Ok(hub
+                .api
+                .clone()
+                .with_token(current)
+                .send_json(Method::POST, endpoint, &body)
+                .await?);
+        }
+    }
+    Ok(result?)
 }
 
 async fn sync(
-    hub: &ApiClient,
+    hub: &HubClient<'_>,
     config: &Config,
     state: &State,
     secrets: &Secrets,
@@ -299,7 +351,7 @@ fn source_error(error: Box<dyn std::error::Error + Send + Sync>) -> Failure {
 }
 
 async fn ingest(
-    hub: &ApiClient,
+    hub: &HubClient<'_>,
     config: &Config,
     run_id: &str,
     records: &[IngestedRecord],

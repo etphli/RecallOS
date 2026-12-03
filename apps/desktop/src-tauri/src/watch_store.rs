@@ -87,25 +87,29 @@ impl WatchStore {
         Ok(watches)
     }
 
-    pub fn save(&self, settings: &WatchSettings) -> Result<()> {
-        let body = Zeroizing::new(serde_json::to_vec(settings)?);
-        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
-        let encrypted = self
-            .cipher
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: &body,
-                    aad: &self.associated_data(settings.id),
-                },
-            )
-            .map_err(|_| "watch settings encryption failed")?;
-        let mut bytes = nonce.to_vec();
-        bytes.extend(encrypted);
-        self.db.execute(
-            "INSERT INTO watches (id, settings) VALUES (?1, ?2)",
-            params![settings.id.to_string(), bytes],
-        )?;
+    pub fn save_all(&self, settings: &[&WatchSettings]) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        for settings in settings {
+            let body = Zeroizing::new(serde_json::to_vec(settings)?);
+            let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+            let encrypted = self
+                .cipher
+                .encrypt(
+                    &nonce,
+                    Payload {
+                        msg: &body,
+                        aad: &self.associated_data(settings.id),
+                    },
+                )
+                .map_err(|_| "watch settings encryption failed")?;
+            let mut bytes = nonce.to_vec();
+            bytes.extend(encrypted);
+            tx.execute(
+                "INSERT INTO watches (id, settings) VALUES (?1, ?2)",
+                params![settings.id.to_string(), bytes],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

@@ -3,6 +3,8 @@ import type { ManagedConnector } from "../../api/types";
 import { errText, services, useStore } from "../../state/store";
 import type { Entry } from "./catalog";
 
+const ORGANATO_API = "https://organato.etphli.workers.dev/api/v1";
+
 export function ConnectProvider({ entry, connection, readOnly }: {
   entry: Entry;
   connection?: ManagedConnector;
@@ -12,12 +14,14 @@ export function ConnectProvider({ entry, connection, readOnly }: {
   const me = useStore((s) => s.me);
   const domains = useStore((s) => s.domains);
   const quickSetup = useStore((s) => s.connectors?.quick_setup);
-  const [base, setBase] = useState("");
+  const [base, setBase] = useState<string | null>(null);
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const credentialLabel = entry.reauth === "key" && entry.id !== "github" ? "API key" : "Access token";
-  const needsAddress = !connection && (entry.id === "organato" || entry.id === "canvas");
+  const needsAddress = entry.id === "organato" || entry.id === "canvas";
+  const savedAddress = connection?.base_url ?? (entry.id === "organato" && !connection ? ORGANATO_API : "");
+  const reconnect = connection?.needs_reconnect === true;
 
   if (mode === "demo") return <p>Pair your hub to connect {entry.name}.</p>;
   if (readOnly) return <p>Reconnect to your hub to set up {entry.name}.</p>;
@@ -45,19 +49,25 @@ export function ConnectProvider({ entry, connection, readOnly }: {
       return state.workspaceVersion === snapshot.workspaceVersion && state.me?.id === me.id;
     };
     try {
+      const address = (base ?? savedAddress).trim();
       await services.hub.connectProvider(entry.id, {
         client_id: me.id,
         domain_id: domain,
         credential,
-        ...(needsAddress ? { base_url: base.trim() } : {}),
+        ...(needsAddress && (!connection || address !== savedAddress) ? { base_url: address } : {}),
+        ...(reconnect ? { reconnect: true } : {}),
       });
       input.value = "";
       if (current()) {
-        useStore.getState().toast(connection ? `${entry.name} credential updated` : `${entry.name} saved. First sync is starting.`, "success");
+        useStore.getState().toast(connection && !reconnect ? `${entry.name} connection updated` : `${entry.name} saved. First sync is starting.`, "success");
         await useStore.getState().refreshConnectors(true);
+        if (current()) setBase(null);
       }
     } catch (failure) {
-      if (current()) setError(errText(failure));
+      if (current()) {
+        setError(errText(failure));
+        await useStore.getState().refreshConnectors(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -69,10 +79,12 @@ export function ConnectProvider({ entry, connection, readOnly }: {
       const input = event.currentTarget.elements.namedItem("credential");
       if (input instanceof HTMLInputElement) void connect(input);
     }}>
+      {reconnect && <p>This connector lost access to the hub. Paste your provider credential to reconnect it.</p>}
       {needsAddress && <label>
         <span>{entry.name} address</span>
         <input className="field" type="url" placeholder={entry.id === "canvas" ? "https://school.instructure.com" : "https://your-organato-server"}
-          value={base} onChange={(event) => setBase(event.target.value)} disabled={busy} autoComplete="off" spellCheck={false} required />
+          value={base ?? savedAddress} onChange={(event) => setBase(event.target.value)} disabled={busy}
+          autoComplete="off" spellCheck={false} required={!connection || Boolean(savedAddress)} />
       </label>}
       <label>
         <span>{credentialLabel}</span>
@@ -90,7 +102,7 @@ export function ConnectProvider({ entry, connection, readOnly }: {
             {available.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}
           </select>
         </label>}
-        <button className="btn primary" disabled={busy}>{busy ? "Saving…" : connection ? "Save new credential" : "Connect and sync"}</button>
+        <button className="btn primary" disabled={busy}>{busy ? "Saving…" : reconnect ? "Reconnect and sync" : connection ? "Save connection" : "Connect and sync"}</button>
       </div>
       {error && <p className="connector-error" role="alert">{error}</p>}
     </form>

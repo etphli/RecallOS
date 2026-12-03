@@ -18,6 +18,12 @@ pub struct ConnectorWorkerRequest {
     action: WorkerAction,
 }
 
+impl ConnectorWorkerRequest {
+    pub fn device(&self) -> &str {
+        &self.device
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum WorkerAction {
@@ -239,6 +245,15 @@ fn valid_id(value: &str) -> bool {
 }
 
 impl Store {
+    pub fn connector_worker_route(
+        &self,
+        connector: &str,
+        device: &str,
+    ) -> Result<Option<(String, Vec<String>)>> {
+        Ok(load(&self.db, connector, device)?
+            .map(|worker| (worker.owner, worker.state.routing_domains())))
+    }
+
     pub fn connector_workers(&self, client: &Client) -> Result<Vec<Value>> {
         let mut query = self.db.prepare(
             "SELECT connector, device, client_id, state_json FROM connector_workers

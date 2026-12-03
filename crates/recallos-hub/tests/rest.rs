@@ -1293,3 +1293,177 @@ async fn paired_chat_rejects_stale_provenance_and_grants_and_suppresses_reader_e
     .await;
     complete(before_revoke, json!([]), StatusCode::UNAUTHORIZED).await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn managed_setup_replays_and_recovers_without_changing_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("managed");
+    let mut db = Store::in_memory().unwrap();
+    let owner = db
+        .issue_local_client("owner".into(), None, WritePolicy::AutoWithUndo, true)
+        .unwrap();
+    let scoped = db
+        .issue_local_client(
+            "scoped owner".into(),
+            Some(vec!["school".into()]),
+            WritePolicy::AutoWithUndo,
+            true,
+        )
+        .unwrap();
+    // Exercise the real HTTP routes while controlling worker check-ins below.
+    let app = Hub::new(db, None)
+        .with_managed_connectors(root.clone(), "http://127.0.0.1:1".into())
+        .unwrap()
+        .router(Vec::new());
+    let as_owner = Some(owner.token.as_str());
+    let connection = "/v1/connectors/organato/connection";
+    let clients = "/v1/access/clients";
+    let setup = json!({
+        "client_id": owner.client.id, "domain_id": "school", "credential": "fixture-provider-token",
+        "base_url": "https://organato.vercel.app"
+    });
+    let put = |input, status| request(&app, Method::PUT, connection, as_owner, Some(input), status);
+    let list = || request(&app, Method::GET, clients, as_owner, None, StatusCode::OK);
+    let initial = put(setup.clone(), StatusCode::OK).await;
+    let provider_file = root.join("organato/provider-token");
+    let initial_envelope = std::fs::read(&provider_file).unwrap();
+    let before = list().await;
+    let mut replay = setup.clone();
+    replay["base_url"] = json!("https://organato.vercel.app/api/v1/");
+    assert_eq!(put(replay, StatusCode::OK).await, initial);
+    assert_eq!(std::fs::read(&provider_file).unwrap(), initial_envelope);
+    assert_eq!(list().await["clients"][0], before["clients"][0]);
+
+    let dir = root.join("organato");
+    let secrets =
+        recallos_pi_browser_bridge::Secrets::open(Some(&dir.join("credential.key"))).unwrap();
+    let hub_token = || secrets.read(&dir.join("hub-token")).unwrap();
+    let old_token = hub_token();
+    let worker_id = before["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|client| client["name"] == "Connector · organato")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let client_path = format!("{clients}/{worker_id}");
+    let worker_path = "/v1/connectors/organato/worker";
+    let poll = json!({
+        "action":"poll", "device":"hub-organato", "session":"fixture",
+        "domain_id":"school", "folder_domains":[], "continuous":true, "due":false
+    });
+    request(
+        &app,
+        Method::POST,
+        worker_path,
+        Some(&old_token),
+        Some(poll.clone()),
+        StatusCode::OK,
+    )
+    .await;
+    request(
+        &app, Method::PUT, &client_path, as_owner,
+        Some(json!({"name":"Connector · organato","allowed_domains":["school","personal"],"write_policy":"auto_with_undo"})),
+        StatusCode::OK,
+    ).await;
+    request(
+        &app,
+        Method::PUT,
+        "/v1/connectors/organato/settings",
+        as_owner,
+        Some(json!({"device":"hub-organato","domain_id":"personal"})),
+        StatusCode::OK,
+    )
+    .await;
+    let mut scoped_setup = setup.clone();
+    scoped_setup["client_id"] = json!(scoped.client.id);
+    request(
+        &app,
+        Method::PUT,
+        connection,
+        Some(&scoped.token),
+        Some(scoped_setup),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let visible = request(
+        &app,
+        Method::GET,
+        "/v1/connectors",
+        Some(&scoped.token),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(visible["managed"], json!([]));
+
+    let mut corrected = setup.clone();
+    corrected["base_url"] = json!("https://organato.etphli.workers.dev/api/v1");
+    let updated = put(corrected.clone(), StatusCode::OK).await;
+    assert_eq!(updated["base_url"], corrected["base_url"]);
+    assert_eq!(updated["device"], initial["device"]);
+
+    let issued = request(
+        &app,
+        Method::POST,
+        &format!("{client_path}/rotate"),
+        as_owner,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let replacement = hub_token();
+    assert_eq!(issued["token"], replacement);
+    assert_eq!(issued["client"]["id"], worker_id);
+    request(
+        &app,
+        Method::POST,
+        worker_path,
+        Some(&old_token),
+        Some(poll.clone()),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let plan = request(
+        &app,
+        Method::POST,
+        worker_path,
+        Some(&replacement),
+        Some(poll.clone()),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(plan["domain_id"], "personal");
+
+    request(
+        &app,
+        Method::DELETE,
+        &client_path,
+        as_owner,
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    put(corrected.clone(), StatusCode::CONFLICT).await;
+    assert_eq!(list().await["clients"].as_array().unwrap().len(), 1);
+    let revoked = request(
+        &app,
+        Method::GET,
+        "/v1/connectors",
+        as_owner,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(revoked["managed"][0]["needs_reconnect"], true);
+    corrected["reconnect"] = json!(true);
+    let recovered = put(corrected.clone(), StatusCode::OK).await;
+    assert_eq!(recovered["device"], initial["device"]);
+    assert_ne!(hub_token(), replacement);
+    let count = list().await["clients"].as_array().unwrap().len();
+    assert_eq!(count, 2);
+    assert_eq!(put(corrected, StatusCode::OK).await, recovered);
+    assert_eq!(list().await["clients"].as_array().unwrap().len(), count);
+}

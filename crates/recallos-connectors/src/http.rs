@@ -26,6 +26,15 @@ impl ApiClient {
         Self::with_optional_token(base, Some(token))
     }
 
+    pub fn without_token(base: &str) -> Result<Self> {
+        Self::with_optional_token(base, None)
+    }
+
+    pub fn with_token(mut self, token: String) -> Self {
+        self.token = Some(token);
+        self
+    }
+
     pub(crate) fn with_optional_token(base: &str, token: Option<String>) -> Result<Self> {
         let mut base = Url::parse(base).map_err(|_| Error::Configuration)?;
         let loopback = match base.host() {

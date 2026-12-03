@@ -127,7 +127,10 @@ export type ConnectorWorker = {
   last_run: { finished_at: string; status: ConnectorState; message: string | null } | null;
 };
 
-export type ManagedConnector = Pick<ConnectorWorker, "connector" | "device" | "domain_id">;
+export type ManagedConnector = Pick<ConnectorWorker, "connector" | "device" | "domain_id"> & {
+  base_url?: string;
+  needs_reconnect?: boolean;
+};
 export type ConnectorOverview = {
   connectors: ConnectorStatus[];
   workers: ConnectorWorker[];

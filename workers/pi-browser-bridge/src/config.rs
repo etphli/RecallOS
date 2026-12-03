@@ -24,11 +24,13 @@ use crate::{
     secrets::{Secrets, write_private},
 };
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub hub: String,
     pub hub_token_file: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_client_id: Option<String>,
     pub credential_key_file: Option<PathBuf>,
     pub domain: String,
     pub device: String,
@@ -38,7 +40,7 @@ pub struct Config {
     pub source: Source,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     Organato {
@@ -111,7 +113,7 @@ where
     Vec::deserialize(deserializer).map(Some)
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Credential {
     AccessToken {

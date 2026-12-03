@@ -24,7 +24,7 @@ For a paired workspace, choose **This Mac** or **Paired hub** in Chat, then sele
 
 ## Find files and T3 Code conversations
 
-Open **Settings → AI settings** to choose the Codex model and speed. In **Connectors → Files on this device → Watch folders**, choose **Sort School and Personal with AI**, then **Choose folder…**. Keep **Sync existing files and continue after relaunch** checked to include files already there. Repeat for each folder. RecallOS sends the filename and up to 4,000 characters of supported documents to OpenAI. It files uncertain documents in Personal and asks you to review them.
+Open **Settings → AI settings** to choose the Codex model and speed. In **Connectors → Files on this device → Watch folders**, click **Sync Downloads and Desktop**. RecallOS finds both system folders and asks once before syncing existing files and future changes. For a different folder, select **Sort School and Personal with AI** and use **Choose folder…**. RecallOS sends the filename and up to 4,000 characters of supported documents to OpenAI. It files uncertain documents in Personal and asks you to review them.
 
 Press **⌘K** on Mac or **Ctrl+K** on Windows and choose **Search T3 Code** to look up local conversation titles and message excerpts. This search reads the T3 Code database on your computer. [Desktop setup and supported files](docs/desktop-native.md)
 

@@ -89,7 +89,7 @@ try {
     defaultViewport: { width: 1400, height: 900 },
   });
   const page = await browser.newPage();
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(20000);
   page.setDefaultNavigationTimeout(60000);
   const errors = [];
   const searches = [];
@@ -97,6 +97,7 @@ try {
   const imports = [];
   const t3Queries = [];
   const watchRequests = [];
+  const standardRequests = [];
   let delayedPropertySave;
   let delayedSearch;
   page.on("pageerror", error => errors.push(error.message));
@@ -107,6 +108,11 @@ try {
       return [{id:"thread", title:"Homework tracker", project:"Study", excerpt:"Biology worksheet feedback"}];
     }
     if (name === "list_file_watches") return [];
+    if (name === "sync_standard_folders") {
+      standardRequests.push(args);
+      return ["Downloads", "Desktop"].map(path => ({ path, id: path, aiSorted: true,
+        domainId: "personal", maxBytes: 2097152, persistent: true, lastError: null }));
+    }
     if (name === "start_file_watch") {
       watchRequests.push(args);
       return null;
@@ -203,19 +209,25 @@ try {
   const secret = form + ' input[type="password"]';
   await page.waitForSelector(secret);
   assert.equal(await page.$eval(".connector-advanced", (element) => element.open), false);
+  const providerAddress = form + ' input[type="url"]';
+  assert.equal(await page.$eval(providerAddress, input => input.value), "https://organato.etphli.workers.dev/api/v1");
   await (await page.$(".conn-detail")).screenshot({ path: "smoke-output/quick-connect.png" });
-  await page.type(form + ' input[type="url"]', providerUrl);
+  await page.$eval(providerAddress, input => input.select());
+  await page.type(providerAddress, providerUrl);
   await page.type(secret, rejectedKey);
   await page.click(form + " button.primary");
   await page.waitForFunction(() => document.querySelector(".conn-msg")?.textContent.includes("Authorization needed"));
   await page.click('button[aria-label="Details for Organato"]');
   await page.waitForSelector(secret);
-  assert.equal(await page.$(form + ' input[type="url"]'), null);
+  assert.equal(new URL(await page.$eval(providerAddress, input => input.value)).origin, providerUrl);
   await page.type(secret, acceptedKey);
   await page.click(form + " button.primary");
   await page.waitForFunction(() => document.querySelector(".conn-msg")?.textContent.includes("Succeeded"), { timeout: 20000 });
   const connections = await request("GET", "/v1/connectors");
-  assert.deepEqual(connections.managed, [{ connector: "organato", device: "hub-organato", domain_id: "school" }]);
+  assert.equal(connections.managed.length, 1);
+  const [saved] = connections.managed;
+  assert.deepEqual([saved.connector, saved.device, saved.domain_id, saved.base_url],
+    ["organato", "hub-organato", "school", providerUrl + "/api/v1"]);
   const nodes = await request("GET", "/v1/graph?domains=school");
   assert.ok(nodes.nodes.some((node) => node.title === "Managed Organato fixture"));
   const file = await readFile(join(managedRoot, "organato", "provider-token"));
@@ -247,6 +259,11 @@ try {
   await page.click(choose);
   await page.waitForFunction((s) => !document.querySelector(s)?.disabled, {}, choose);
   assert.deepEqual(watchRequests.at(-1), { domainId: "personal", sortOptions: {speed: "standard"} });
+  await page.click("button::-p-text(Sync Downloads and Desktop)");
+  await page.waitForFunction(() => document.querySelectorAll(".watch-row").length === 2);
+  assert.equal(standardRequests.length, 1);
+  assert.ok(standardRequests[0].sortOptions);
+  assert.deepEqual(await page.$$eval(".watch-row .mono", els => els.map(el => el.textContent)), ["Downloads", "Desktop"]);
   await page.click(".search-trigger");
   await page.click('button::-p-text(Search T3 Code)');
   await page.type('input[aria-label="Search T3 Code"]', "biology");

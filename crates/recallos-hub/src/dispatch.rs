@@ -276,11 +276,16 @@ pub(crate) async fn dispatch(
         (&Method::GET, Some("/v1/connectors")) => {
             let managed = hub.managed_connectors.clone();
             with_client(hub, auth, move |db, client| {
+                let connections = managed
+                    .as_ref()
+                    .map(|entries| entries.list(db, client))
+                    .transpose()?
+                    .unwrap_or_default();
                 Outcome::json(json!({
                     "connectors": db.connector_status(&client.allowed_domains)?,
                     "workers": db.connector_workers(client)?,
                     "quick_setup": managed.is_some(),
-                    "managed": managed.as_ref().map(|entries| entries.list(client)).unwrap_or_default(),
+                    "managed": connections,
                 }))
             })
             .await
@@ -315,7 +320,11 @@ pub(crate) async fn dispatch(
         (&Method::POST, Some("/v1/connectors/{id}/worker")) => {
             let id = request.id()?;
             let input: ConnectorWorkerRequest = request.json(SMALL_BODY).await?;
+            let managed = hub.managed_connectors.clone();
             with_client(hub, auth, move |db, client| {
+                if let Some(managed) = managed {
+                    managed.require_worker_client(db, &id, input.device(), client)?;
+                }
                 Outcome::json(db.connector_worker_action(client, id, input)?)
             })
             .await
@@ -371,8 +380,12 @@ pub(crate) async fn dispatch(
         }
         (&Method::POST, Some("/v1/access/clients/{id}/rotate")) => {
             let id = request.id()?;
+            let managed = hub.managed_connectors.clone();
             with_client(hub, auth, move |db, client| {
-                let issued = db.rotate_client(client, &id)?;
+                let issued = match managed {
+                    Some(managed) => managed.rotate(db, client, &id)?,
+                    None => db.rotate_client(client, &id)?,
+                };
                 let domains = issued.client.allowed_domains.clone();
                 Ok(Outcome::json(issued)?.domains(Some(domains)))
             })

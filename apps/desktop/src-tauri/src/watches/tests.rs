@@ -67,6 +67,56 @@ async fn wait_for_receipt(hub: &Hub, watch: &Watch, relative: &str, contents: &s
 }
 
 #[test]
+fn standard_folder_pair_is_atomic_and_reuses_saved_watches() {
+    let data = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let desktop = files.path().join("Desktop");
+    let downloads = files.path().join("Downloads");
+    fs::create_dir(&desktop).unwrap();
+    fs::create_dir(&downloads).unwrap();
+    let profile = Profile::new("http://127.0.0.1:7431".into(), "fixture".into());
+    let hub = Hub::new(&profile, data.path()).unwrap();
+    let pair = || {
+        [&downloads, &desktop]
+            .into_iter()
+            .map(|path| {
+                let mut config = settings(path, &hub, true);
+                config.domain_id = "personal".into();
+                config.sort_options = Some(Default::default());
+                config
+            })
+            .collect::<Vec<_>>()
+    };
+    let conflicting = hub
+        .watches
+        .add(settings(&desktop, &hub, true), &hub.stopped)
+        .unwrap();
+    assert!(hub.watches.add_group(pair(), &hub.stopped, true).is_err());
+    assert_eq!(hub.watches.list().unwrap().len(), 1);
+    hub.watches.stop(conflicting.settings.id).unwrap();
+    let first = hub
+        .watches
+        .add_group(vec![pair().remove(0)], &hub.stopped, true)
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    let rest = hub.watches.add_group(pair(), &hub.stopped, true).unwrap();
+    assert_eq!(rest.len(), 1);
+    assert!(hub
+        .watches
+        .add_group(pair(), &hub.stopped, true)
+        .unwrap()
+        .is_empty());
+    let restored = Hub::new(&profile, data.path())
+        .unwrap()
+        .watches
+        .list()
+        .unwrap();
+    assert_eq!(restored.len(), 2);
+    assert!(restored.iter().all(|w| w.persistent && w.ai_sorted));
+    assert!(restored.iter().any(|w| w.id == first[0].settings.id));
+}
+
+#[test]
 fn persistent_settings_are_encrypted_and_only_restored_for_the_same_pairing() {
     let data = tempfile::tempdir().unwrap();
     let files = tempfile::tempdir().unwrap();

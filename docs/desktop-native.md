@@ -9,12 +9,14 @@ Import `invoke` from `@tauri-apps/api/core`. These commands are available to the
 | `disconnect_hub` | Omit | `{ url: null, status: "disconnected" }` |
 | `hub_request` | `{ method: string, path: string, body?: unknown }` | `{ data: unknown, offline: boolean }`. A 204 returns `data: null` |
 | `import_provider_export` | `{ request: { provider, domainId, clientId, hubUrl } }` (strings) | Opens the native file picker and shows the source, record count, hub and destination for confirmation. Returns `{ confirmed: number }` or `null` on cancellation. Requires an online pairing with ingest access. |
-| `start_file_watch` | `{ domainId: string, maxBytes?: number, persistent?: boolean }` | A watcher after a native folder picker and confirmation, or `null` if the user cancels |
+| `sync_standard_folders` | `{ sortOptions: { model?: string, speed: "standard" \| "fast" } }` | Resolves Downloads and Desktop through the OS, shows one native confirmation, then saves both persistent AI-sorted watches atomically. Returns all watches, or `null` on cancel. |
+| `start_file_watch` | `{ domainId: string, maxBytes?: number, persistent?: boolean, sortOptions?: { model?: string, speed: "standard" \| "fast" } }` | A watcher after a native folder picker and confirmation, or `null` if the user cancels |
 | `open_pi_viewer` | Optional `port` from 1 to 65535 (default 16081) | Opens the loopback viewer on that port in the system browser |
+| `search_t3_threads` | `{ query: string }` | Up to 30 local T3 Code v2 matches, each with `id`, `title`, `project` and `excerpt`. Queries need at least three characters. |
 | `list_file_watches` | Omit | An array of watchers |
 | `stop_file_watch` | `{ id: string }` | `null` |
 
-A watcher has `id`, `path`, `domainId`, `maxBytes`, `persistent`, and `lastError` (string or null). The native confirmation shows the folder, hub, destination domain, and what the watch will send.
+A watcher has `id`, `path`, `domainId`, `maxBytes`, `persistent`, `aiSorted`, and `lastError` (string or null). The native confirmation shows the folder, hub, destination domain, and what the watch will send.
 
 - **Until quit.** With `persistent` omitted or false, RecallOS watches for new and changed files during this session. Existing session-only approvals expire on quit.
 - **Sync existing files and continue after relaunch.** With `persistent: true`, RecallOS scans the approved folder and resumes it on relaunch. This includes tray launches at login when Start at login is enabled. RecallOS encrypts the saved settings locally with a key derived from the pairing credential. Stop removes that watch and its upload history. Disconnecting or pairing again clears all watches for the old pairing.

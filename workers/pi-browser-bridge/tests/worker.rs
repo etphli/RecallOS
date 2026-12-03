@@ -1,5 +1,6 @@
 use std::{
     fs,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -17,6 +18,8 @@ struct Observed {
     reject_once: bool,
     batches: Vec<Vec<Value>>,
     statuses: Vec<Value>,
+    rotate_on_poll: Option<PathBuf>,
+    rotated: bool,
 }
 
 type Shared = Arc<Mutex<Observed>>;
@@ -26,11 +29,24 @@ async fn worker(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    assert_eq!(headers["authorization"], "Bearer fixture-hub-token");
     let mut observed = state.lock().unwrap();
+    let expected_token = if observed.rotated {
+        "Bearer fixture-replaced-hub-token"
+    } else {
+        "Bearer fixture-hub-token"
+    };
+    if headers["authorization"] != expected_token {
+        return (StatusCode::UNAUTHORIZED, Json(json!({})));
+    }
     let result = match body["action"].as_str() {
         Some("poll") if observed.deny => return (StatusCode::FORBIDDEN, Json(json!({}))),
-        Some("poll") => json!({"domain_id":"school","run_id":"run"}),
+        Some("poll") => {
+            if let Some(path) = observed.rotate_on_poll.take() {
+                fs::write(path, "fixture-replaced-hub-token\n").unwrap();
+                observed.rotated = true;
+            }
+            json!({"domain_id":"school","run_id":"run"})
+        }
         Some("ingest") => {
             assert_eq!(body["run_id"], "run");
             let records = body["records"].as_array().unwrap();
@@ -111,6 +127,19 @@ async fn posts_export_records_with_stable_keys_and_reports_hub_rejection() {
 
     assert!(!run().status.success());
     assert_eq!(state.lock().unwrap().batches.len(), 2);
+
+    {
+        let mut observed = state.lock().unwrap();
+        observed.deny = false;
+        observed.rotate_on_poll = Some(token_path);
+    }
+    let rotated = run();
+    assert!(
+        rotated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rotated.stderr)
+    );
+    assert_eq!(state.lock().unwrap().statuses[2]["status"], "connected");
 }
 
 #[cfg(unix)]

@@ -1,6 +1,6 @@
 # Connectors
 
-Open **Connectors** on a paired desktop and click **Connect** beside an API source. Paste the provider credential, choose a destination, and click **Connect and sync**. Organato and Canvas also need their server address. Google and Microsoft need delegated access tokens with read permissions. When a token expires, open **Details** and paste its replacement.
+Open **Connectors** on a paired desktop and click **Connect** beside an API source. Paste the provider credential, choose a destination, and click **Connect and sync**. RecallOS fills in the official Organato address. For Canvas, enter your school’s server address. You can correct either address in Details. Google and Microsoft need delegated access tokens with read permissions. When a token expires, open **Details** and paste its replacement.
 
 Quick setup requires a hub administrator with write access to the destination. The Pi installer enables it and the hub stores the credentials encrypted in its private state directory. Existing workers continue to appear in Connectors. On a self-hosted Unix hub, set `RECALLOS_MANAGED_CONNECTORS_DIR` to a private directory with a writable parent and run the hub on a loopback listener.
 

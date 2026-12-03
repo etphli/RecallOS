@@ -28,6 +28,8 @@ export const watches = {
   /** persistent: sync existing files and continue after relaunch; otherwise watch new and changed files until quit. */
   start: (domainId: string, opts: { maxBytes?: number; persistent?: boolean; sortOptions?: { model?: string; speed: "standard" | "fast" } } = {}) =>
     call<Watcher | null>("start_file_watch", { domainId, ...(opts.maxBytes ? { maxBytes: opts.maxBytes } : {}), ...(opts.persistent ? { persistent: true } : {}), ...(opts.sortOptions ? { sortOptions: opts.sortOptions } : {}) }),
+  syncStandard: (sortOptions: { model?: string; speed: "standard" | "fast" }) =>
+    call<Watcher[] | null>("sync_standard_folders", { sortOptions }),
   stop: (id: string) => call<null>("stop_file_watch", { id }),
 };
 

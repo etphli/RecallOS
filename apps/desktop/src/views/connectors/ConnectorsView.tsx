@@ -606,6 +606,20 @@ function Watchers() {
       setPicking(false);
     }
   };
+  const syncStandard = async () => {
+    setPicking(true);
+    try {
+      const result = await watches.syncStandard(localSortOptions(useStore.getState().conn.url));
+      if (result) {
+        setList(result);
+        toast("Downloads and Desktop are being watched.", "success");
+      }
+    } catch (error) {
+      toast(errText(error), "error");
+    } finally {
+      setPicking(false);
+    }
+  };
   const stop = async (id: string) => {
     try {
       await watches.stop(id);
@@ -622,7 +636,11 @@ function Watchers() {
       {!native && <p className="muted">Folder watching runs in the connected desktop app.</p>}
       {native && !online && <p className="muted">Reconnect to your hub to add a folder. Saved watches catch up when it reconnects.</p>}
       {native && online && !available.length && <p className="muted">Watching a folder requires write access to a domain.</p>}
-      {list.length === 0 && !watchError && <p className="muted" style={{ margin: "0 0 8px" }}>No folders are being watched. Choose where to file your documents, then pick a folder to scan.</p>}
+      {list.length === 0 && !watchError && <p className="muted" style={{ margin: "0 0 8px" }}>No folders are being watched.</p>}
+      {native && online && sortable && <div className="connector-quick">
+        <button className="btn primary" disabled={picking} onClick={syncStandard}>Sync Downloads and Desktop</button>
+        <p>Automatically find both folders, sort existing files into School or Personal with AI, and keep syncing after relaunch.</p>
+      </div>}
       {list.map((w) => (
         <div className="watch-row" key={w.id}>
           <span className="p mono" title={w.path}>{w.path}</span>

@@ -119,7 +119,7 @@ export class HubClient {
     const result = await this.call<ConnectorOverview>("GET", "/v1/connectors");
     return { ...result, workers: result.workers ?? [] };
   }
-  connectProvider(id: string, input: { client_id: string; domain_id: string; credential: string; base_url?: string }) {
+  connectProvider(id: string, input: { client_id: string; domain_id: string; credential: string; base_url?: string; reconnect?: boolean }) {
     return this.call<ManagedConnector>("PUT", `/v1/connectors/${seg(id)}/connection`, input);
   }
   setConnectorDomain(worker: ConnectorWorker, domainId: string) {
