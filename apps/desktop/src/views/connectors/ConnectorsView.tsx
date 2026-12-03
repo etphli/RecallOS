@@ -1,3 +1,4 @@
+import { localSortOptions } from "../chat/ChatControls";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ConnectorStatus, ConnectorWorker } from "../../api/types";
 import { isTauri, openPiViewer, openSourceUrl, watches, type Watcher } from "../../api/native";
@@ -5,6 +6,7 @@ import { errText, services, useStore } from "../../state/store";
 import { ago } from "../../lib/format";
 import { ConnectorLogo } from "./ConnectorLogo";
 import { ImportExportButton } from "./ImportExportButton";
+import { ConnectProvider } from "./ConnectProvider";
 import {
   CATALOG, COVERAGE, COVERAGE_ORDER, byCategory, categories, coverageCounts, filterCatalog, formatLabel, unknownEntry,
   type Coverage, type Entry,
@@ -217,6 +219,9 @@ function ConnectorRow({ entry, instance, readOnly, open, onToggle, onSignIn }: {
   const domainName = (id: string) => domains.find((domain) => domain.id === id)?.display_name ?? id;
   const canManage = !!worker?.available_domains.length && !readOnly;
   const queuedOrRunning = worker?.activity === "queued" || worker?.activity === "running";
+  const action = open ? "Hide" : entry.id === "local_fs" ? "Watch folders" : instance.kind !== "unconfigured" ? "Details"
+    : entry.coverage.includes("sync") ? "Connect" : entry.coverage.includes("export") ? "Import" : "Details";
+  const actionLabel = action === "Details" ? "Details for" : action === "Import" ? "Import from" : action;
   const activity = worker && !worker.worker_authorized ? "Worker permissions needed"
     : worker?.activity === "running" ? "Running"
     : worker?.activity === "queued" ? "Queued"
@@ -262,7 +267,7 @@ function ConnectorRow({ entry, instance, readOnly, open, onToggle, onSignIn }: {
         <div>
           {instance.kind === "unconfigured" ? (
             <div className="conn-how">
-              {entry.preset
+              {entry.id === "local_fs" ? "Choose which folders to sync." : entry.preset
                 ? <span className="muted">{paired ? "Import once from this desktop, or set up a worker to re-import it." : "Not set up"}</span>
                 : <><span className="muted">Needs </span>{lowerFirst(entry.auth)}</>}
             </div>
@@ -285,25 +290,47 @@ function ConnectorRow({ entry, instance, readOnly, open, onToggle, onSignIn }: {
         <div className="conn-actions">
           {worker?.continuous && <button className="btn" disabled={busy || !canManage || !worker.online || queuedOrRunning}
             onClick={() => void update()}>Sync now</button>}
-          {entry.reauth === "microsoft" && <button className="btn" onClick={onSignIn}>
-            {state === "connected" && worker?.continuous ? "Pi browser" : "Sign in to School Microsoft"}
-          </button>}
-          <button className="btn ghost" onClick={onToggle} aria-expanded={open} aria-label={`${open ? "Hide" : instance.kind === "unconfigured" && entry.where === "pi" ? "Set up" : "Details for"} ${entry.name}`}>
-            {open ? "Hide" : instance.kind === "unconfigured" && entry.where === "pi" ? "Set up" : "Details"}
+          <button className={action === "Connect" || action === "Import" ? "btn" : "btn ghost"}
+            onClick={onToggle} aria-expanded={open} aria-label={`${actionLabel} ${entry.name}`}>
+            {action}
           </button>
         </div>
       </div>
-      {open && <ConnectorDetail entry={entry} instance={instance} />}
+      {open && <ConnectorDetail entry={entry} instance={instance} readOnly={readOnly} onSignIn={onSignIn} />}
     </>
   );
 }
 
-function ConnectorDetail({ entry, instance }: { entry: Entry; instance: Instance }) {
+const BUILT_IN_EXPORTS: Record<string, { format: string; instruction: string }> = {
+  outlook: { format: "EML or ICS", instruction: "Choose a saved Outlook message or calendar export." },
+  onenote: { format: "OneNote export", instruction: "Choose a PDF or document exported from OneNote." },
+  claude: { format: "Claude export", instruction: "Choose conversations.json from your Claude export." },
+  breezer: { format: "bookmarks HTML", instruction: "Export your bookmarks as HTML from Breezer’s Bookmark Manager." },
+};
+
+function ConnectorDetail({ entry, instance, readOnly, onSignIn }: {
+  entry: Entry; instance: Instance; readOnly: boolean; onSignIn: () => void;
+}) {
   const worker = instance.kind === "worker" ? instance.worker : undefined;
+  const connection = useStore((s) => s.connectors?.managed?.find((item) => item.connector === entry.id));
+  const exported = BUILT_IN_EXPORTS[entry.id];
+  const showConnect = entry.coverage.includes("sync") && (!connection || !worker || connection.device === worker.device);
+  const showAdvanced = entry.where === "pi" && !entry.unknown && instance.kind === "unconfigured" && !connection;
   return (
     <div className="conn-detail">
+      {showConnect && <section className="connector-quick">
+        <h3>{connection ? `Update ${entry.name} credential` : `Connect ${entry.name}`}</h3>
+        {worker && !connection && <p>Starts a separate connection alongside {worker.device}.</p>}
+        <ConnectProvider entry={entry} connection={connection} readOnly={readOnly} />
+      </section>}
+      {exported && <section className="connector-quick">
+        <h3>Import a file</h3>
+        <p>{exported.instruction}</p>
+        <div className="export-import"><ImportExportButton provider={entry.id} format={exported.format} /></div>
+        {entry.reauth === "microsoft" && <button className="btn small ghost" onClick={onSignIn}>Open Pi browser for school sign-in</button>}
+      </section>}
       <div className="grid">
-        <div>
+        {!showConnect && !exported && !entry.preset && <div>
           <h4>How it connects</h4>
           <CoverageExplain entry={entry} />
           {!(entry.preset && instance.kind === "unconfigured") && (
@@ -318,8 +345,8 @@ function ConnectorDetail({ entry, instance }: { entry: Entry; instance: Instance
           {worker && !worker.worker_authorized && <p className="muted">Check the worker token’s write permission and domain grants.</p>}
           {worker?.continuous && !worker.online && <p className="muted">Start the worker or restore its hub connection to use Sync now.</p>}
           {worker && !worker.continuous && <p className="muted">Run the worker again to import an updated file.</p>}
-        </div>
-        {entry.preset ? <ExportHelp entry={entry} preset={entry.preset} /> : instance.kind === "unconfigured" && entry.where === "pi" ? null : entry.id === "local_fs" ? <Watchers /> : (
+        </div>}
+        {entry.preset ? <ExportHelp entry={entry} preset={entry.preset} /> : entry.id === "local_fs" ? <Watchers /> : showConnect || exported || instance.kind === "unconfigured" ? null : (
           <div>
             <h4>What it reads</h4>
             <p style={{ margin: 0 }}>{entry.desc}</p>
@@ -328,7 +355,19 @@ function ConnectorDetail({ entry, instance }: { entry: Entry; instance: Instance
           </div>
         )}
       </div>
-      {instance.kind === "unconfigured" && entry.where === "pi" && !entry.unknown && <SetupGuide entry={entry} />}
+      {worker && (showConnect || exported) && <section>
+        {!worker.worker_authorized && <p>Check this worker’s token, write permission and domain grants.</p>}
+        {worker.continuous && !worker.online && <p>Start the worker or restore its hub connection to use Sync now.</p>}
+        {!worker.continuous && <p>Run the worker again to import an updated file.</p>}
+        {worker.device !== connection?.device && <details className="connector-advanced">
+          <summary>Existing worker settings</summary>
+          <p>To encrypt credentials for this worker, set <code>credential_key_file</code> in its config and import or migrate its credential files.</p>
+        </details>}
+      </section>}
+      {showAdvanced && <details className="connector-advanced">
+        <summary>Advanced worker setup</summary>
+        <SetupGuide entry={entry} />
+      </details>}
     </div>
   );
 }
@@ -425,7 +464,8 @@ function SetupGuide({ entry }: { entry: Entry }) {
   const config = `/etc/recallos/connectors/${instance}.json`;
   const state = `/var/lib/recallos-${instance}`;
   const { source, secrets, oauth } = sourceConfig(entry, state);
-  const hub = mode === "live" && url ? url : "https://your-hub.example";
+  const hub = mode === "live" && url && !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(url)
+    ? url : "http://127.0.0.1:8765";
   const json = JSON.stringify({
     hub,
     hub_token_file: `${state}/hub-token`,
@@ -523,8 +563,15 @@ function Watchers() {
       { id: "w2", path: "~/code", domainId: "projects", maxBytes: 2 << 20, lastError: null, persistent: true },
     ] : [],
   );
-  const [domain, setDomain] = useState(domains[0]?.id ?? "school");
-  const [persistent, setPersistent] = useState(false);
+  const me = useStore((s) => s.me);
+  const online = useStore((s) => s.conn.status === "online");
+  const available = me?.write_policy === "auto_with_undo" ? domains.filter((d) => me.allowed_domains.includes(d.id)) : [];
+  const [domain, setDomain] = useState("");
+  const [persistent, setPersistent] = useState(true);
+  const [picking, setPicking] = useState(false);
+  const sortable = ["school", "personal"].every(id => available.some(d => d.id === id));
+  const sort = domain === "@sort" && sortable;
+  const destination = available.find((d) => d.id === (sort ? "personal" : domain));
   const [watchError, setWatchError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -548,11 +595,29 @@ function Watchers() {
   }, [native]);
 
   const add = async () => {
+    if (!destination || !online || picking) return;
+    setPicking(true);
     try {
-      const w = await watches.start(domain, { persistent });
+      const w = await watches.start(destination.id, { persistent, sortOptions: sort ? localSortOptions(useStore.getState().conn.url) : undefined });
       if (w) setList((l) => [...l.filter((watch) => watch.id !== w.id), w]);
     } catch (e) {
       toast(errText(e), "error");
+    } finally {
+      setPicking(false);
+    }
+  };
+  const syncStandard = async () => {
+    setPicking(true);
+    try {
+      const result = await watches.syncStandard(localSortOptions(useStore.getState().conn.url));
+      if (result) {
+        setList(result);
+        toast("Downloads and Desktop are being watched.", "success");
+      }
+    } catch (error) {
+      toast(errText(error), "error");
+    } finally {
+      setPicking(false);
     }
   };
   const stop = async (id: string) => {
@@ -569,24 +634,33 @@ function Watchers() {
       <h4>Watched folders</h4>
       {watchError && <p className="form-error">{watchError}</p>}
       {!native && <p className="muted">Folder watching runs in the connected desktop app.</p>}
-      {list.length === 0 && <p className="muted" style={{ margin: "0 0 8px" }}>No folders yet.</p>}
+      {native && !online && <p className="muted">Reconnect to your hub to add a folder. Saved watches catch up when it reconnects.</p>}
+      {native && online && !available.length && <p className="muted">Watching a folder requires write access to a domain.</p>}
+      {list.length === 0 && !watchError && <p className="muted" style={{ margin: "0 0 8px" }}>No folders are being watched.</p>}
+      {native && online && sortable && <div className="connector-quick">
+        <button className="btn primary" disabled={picking} onClick={syncStandard}>Sync Downloads and Desktop</button>
+        <p>Automatically find both folders, sort existing files into School or Personal with AI, and keep syncing after relaunch.</p>
+      </div>}
       {list.map((w) => (
         <div className="watch-row" key={w.id}>
           <span className="p mono" title={w.path}>{w.path}</span>
-          <span className="chip">{domains.find((d) => d.id === w.domainId)?.display_name ?? w.domainId}</span>
+          <span className="chip">{w.aiSorted ? "School / Personal · AI" : domains.find((d) => d.id === w.domainId)?.display_name ?? w.domainId}</span>
           <span className="muted">{w.persistent ? "Resumes after relaunch" : "Until quit"}</span>
           <button className="btn small ghost" disabled={!native} onClick={() => stop(w.id)}>Stop</button>
           {w.lastError && <span className="form-error" style={{ margin: 0 }}>{w.lastError}</span>}
         </div>
       ))}
+      <h4 style={{ marginTop: 14 }}>Add another folder</h4>
       <div className="inline" style={{ marginTop: 10 }}>
-        <select className="field" style={{ width: "auto" }} value={domain} onChange={(e) => setDomain(e.target.value)} aria-label="Domain for new folder">
-          {domains.map((d) => <option key={d.id} value={d.id}>{d.display_name}</option>)}
+        <select className="field" style={{ width: "auto" }} value={sort ? "@sort" : destination?.id ?? ""} disabled={!native || !online || picking} onChange={(e) => setDomain(e.target.value)} aria-label="Domain for new folder">
+          <option value="" disabled>Choose a domain</option>
+          {sortable && <option value="@sort">Sort School and Personal with AI</option>}
+          {available.map((d) => <option key={d.id} value={d.id}>{d.display_name}</option>)}
         </select>
-        <button className="btn small" disabled={!native || !domains.length} onClick={add}>Choose folder…</button>
+        <button className="btn small" disabled={!native || !online || !destination || picking} onClick={add}>Choose folder…</button>
       </div>
       {native && <label className="inline" style={{ marginTop: 8 }}>
-        <input type="checkbox" checked={persistent} onChange={(e) => setPersistent(e.target.checked)} />
+        <input type="checkbox" checked={persistent} disabled={picking} onChange={(e) => setPersistent(e.target.checked)} />
         Sync existing files and continue after relaunch
       </label>}
       <h4 style={{ marginTop: 14 }}>Always skipped</h4>

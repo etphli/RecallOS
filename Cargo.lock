@@ -1966,7 +1966,7 @@ checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
 name = "recallos-codex"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "recallos-core",
@@ -1981,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "recallos-connectors"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2014,7 +2014,7 @@ dependencies = [
 
 [[package]]
 name = "recallos-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -2027,7 +2027,7 @@ dependencies = [
 
 [[package]]
 name = "recallos-hub"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "clap",
@@ -2035,6 +2035,7 @@ dependencies = [
  "http-body-util",
  "recallos-codex",
  "recallos-core",
+ "recallos-pi-browser-bridge",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -2044,11 +2045,13 @@ dependencies = [
  "tokio-stream",
  "tower",
  "tower-http",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
 name = "recallos-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "reqwest",
@@ -2060,7 +2063,7 @@ dependencies = [
 
 [[package]]
 name = "recallos-pi-browser-bridge"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

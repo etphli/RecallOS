@@ -9,12 +9,14 @@ Import `invoke` from `@tauri-apps/api/core`. These commands are available to the
 | `disconnect_hub` | Omit | `{ url: null, status: "disconnected" }` |
 | `hub_request` | `{ method: string, path: string, body?: unknown }` | `{ data: unknown, offline: boolean }`. A 204 returns `data: null` |
 | `import_provider_export` | `{ request: { provider, domainId, clientId, hubUrl } }` (strings) | Opens the native file picker and shows the source, record count, hub and destination for confirmation. Returns `{ confirmed: number }` or `null` on cancellation. Requires an online pairing with ingest access. |
-| `start_file_watch` | `{ domainId: string, maxBytes?: number, persistent?: boolean }` | A watcher after a native folder picker and confirmation, or `null` if the user cancels |
+| `sync_standard_folders` | `{ sortOptions: { model?: string, speed: "standard" \| "fast" } }` | Resolves Downloads and Desktop through the OS, shows one native confirmation, then saves both persistent AI-sorted watches atomically. Returns all watches, or `null` on cancel. |
+| `start_file_watch` | `{ domainId: string, maxBytes?: number, persistent?: boolean, sortOptions?: { model?: string, speed: "standard" \| "fast" } }` | A watcher after a native folder picker and confirmation, or `null` if the user cancels |
 | `open_pi_viewer` | Optional `port` from 1 to 65535 (default 16081) | Opens the loopback viewer on that port in the system browser |
+| `search_t3_threads` | `{ query: string }` | Up to 30 local T3 Code v2 matches, each with `id`, `title`, `project` and `excerpt`. Queries need at least three characters. |
 | `list_file_watches` | Omit | An array of watchers |
 | `stop_file_watch` | `{ id: string }` | `null` |
 
-A watcher has `id`, `path`, `domainId`, `maxBytes`, `persistent`, and `lastError` (string or null). The native confirmation shows the folder, hub, destination domain, and what the watch will send.
+A watcher has `id`, `path`, `domainId`, `maxBytes`, `persistent`, `aiSorted`, and `lastError` (string or null). The native confirmation shows the folder, hub, destination domain, and what the watch will send.
 
 - **Until quit.** With `persistent` omitted or false, RecallOS watches for new and changed files during this session. Existing session-only approvals expire on quit.
 - **Sync existing files and continue after relaunch.** With `persistent: true`, RecallOS scans the approved folder and resumes it on relaunch. This includes tray launches at login when Start at login is enabled. RecallOS encrypts the saved settings locally with a key derived from the pairing credential. Stop removes that watch and its upload history. Disconnecting or pairing again clears all watches for the old pairing.
@@ -65,3 +67,12 @@ Include a file handle only after the user approves using that file for the turn.
 Channel messages use the public streaming event types. `file_proposal` also carries `preview: { id, path, diff }`. Use that ID for `apply_file_edit`. Hosted proposals require the upstream `done` event. Local proposals require successful validation by the paired hub. Call `cancel_chat` with `{ id }` to cancel a running stream. Cancellation rejects the stream command with `cancelled`. Stream or terminal errors reject the command. Graph proposals use the normal hub batch preview and apply commands. [Streaming Chat](streaming.md)
 
 Clicking a source URL calls `open_source_url` from the bundled desktop window. HTTP and HTTPS addresses open in the system browser. Local file paths remain selectable text.
+
+
+### Local search and AI preferences
+
+In Search, choose **Search T3 Code** to find thread titles and indexed messages from this computer’s T3 Code v2 history. Enter three or more characters, then select a result to read the matching excerpt in RecallOS. Local searches use its read-only SQLite index and do not send queries or messages to the RecallOS hub.
+
+Open **Settings → AI settings** to choose the Codex host, model and speed for Chat. The composer uses the same preferences. Fast mode requires a model with priority-tier support. Folder sorting uses the local host’s model and speed at the time the watch is approved.
+
+For a mixed folder, choose **Sort School and Personal with AI** in the folder destination menu. The native confirmation covers both domains and the use of OpenAI. Each new or changed document sends its filename and up to 4,000 characters to Codex. New uncertain items go to Personal with low confidence for the startup review. An unavailable model pauses uploads until retry. Existing items follow the hub’s existing source routing and manual locks.

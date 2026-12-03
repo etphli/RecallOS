@@ -7,6 +7,7 @@ mod credentials;
 mod edits;
 mod export_import;
 mod local_files;
+mod t3_search;
 mod transport;
 mod watch_store;
 mod watches;
@@ -147,7 +148,9 @@ fn main() {
             connection_info,
             hub_request,
             watches::start_file_watch,
+            watches::sync_standard_folders,
             watches::list_file_watches,
+            t3_search::search_t3_threads,
             watches::stop_file_watch,
             autostart_status,
             set_autostart,

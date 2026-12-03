@@ -44,9 +44,9 @@ export function TopBar({ attention }: { attention: { connectors: number } }) {
         <span>Search</span>
         <kbd>{mac ? "⌘K" : "Ctrl K"}</kbd>
       </button>
-      <button className="conn" data-status={status} onClick={() => setHubPanel(!hubOpen)} aria-expanded={hubOpen}>
+      <button className="conn" title="Hub and AI settings" data-status={status} onClick={() => setHubPanel(!hubOpen)} aria-expanded={hubOpen}>
         <span className="conn-dot" />
-        {STATUS_TEXT[status] ?? status}
+        {STATUS_TEXT[status] ?? status} · Settings
       </button>
     </header>
   );

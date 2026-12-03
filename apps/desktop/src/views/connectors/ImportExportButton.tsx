@@ -21,7 +21,8 @@ export function ImportExportButton(props: Props) {
   const clientId = useStore((state) => state.me?.id);
   const workspace = useStore((state) => state.workspaceVersion);
 
-  if (!isTauri() || mode !== "live" || !conn.url || conn.status === "disconnected" || !clientId) return null;
+  if (mode === "demo") return <p className="muted">Pair your desktop with your hub to import.</p>;
+  if (!isTauri() || !conn.url || conn.status === "disconnected" || !clientId) return null;
 
   return <ImportControl key={JSON.stringify([workspace, conn.url, clientId, props.provider])}
     {...props} pairing={{ clientId, hubUrl: conn.url, workspace }} online={conn.status === "online"} />;

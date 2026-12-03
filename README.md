@@ -16,11 +16,17 @@ On first launch, the sample workspace lets you explore fictional data. To use yo
 
 ## Find a connector
 
-Open **Connectors** and search by provider, category or format. The catalog includes 61 sources. Choose **API sync** for connections such as GitHub and Google Drive, or **Exported file** to bring in Obsidian notes, Jira issues, calendar events, browser bookmarks and other exports. Open a source for its export instructions. On a paired desktop with write access, choose a destination domain and a file, then confirm the import. You can also run an import worker on your Pi. [Connector setup](docs/connectors.md)
+Open **Connectors** and search by provider, category or format. The catalog includes 61 sources. Click **Connect** to paste a credential for an API source such as GitHub or Google Drive. Click **Import** to bring in a file such as Obsidian notes, Jira issues, calendar events or browser bookmarks. Choose a destination domain when connecting or importing. [Connector setup](docs/connectors.md)
 
 ## Choose where Chat runs
 
 For a paired workspace, choose **This Mac** or **Paired hub** in Chat, then select a model and speed. **Fast** is available for models whose Codex catalog offers priority service. With **This Mac**, interactive Chat uses the desktop's Codex sign-in and your Pi can stay signed out. [Chat setup](docs/pi.md#use-the-macs-codex-account-for-chat)
+
+## Find files and T3 Code conversations
+
+Open **Settings → AI settings** to choose the Codex model and speed. In **Connectors → Files on this device → Watch folders**, click **Sync Downloads and Desktop**. RecallOS finds both system folders and asks once before syncing existing files and future changes. For a different folder, select **Sort School and Personal with AI** and use **Choose folder…**. RecallOS sends the filename and up to 4,000 characters of supported documents to OpenAI. It files uncertain documents in Personal and asks you to review them.
+
+Press **⌘K** on Mac or **Ctrl+K** on Windows and choose **Search T3 Code** to look up local conversation titles and message excerpts. This search reads the T3 Code database on your computer. [Desktop setup and supported files](docs/desktop-native.md)
 
 ## Build the desktop locally
 

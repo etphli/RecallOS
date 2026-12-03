@@ -1,3 +1,4 @@
+import { useChatControls, computerLabel } from "../views/chat/ChatControls";
 import { useEffect, useRef, useState } from "react";
 import { errText, useStore } from "../state/store";
 import { isTauri } from "../api/transport";
@@ -106,6 +107,7 @@ export function HubPanel() {
           )}
         </>
       )}
+      {mode === "live" && native && <AISettings key={conn.url} url={conn.url} />}
       {native && startAtLogin !== null && (
         <label className="check" style={{ marginTop: 14 }}>
           <input
@@ -136,4 +138,22 @@ export function HubPanel() {
       {error && mode === "live" && <p className="form-error" style={{ marginTop: 10 }}>{error}</p>}
     </div>
   );
+}
+
+function AISettings({ url }: { url: string | null }) {
+  const ai = useChatControls(true, url);
+  return <fieldset><legend>AI settings</legend>
+    <p>Chat uses OpenAI Codex. Choose the CLI and model for your next turn.</p>
+    <label className="form-row">Run Codex on <select className="field" value={ai.host} onChange={e => ai.setHost(e.target.value === "hub" ? "hub" : "local")}>
+      <option value="local">{computerLabel}</option><option value="hub">Paired hub</option>
+    </select></label>
+    <label className="form-row">Model <select className="field" disabled={!ai.catalog} value={ai.model?.id ?? ""} onChange={e => ai.setModel(e.target.value)}>
+      {!ai.catalog && <option value="">{ai.loading ? "Loading models…" : "Unavailable"}</option>}
+      {ai.catalog?.models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+    </select></label>
+    <label className="form-row">Speed <select className="field" disabled={!ai.model} value={ai.speed} onChange={e => ai.setSpeed(e.target.value === "fast" ? "fast" : "standard")}>
+      <option value="standard">Standard</option><option value="fast" disabled={!ai.model?.supports_fast}>Fast</option>
+    </select></label>
+    {ai.error && <p role="status">{ai.error} <button className="btn small" onClick={ai.retry}>Retry</button></p>}
+  </fieldset>;
 }

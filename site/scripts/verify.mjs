@@ -178,7 +178,7 @@ try {
       const search = 'input[aria-label="Search connectors"]';
       await app.type(search, "jira");
       await app.waitForFunction(() => document.querySelectorAll(".conn-row").length === 1);
-      await app.click('button[aria-label="Set up Jira"]');
+      await app.click('button[aria-label="Import from Jira"]');
       const guide = await app.$eval(".conn-detail", element => element.textContent);
       check("mobile search opens the Jira CSV setup", guide.includes("CSV") && guide.includes("provider_export") && guide.includes("jira"));
       check("expanded setup fits the phone viewport", await app.$eval(".conn-detail", el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth + 1));

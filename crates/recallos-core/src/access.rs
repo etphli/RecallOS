@@ -327,11 +327,21 @@ impl Store {
     }
 
     pub fn rotate_client(&mut self, admin: &Client, client_id: &str) -> Result<IssuedClient> {
+        self.rotate_client_with(admin, client_id, |_| Ok(()))
+    }
+
+    pub fn rotate_client_with<E: From<Error>>(
+        &mut self,
+        admin: &Client,
+        client_id: &str,
+        persist: impl FnOnce(&str) -> std::result::Result<(), E>,
+    ) -> std::result::Result<IssuedClient, E> {
         admin.require_admin()?;
         let tx = self.transaction()?;
         let client = manageable(&tx, admin, client_id)?;
         let issued = replace_token(&tx, client)?;
-        tx.commit()?;
+        persist(&issued.token)?;
+        tx.commit().map_err(Error::from)?;
         Ok(issued)
     }
 

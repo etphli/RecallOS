@@ -15,6 +15,7 @@ fn settings(path: &Path, hub: &Hub, persistent: bool) -> WatchSettings {
     WatchSettings {
         id: Uuid::new_v4(),
         persistent,
+        sort_options: None,
         path,
         root,
         origin: hub.origin.to_string(),
@@ -63,6 +64,56 @@ async fn wait_for_receipt(hub: &Hub, watch: &Watch, relative: &str, contents: &s
         content: Sha256::digest(contents.as_bytes()).into(),
     };
     wait_until(|| hub.watches.contains(watch.settings.id, &receipt).unwrap()).await;
+}
+
+#[test]
+fn standard_folder_pair_is_atomic_and_reuses_saved_watches() {
+    let data = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let desktop = files.path().join("Desktop");
+    let downloads = files.path().join("Downloads");
+    fs::create_dir(&desktop).unwrap();
+    fs::create_dir(&downloads).unwrap();
+    let profile = Profile::new("http://127.0.0.1:7431".into(), "fixture".into());
+    let hub = Hub::new(&profile, data.path()).unwrap();
+    let pair = || {
+        [&downloads, &desktop]
+            .into_iter()
+            .map(|path| {
+                let mut config = settings(path, &hub, true);
+                config.domain_id = "personal".into();
+                config.sort_options = Some(Default::default());
+                config
+            })
+            .collect::<Vec<_>>()
+    };
+    let conflicting = hub
+        .watches
+        .add(settings(&desktop, &hub, true), &hub.stopped)
+        .unwrap();
+    assert!(hub.watches.add_group(pair(), &hub.stopped, true).is_err());
+    assert_eq!(hub.watches.list().unwrap().len(), 1);
+    hub.watches.stop(conflicting.settings.id).unwrap();
+    let first = hub
+        .watches
+        .add_group(vec![pair().remove(0)], &hub.stopped, true)
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    let rest = hub.watches.add_group(pair(), &hub.stopped, true).unwrap();
+    assert_eq!(rest.len(), 1);
+    assert!(hub
+        .watches
+        .add_group(pair(), &hub.stopped, true)
+        .unwrap()
+        .is_empty());
+    let restored = Hub::new(&profile, data.path())
+        .unwrap()
+        .watches
+        .list()
+        .unwrap();
+    assert_eq!(restored.len(), 2);
+    assert!(restored.iter().all(|w| w.persistent && w.ai_sorted));
+    assert!(restored.iter().any(|w| w.id == first[0].settings.id));
 }
 
 #[test]
@@ -461,4 +512,94 @@ fn extracts_docx_text_and_builtin_entities() {
     zip.write_all(b"<document xmlns:w=\"urn:word\"><w:p><w:r><w:t>School &amp; research &#x2713;</w:t></w:r></w:p></document>").unwrap();
     let bytes = zip.finish().unwrap().into_inner();
     assert_eq!(docx_text(&bytes).as_deref(), Some("School & research ✓\n"));
+}
+
+#[tokio::test]
+#[ignore = "uses the signed-in local Codex CLI with synthetic excerpts"]
+async fn codex_sorts_school_personal_and_uncertain_files() {
+    for (text, expected, confidence) in [
+        ("Year 11 Physics assessment task. Submit your projectile motion lab report to your teacher by Friday. Marking rubric attached.", "school", 0.9),
+        ("My weekend grocery list for home: milk, eggs and cat food.", "personal", 0.9),
+        ("Tuesday. 4pm.", "personal", 0.4),
+    ] {
+        let mut record = json!({"title":"note.txt","raw_text":text});
+        sort_file(&mut record, &Default::default(), &CancellationToken::new()).await.unwrap();
+        assert_eq!(record["domain_id"], expected);
+        assert_eq!(record["confidence"], confidence);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable paired hub and signed-in Codex; uses synthetic files"]
+async fn sorted_watch_uploads_existing_files_to_both_domains() {
+    let origin = std::env::var("RECALLOS_TEST_SORT_HUB").unwrap();
+    let token = std::env::var("RECALLOS_TEST_SORT_TOKEN").unwrap();
+    let profile = Profile::new(origin.clone(), token.clone());
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let hub = Arc::new(Hub::new(&profile, data.path()).unwrap());
+    let client = crate::transport::client().unwrap();
+    let who: Value = client
+        .get(format!("{origin}/v1/access/me"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(who["name"], "synthetic-sorted-watch");
+    let cases = [
+        (
+            "assessment.md",
+            "Year 11 Physics assessment. Submit the lab report to your teacher for marking.",
+            "school",
+        ),
+        (
+            "groceries.txt",
+            "My weekend shopping list for home: cat food, milk and eggs.",
+            "personal",
+        ),
+    ];
+    for (name, text, _) in cases {
+        fs::write(folder.path().join(name), text).unwrap();
+    }
+    let mut options = settings(folder.path(), &hub, true);
+    options.client_id = who["id"].as_str().unwrap().to_owned();
+    options.sort_options = Some(Default::default());
+    options.domain_id = "personal".into();
+    let watch = hub.watches.add(options, &hub.stopped).unwrap();
+    watch.launch(client.clone(), Arc::clone(&hub), Uuid::new_v4());
+    tokio::time::timeout(Duration::from_secs(240), async {
+        loop {
+            let graph: Value = client
+                .get(format!("{origin}/v1/graph"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let nodes = graph["nodes"].as_array().unwrap();
+            if cases.iter().all(|(name, _, domain)| {
+                nodes
+                    .iter()
+                    .any(|n| n["title"] == *name && n["domain_id"] == *domain)
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(750)).await;
+        }
+    })
+    .await
+    .expect("synthetic files were not found in their expected domains");
+    for (name, text, _) in cases {
+        wait_for_receipt(&hub, &watch, name, text).await;
+    }
+    hub.stopped.cancel();
 }

@@ -97,7 +97,7 @@ fn writer(db: &mut Store, domains: &[&str], name: &str) -> IssuedClient {
 
 fn prepare(request: &ImportRequest, path: &Path) -> PreparedImport {
     PreparedImport::read(
-        ProviderPreset::find(&request.provider).unwrap(),
+        ExportPreset::find(&request.provider).unwrap(),
         path,
         &request.import_scope(Uuid::nil()),
     )
@@ -142,7 +142,7 @@ fn every_preset_reads_its_single_file_format() {
             ExportFormat::Opml => "feeds.opml",
         };
         let path = fixture.join(file);
-        let prepared = PreparedImport::read(preset, &path, &scope)
+        let prepared = PreparedImport::read(ExportPreset::Catalog(preset), &path, &scope)
             .unwrap_or_else(|error| panic!("{id}: {error:?}"));
         let expected = if matches!(preset.format, ExportFormat::Csv | ExportFormat::Bookmarks) {
             2
@@ -174,7 +174,9 @@ fn rejects_oversized_files_and_directories() {
     let preset = ProviderPreset::find("obsidian").unwrap();
     let path = dir.path().join("folder.md");
     std::fs::create_dir(&path).unwrap();
-    let error = PreparedImport::read(preset, &path, &scope).err().unwrap();
+    let error = PreparedImport::read(ExportPreset::Catalog(preset), &path, &scope)
+        .err()
+        .unwrap();
     assert_eq!(error.code, "export_file");
 
     let path = dir.path().join("too-big.md");
@@ -182,7 +184,9 @@ fn rejects_oversized_files_and_directories() {
         .unwrap()
         .set_len((MAX_EXPORT_BYTES + 1) as u64)
         .unwrap();
-    let error = PreparedImport::read(preset, &path, &scope).err().unwrap();
+    let error = PreparedImport::read(ExportPreset::Catalog(preset), &path, &scope)
+        .err()
+        .unwrap();
     assert_eq!(error.code, "export_limit");
 }
 
@@ -398,5 +402,30 @@ async fn real_hub_batches_resume_after_lost_acknowledgement_and_report_partial_p
             assert_eq!(resumed.confirmed, BATCH_RECORDS + 1);
             assert_eq!(server.nodes(&hub).await.len(), BATCH_RECORDS + 1);
         }
+    }
+}
+
+#[test]
+fn built_in_exports_use_the_desktop_file_parser() {
+    let directory = tempfile::tempdir().unwrap();
+    let scope = Scope {
+        domain: "school".into(),
+        device: "test-desktop".into(),
+    };
+    let fixtures = [
+        ("breezer", "links.html", "<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p><DT><A HREF=\"https://example.com/guide\">Breezer guide</A></DL><p>", "Breezer guide"),
+        ("claude", "conversations.json", r#"[{"uuid":"one","name":"Claude notes","chat_messages":[{"sender":"human","text":"A sample question"}]}]"#, "Claude notes"),
+        ("outlook", "message.eml", "Subject: Sample mail\r\nFrom: Someone <sender@example.com>\r\n\r\nSample text.\r\n", "Sample mail"),
+        ("onenote", "school.txt", "A OneNote export in plain text.", "school"),
+    ];
+    for (provider, name, bytes, title) in fixtures {
+        let path = directory.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let prepared = PreparedImport::read(ExportPreset::find(provider).unwrap(), &path, &scope)
+            .unwrap_or_else(|error| panic!("{provider}: {error:?}"));
+        assert!(prepared
+            .records
+            .iter()
+            .any(|record| record.connector == provider && record.title == title));
     }
 }

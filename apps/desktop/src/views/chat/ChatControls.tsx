@@ -22,6 +22,8 @@ function load(key: string): Preferences {
   }
 }
 
+export const localSortOptions = (url: string | null) => load("recallos.chat.preferences." + (url ?? "demo")).local;
+
 type CatalogState = { host: ChatHost; catalog?: ChatCatalog; error?: string; legacy?: boolean };
 
 export function useChatControls(live: boolean, hubUrl: string | null) {
@@ -46,9 +48,16 @@ export function useChatControls(live: boolean, hubUrl: string | null) {
     return () => { current = false; };
   }, [host, live, attempt]);
 
+  useEffect(() => {
+    const refresh = () => setPrefs(load(key));
+    refresh();
+    window.addEventListener("recallos-chat-settings", refresh);
+    return () => window.removeEventListener("recallos-chat-settings", refresh);
+  }, [key]);
+
   function save(next: Preferences) {
     setPrefs(next);
-    try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* Keep this session's selection. */ }
+    try { localStorage.setItem(key, JSON.stringify(next)); window.dispatchEvent(new Event("recallos-chat-settings")); } catch { /* Keep this session's selection. */ }
   }
 
   const current = result?.host === host ? result : null;

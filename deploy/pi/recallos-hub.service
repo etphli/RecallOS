@@ -9,6 +9,7 @@ StateDirectory=recallos
 StateDirectoryMode=0700
 Environment=PATH=/opt/recallos/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
 Environment=HOME=/var/lib/recallos
+Environment=RECALLOS_MANAGED_CONNECTORS_DIR=/var/lib/recallos/managed-connectors
 WorkingDirectory=/var/lib/recallos
 UMask=0077
 ExecStart=/usr/local/lib/recallos/recallos-hub --database /var/lib/recallos/hub.sqlite serve --bind 127.0.0.1:8765

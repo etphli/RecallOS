@@ -1,4 +1,4 @@
-# Drive the installed WebView through Windows' accessibility API, as a screen reader does.
+﻿# Drive the installed WebView through Windows' accessibility API, as a screen reader does.
 param([Parameter(Mandatory)][int]$AppProcessId)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -48,9 +48,9 @@ function Invoke-Control([string]$name) {
     [RecallOSTestMouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 200
 }
-Invoke-Control 'Sample workspace'
+Invoke-Control 'Sample workspace · Settings'
 $null = Find-Control 'Hub address'
-Invoke-Control 'Sample workspace'
+Invoke-Control 'Sample workspace · Settings'
 Invoke-Control 'Tree'
 $null = Find-Control 'Module 6 practical report'
 Invoke-Control 'Chat'
