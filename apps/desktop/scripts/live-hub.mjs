@@ -98,6 +98,7 @@ try {
   const t3Queries = [];
   const watchRequests = [];
   const standardRequests = [];
+  let watchedFolders = [];
   let delayedPropertySave;
   let delayedSearch;
   page.on("pageerror", error => errors.push(error.message));
@@ -107,11 +108,12 @@ try {
       t3Queries.push(args.query);
       return [{id:"thread", title:"Homework tracker", project:"Study", excerpt:"Biology worksheet feedback"}];
     }
-    if (name === "list_file_watches") return [];
+    if (name === "list_file_watches") return watchedFolders;
     if (name === "sync_standard_folders") {
       standardRequests.push(args);
-      return ["Downloads", "Desktop"].map(path => ({ path, id: path, aiSorted: true,
+      watchedFolders = ["Downloads", "Desktop"].map(path => ({ path, id: path, aiSorted: true,
         domainId: "personal", maxBytes: 2097152, persistent: true, lastError: null }));
+      return watchedFolders;
     }
     if (name === "start_file_watch") {
       watchRequests.push(args);
@@ -142,9 +144,17 @@ try {
     window.__TAURI_INTERNALS__ = { invoke: (name, args) => window.fixtureIPC(name, args) };
   });
   await page.goto("http://127.0.0.1:" + ui.httpServer.address().port, { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(name => document.querySelector(".statusbar")?.textContent.includes(`Signed in as ${name}`), {}, clientName);
   const prompt = ".startup-clarification";
-  await page.waitForSelector(prompt);
+  try {
+    await page.waitForFunction(name => document.querySelector(".statusbar")?.textContent.includes(`Signed in as ${name}`), { timeout: 45000, polling: 150 }, clientName);
+    await page.waitForSelector(prompt, { timeout: 45000 });
+  } catch (cause) {
+    const state = await page.evaluate(() => ({
+      title: document.title, status: document.querySelector(".statusbar")?.textContent,
+      notices: Array.from(document.querySelectorAll('[role="alert"], .notice')).map(el => el.textContent.slice(0, 240)),
+    }));
+    throw new Error(`Paired fixture startup failed: ${JSON.stringify({ state, errors })}`, { cause });
+  }
   assert.match(await page.$eval(prompt, el => el.innerText), /Field survey notes/);
   await page.waitForFunction(() => document.querySelector(".clarification-source")?.textContent?.includes("Field survey notes"));
   const clearance = await page.evaluate(() => {
@@ -264,6 +274,12 @@ try {
   assert.equal(standardRequests.length, 1);
   assert.ok(standardRequests[0].sortOptions);
   assert.deepEqual(await page.$$eval(".watch-row .mono", els => els.map(el => el.textContent)), ["Downloads", "Desktop"]);
+  await page.select(folder, "projects");
+  await page.click("button::-p-text(Choose folder…)");
+  await page.waitForFunction(() => !document.querySelector('.conn-detail select[aria-label="Domain for new folder"]')?.disabled);
+  assert.deepEqual(watchRequests.at(-1), { domainId: "projects" });
+  assert.equal(standardRequests.length, 1, "Choosing a custom folder must use the normal picker");
+  await (await page.$(".conn-detail")).screenshot({ path: "smoke-output/standard-and-custom-folders.png" });
   await page.click(".search-trigger");
   await page.click('button::-p-text(Search T3 Code)');
   await page.type('input[aria-label="Search T3 Code"]', "biology");

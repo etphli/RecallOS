@@ -650,6 +650,7 @@ function Watchers() {
           {w.lastError && <span className="form-error" style={{ margin: 0 }}>{w.lastError}</span>}
         </div>
       ))}
+      <h4 style={{ marginTop: 14 }}>Add another folder</h4>
       <div className="inline" style={{ marginTop: 10 }}>
         <select className="field" style={{ width: "auto" }} value={sort ? "@sort" : destination?.id ?? ""} disabled={!native || !online || picking} onChange={(e) => setDomain(e.target.value)} aria-label="Domain for new folder">
           <option value="" disabled>Choose a domain</option>
