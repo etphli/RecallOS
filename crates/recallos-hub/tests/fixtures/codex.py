@@ -69,13 +69,25 @@ def app_server():
             assert not context["edges"]
         proposal = {
             "message": "Before and after.",
-            "operations": [{
+            "operations": [] if not context["nodes"] else [{
                 "op": "update_node", "id": context["nodes"][0]["id"],
                 "title": "Proposed title", "kind": None, "summary": None,
                 "properties": None, "confidence": None,
             }],
             "replacement_text": "Replacement contents" if "document" in context else None,
         }
+        if context["message"].startswith("Standalone"):
+            assert not any(context[key] for key in ("allowed_domains", "nodes", "edges", "sources"))
+            assert "workspace" not in context
+            assert model == "fixture"
+            assert params["serviceTierForTurn"] == "default"
+        if context["message"] == "Standalone follow-up":
+            prior, = context["history"]
+            assert prior["message"] == "Standalone introduction"
+            assert prior["answer"] == "Before and after."
+            assert "pending_operations" not in prior
+        if context["message"] == "Standalone private follow-up omitted":
+            assert "history" not in context
         if context["message"] == "Automatically apply the title":
             proposal["message"] = "**Proposed title**\n\n- Applied by RecallOS when auto-apply is enabled."
         if context["message"] == "Make that shorter":

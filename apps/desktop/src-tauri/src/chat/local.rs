@@ -1,4 +1,4 @@
-use super::{cancelled, ChatRequest, Event, PreviousTurn};
+use super::{cancelled, ChatHost, ChatRequest, Event, PreviousTurn};
 use crate::{
     connection::Hub,
     edits::{Edits, SelectedFile},
@@ -6,7 +6,8 @@ use crate::{
 };
 use hmac::{Hmac, Mac};
 use recallos_codex::{
-    CodexError, CodexEvent, CodexRunner, ProposalRequest, ProposalTask, SelectedDocument,
+    ChatTurn, CodexError, CodexEvent, CodexRunner, Proposal, ProposalRequest, ProposalTask,
+    SelectedDocument,
 };
 use reqwest::{Client, Method};
 use serde::Deserialize;
@@ -110,6 +111,32 @@ impl LocalChat {
         }
         drafts.push_back(draft);
     }
+
+    fn standalone_history(&self, previous: &[PreviousTurn], selection: &str) -> Vec<ChatTurn> {
+        let mut drafts = self.drafts.lock().expect("chat drafts lock poisoned");
+        expire(&mut drafts);
+        let mut seen = BTreeSet::new();
+        previous
+            .iter()
+            .filter(|turn| seen.insert(&turn.id))
+            .filter_map(|turn| {
+                let draft = drafts.iter().find(|draft| {
+                    draft.id == turn.id
+                        && (draft.selection.is_empty() || draft.selection == selection)
+                })?;
+                Some(ChatTurn {
+                    message: draft.message.clone(),
+                    answer: draft.answer.clone(),
+                    pending_operations: Vec::new(),
+                    pending_replacement: if turn.pending_file {
+                        draft.replacement.clone()
+                    } else {
+                        None
+                    },
+                })
+            })
+            .collect()
+    }
 }
 
 fn expire(drafts: &mut VecDeque<Draft>) {
@@ -127,6 +154,115 @@ struct Prepared {
 struct Completed {
     operations: Vec<Value>,
     context_id: Option<String>,
+}
+
+pub(super) async fn stream_standalone(
+    chat: &LocalChat,
+    request: &ChatRequest,
+    file: Option<Arc<SelectedFile>>,
+    edits: &Edits,
+    stop: &CancellationToken,
+    make_runner: impl FnOnce() -> Result<CodexRunner>,
+    mut send: impl FnMut(Event) -> Result<()> + Send,
+) -> Result<()> {
+    request.check_size()?;
+    if request.host != ChatHost::Local
+        || request.node_ids.as_ref().is_some_and(|ids| !ids.is_empty())
+        || request
+            .domains
+            .as_ref()
+            .is_some_and(|domains| !domains.is_empty())
+    {
+        return Err(Error::new(
+            "invalid_request",
+            "Chat without a hub needs the local Codex CLI and cannot include graph context.",
+        ));
+    }
+    let (document, selection) = if let Some(file) = &file {
+        file.check_snapshot()?;
+        (
+            Some(SelectedDocument {
+                name: file.name.clone(),
+                text: file.text.clone(),
+            }),
+            chat.selection(file),
+        )
+    } else {
+        (None, String::new())
+    };
+    let mut context = ProposalRequest {
+        task: ProposalTask::Chat {
+            message: request.message.clone(),
+            history: chat.standalone_history(
+                request.previous_turns.as_deref().unwrap_or_default(),
+                &selection,
+            ),
+        },
+        allowed_domains: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        sources: Vec::new(),
+        workspace: None,
+        document,
+    };
+    fit_document(&mut context)?;
+    let proposal = run_turn(request, &context, stop, make_runner, &mut send).await?;
+    if stop.is_cancelled() {
+        return Err(cancelled());
+    }
+    if !proposal.operations.is_empty() {
+        return Err(runner_error(CodexError::InvalidProposal));
+    }
+    if let Some(content) = &proposal.file_rewrite {
+        send(file_preview(edits, file, content)?)?;
+    }
+    let id = Uuid::new_v4().to_string();
+    chat.remember(Draft {
+        selection,
+        id: id.clone(),
+        message: request.message.clone(),
+        answer: proposal.message,
+        replacement: proposal.file_rewrite,
+        created: Instant::now(),
+    });
+    send(Event::Context { id })?;
+    send(Event::Done)
+}
+
+async fn run_turn(
+    input: &ChatRequest,
+    context: &ProposalRequest,
+    stop: &CancellationToken,
+    make_runner: impl FnOnce() -> Result<CodexRunner>,
+    send: &mut (impl FnMut(Event) -> Result<()> + Send),
+) -> Result<Proposal> {
+    make_runner()?
+        .propose_stream_with_options(context, stop, &input.options(), |event| {
+            let event = match event {
+                CodexEvent::Progress(step) => Event::Progress {
+                    text: step.as_str().to_owned(),
+                },
+                CodexEvent::AnswerDelta(text) => Event::TextDelta { text },
+                CodexEvent::ReasoningSummaryDelta(text) => Event::SummaryDelta { text },
+            };
+            if send(event).is_err() {
+                stop.cancel();
+            }
+        })
+        .await
+        .map_err(runner_error)
+}
+
+fn file_preview(edits: &Edits, file: Option<Arc<SelectedFile>>, content: &str) -> Result<Event> {
+    let file = file.ok_or_else(invalid_context)?;
+    file.check_snapshot()?;
+    let name = file.name.clone();
+    let preview = edits.completed_chat_preview(file, content.to_owned())?;
+    Ok(Event::FileProposal {
+        name,
+        content: content.to_owned(),
+        preview,
+    })
 }
 
 pub(super) struct LocalTurn<'a> {
@@ -183,28 +319,16 @@ impl LocalTurn<'_> {
                     request.previous_turns.as_deref().unwrap_or_default(),
                 );
             }
-            prepared.fit_document()?;
+            fit_document(&mut prepared.request)?;
         }
-        let proposal = make_runner()?
-            .propose_stream_with_options(
-                &prepared.request,
-                self.stop,
-                &request.options(),
-                |event| {
-                    let event = match event {
-                        CodexEvent::Progress(step) => Event::Progress {
-                            text: step.as_str().to_owned(),
-                        },
-                        CodexEvent::AnswerDelta(text) => Event::TextDelta { text },
-                        CodexEvent::ReasoningSummaryDelta(text) => Event::SummaryDelta { text },
-                    };
-                    if send(event).is_err() {
-                        self.stop.cancel();
-                    }
-                },
-            )
-            .await
-            .map_err(runner_error)?;
+        let proposal = run_turn(
+            request,
+            &prepared.request,
+            self.stop,
+            make_runner,
+            &mut send,
+        )
+        .await?;
         self.check_pairing()?;
 
         let operations =
@@ -233,15 +357,7 @@ impl LocalTurn<'_> {
         self.check_pairing()?;
 
         if let Some(content) = &proposal.file_rewrite {
-            let file = file.ok_or_else(invalid_context)?;
-            file.check_snapshot()?;
-            let name = file.name.clone();
-            let preview = self.edits.completed_chat_preview(file, content.clone())?;
-            send(Event::FileProposal {
-                name,
-                content: content.clone(),
-                preview,
-            })?;
+            send(file_preview(self.edits, file, content)?)?;
         }
         if !completed.operations.is_empty() {
             send(Event::Proposal {
@@ -336,30 +452,30 @@ impl Prepared {
         }
         Ok(())
     }
+}
 
-    fn fit_document(&mut self) -> Result<()> {
-        if request_fits(&self.request) {
-            return Ok(());
-        }
-        self.request.sources.clear();
-        for node in &mut self.request.nodes {
-            node.properties.clear();
-            node.summary.clear();
-        }
-        while !request_fits(&self.request) {
-            let ProposalTask::Chat { history, .. } = &mut self.request.task else {
-                return Err(invalid_context());
-            };
-            if history.is_empty() {
-                return Err(Error::new(
-                    "body_too_large",
-                    "The selected file and chat context exceed the Codex request limit. Select a smaller file or fewer nodes.",
-                ));
-            }
-            history.remove(0);
-        }
-        Ok(())
+fn fit_document(request: &mut ProposalRequest) -> Result<()> {
+    if request_fits(request) {
+        return Ok(());
     }
+    request.sources.clear();
+    for node in &mut request.nodes {
+        node.properties.clear();
+        node.summary.clear();
+    }
+    while !request_fits(request) {
+        let ProposalTask::Chat { history, .. } = &mut request.task else {
+            return Err(invalid_context());
+        };
+        if history.is_empty() {
+            return Err(Error::new(
+                "body_too_large",
+                "The selected file and chat context exceed the Codex request limit. Select a smaller file or fewer nodes.",
+            ));
+        }
+        history.remove(0);
+    }
+    Ok(())
 }
 
 fn request_fits(request: &ProposalRequest) -> bool {

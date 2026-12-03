@@ -424,6 +424,8 @@ h3 .count { color: var(--faint); font-weight: 400; font-variant-numeric: tabular
   background: none; color: var(--ink-2); font-size: 12.5px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .model-hosts button:hover { background: var(--bg-2); color: var(--ink); }
+.model-hosts button:disabled { color: var(--faint); cursor: default; }
+.model-hub-context { display: flex; align-items: center; gap: 5px; padding: 5px 8px; color: var(--mute); font-size: 11.5px; }
 .model-hosts button[aria-pressed="true"] { background: var(--bg-3); border-color: var(--line-2); color: var(--ink); }
 .model-host-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.2px var(--mute); }
 .model-hosts button[aria-pressed="true"] .model-host-dot { background: var(--ok); box-shadow: none; }

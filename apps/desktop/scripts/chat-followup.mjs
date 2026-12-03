@@ -61,23 +61,51 @@ try {
   });
   const page = await browser.newPage();
   const dispatched = [];
-  let localLoads = 0;
+  const standaloneRequests = [];
+  let localAvailable = false;
+  let paired = true;
+  let hubOffline = false;
   let autoApply = false;
+  const pickedFile = { fileId: "fixture-file", name: "draft.md", path: "/fixture/draft.md", text: "Old draft" };
   await page.exposeFunction("fixtureIPC", async (name, args) => {
-    if (name === "connection_info") return { url: origin, status: "online" };
-    if (name === "hub_request") return { data: await request(args.method, args.path, args.body), offline: false };
+    if (name === "connection_info") return { url: paired ? origin : null, status: !paired ? "disconnected" : hubOffline ? "offline" : "online" };
+    if (name === "hub_request") {
+      assert.ok(paired, "An unpaired desktop must not consult the hub");
+      if (hubOffline) throw { code: "offline", message: "The fixture hub is offline." };
+      return { data: await request(args.method, args.path, args.body), offline: false };
+    }
     if (name === "autostart_status") return false;
+    if (name === "pick_edit_file") return pickedFile;
     if (name === "chat_auto_apply") {
       if (args?.enable !== undefined) autoApply = args.enable;
       return autoApply;
     }
     if (name === "get_chat_models") {
-      if (args.host === "hub") return request("GET", "/v1/chat/models");
-      if (!localLoads++) throw new Error("Codex is not signed in on this computer.");
+      if (args.host === "hub") {
+        assert.ok(paired && !hubOffline, "A disconnected desktop must use the local model catalog");
+        return request("GET", "/v1/chat/models");
+      }
+      if (!localAvailable) throw new Error("Codex is not signed in on this computer.");
       return { default_model: "local-test", models: [{ id: "local-test", label: "Local fixture", supports_fast: false }] };
     }
     if (name === "stream_chat") {
       assert.match(args.id, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+      if (args.request.standalone) {
+        assert.equal(args.request.host, "local");
+        assert.equal(args.request.model, "local-test");
+        assert.equal(args.request.speed, "standard");
+        assert.equal(args.request.nodeIds, undefined);
+        assert.equal(args.request.domains, undefined);
+        standaloneRequests.push(args.request);
+        const events = [{ type: "text_delta", text: "**Local Codex reply.**" }];
+        if (args.request.fileId) {
+          assert.equal(args.request.fileId, pickedFile.fileId);
+          events.push({ type: "file_proposal", name: pickedFile.name, content: "New draft", preview: {
+            id: "standalone-preview", path: pickedFile.path, diff: "@@ -1 +1 @@\n-Old draft\n+New draft",
+          } });
+        }
+        return [...events, { type: "context", id: `standalone-${standaloneRequests.length}` }, { type: "done" }];
+      }
       const { message, nodeIds, domains, previousTurns, host, model, speed, effort } = args.request;
       assert.equal(host, "hub");
       dispatched.push({ model, speed, effort });
@@ -151,6 +179,7 @@ try {
     await closeWithEscape();
   }
   await page.waitForSelector(".chat-catalog-status ::-p-text(Codex is not signed in)");
+  localAvailable = true;
   await page.click(".chat-catalog-status button::-p-text(Retry)");
   await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-label").includes("Local fixture"), {}, trigger);
   assert.equal(await page.$(".chat-catalog-status"), null);
@@ -250,6 +279,22 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes("Undone"));
   assert.equal((await request("GET", "/v1/nodes/" + node)).node.title, "School note");
 
+  // A paired user can opt out of hub context without inheriting graph Chat history.
+  await openPicker();
+  await host(await page.evaluate(() => /Mac/i.test(navigator.platform)) ? "This Mac" : "This computer");
+  const contextToggle = await page.waitForSelector(panel + " label.model-hub-context input");
+  await contextToggle.click();
+  await closeWithEscape();
+  await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-label")?.includes("Local fixture"), {}, trigger);
+  await page.click('label.chat-auto-apply input');
+  await page.type(message, "Use local Chat while paired");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => [...document.querySelectorAll(".chat-markdown strong")].some(el => el.textContent === "Local Codex reply."));
+  assert.deepEqual(standaloneRequests[0].previousTurns, []);
+  await openPicker();
+  await host("Paired hub");
+  await closeWithEscape();
+
   // 390 px touch: the popover fits, and taps choose the model and speed.
   started = performance.now();
   // Switching to touch emulation reloads the page.
@@ -275,8 +320,43 @@ try {
   assert.equal(await label(), "Model: Fixture Fast, Fast speed, on Paired hub");
   assert.equal(dispatched.length, 3, "Touch selection sent nothing");
   timings.touch = performance.now() - started;
+
+  // A native install can chat without pairing, including a follow-up with a picked file.
+  paired = false;
+  autoApply = false;
+  await page.setViewport({ width: 1280, height: 800 });
+  await page.reload({ waitUntil: "networkidle0" });
+  await page.click("button::-p-text(Chat)");
+  await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-label")?.includes("Local fixture, Standard speed")
+    && document.querySelector(sel)?.getAttribute("aria-label")?.includes("without hub context"), {}, trigger);
+  await openPicker();
+  assert.equal(await page.$eval(panel + ' button::-p-text(Paired hub)', button => button.disabled), true);
+  await closeWithEscape();
+  await page.type(message, "Start a standalone conversation");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector(".chat-markdown strong")?.textContent === "Local Codex reply.");
+  await page.click('button[aria-label="Attach a text file"]');
+  await page.waitForSelector(".attach-note");
+  await page.type(message, "Edit the attached draft");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.body.innerText.includes("New draft"));
+  assert.deepEqual(standaloneRequests[2].previousTurns.map(turn => turn.id), ["standalone-2"]);
+  assert.equal(standaloneRequests[2].fileId, pickedFile.fileId);
+  assert.equal(standaloneRequests[2].file, undefined);
+
+  // A saved pairing with an unavailable hub and no cached graph must still open Chat.
+  paired = true;
+  hubOffline = true;
+  await page.reload({ waitUntil: "networkidle0" });
+  await page.click("button::-p-text(Chat)");
+  await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-label")?.includes("Local fixture"), {}, trigger);
+  await page.type(message, "Continue while the hub is offline");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector(".chat-markdown strong")?.textContent === "Local Codex reply.");
+  assert.equal(standaloneRequests.length, 4);
   console.log("Picker timings (ms):", Object.fromEntries(Object.entries(timings).map(([key, value]) => [key, Math.round(value)])));
   console.log("Chat passed with persisted model and reasoning choices, Markdown, and an automatically applied and undone graph edit.");
+  console.log("Standalone Chat passed without pairing or a reachable hub, including history and a native file proposal.");
 } finally {
   await browser?.close();
   if (ui) await new Promise(resolve => ui.httpServer.close(resolve));

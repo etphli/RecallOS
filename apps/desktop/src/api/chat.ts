@@ -4,7 +4,7 @@ import { toHubError } from "./transport";
 
 export type ChatHost = "local" | "hub";
 export type ChatSpeed = "standard" | "fast";
-export type ChatExecution = { host: ChatHost; model?: string; speed: ChatSpeed; effort?: string };
+export type ChatExecution = { host: ChatHost; model?: string; speed: ChatSpeed; effort?: string; standalone?: true };
 export type ChatCatalog = {
   default_model: string;
   models: { id: string; label: string; supports_fast: boolean; reasoning_efforts?: string[] }[];

@@ -23,7 +23,13 @@ pub(crate) fn check_request(request: &ProposalRequest) -> Result<(), CodexError>
         ));
     }
     let domains = &request.allowed_domains;
-    if domains.is_empty()
+    let standalone = matches!(&request.task, ProposalTask::Chat { history, .. }
+        if history.iter().all(|turn| turn.pending_operations.is_empty()))
+        && request.workspace.is_none()
+        && request.nodes.is_empty()
+        && request.edges.is_empty()
+        && request.sources.is_empty();
+    if (domains.is_empty() && !standalone)
         || domains.iter().any(|domain| domain.trim().is_empty())
         || request
             .nodes

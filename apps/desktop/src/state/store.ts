@@ -36,7 +36,7 @@ export type FileCard = {
   error?: string;
 };
 
-export type UserTurn = { id: string; role: "user"; text: string; contextIds: string[]; fileName?: string; at: number };
+export type UserTurn = { id: string; role: "user"; text: string; contextIds: string[]; fileName?: string; standalone?: true; at: number };
 export type AssistantTurn = {
   connectorContext?: ChatConnector[];
   execution?: ChatExecution;
@@ -76,6 +76,7 @@ function makeDemo(): Services {
 }
 
 export const services: Services = makeDemo();
+const nativeStreamer = new NativeChatStreamer();
 /** Demo-mode in-memory copies of files written by chat edits (never touches disk). */
 const demoFiles = new Map<string, string>();
 
@@ -291,7 +292,7 @@ export const useStore = create<State & Actions>((set, get) => {
   const clearWorkspace = (): Partial<State> => {
     const s = get();
     for (const t of s.turns) {
-      if (t.role === "assistant" && t.status === "streaming") void services.streamer.cancel(t.streamId).catch(() => {});
+      if (t.role === "assistant" && !t.execution?.standalone && t.status === "streaming") void services.streamer.cancel(t.streamId).catch(() => {});
     }
     return {
       me: null,
@@ -305,7 +306,7 @@ export const useStore = create<State & Actions>((set, get) => {
       hiddenDomains: new Set(),
       focusTick: 0,
       paletteOpen: false,
-      turns: [],
+      turns: s.turns.filter((t) => t.role === "user" ? t.standalone : t.execution?.standalone),
       draftContext: [],
       attached: null,
       toasts: [],
@@ -338,7 +339,7 @@ export const useStore = create<State & Actions>((set, get) => {
     hub.onOfflineChange = (cached) => {
       if (services.hub === hub && cached !== get().offline) void get().reloadGraph();
     };
-    Object.assign(services, { hub, streamer: new NativeChatStreamer(), demo: null });
+    Object.assign(services, { hub, streamer: nativeStreamer, demo: null });
     set({ ...cleared, mode: "live", offline, conn: { url, status: offline ? "offline" : "online" }, hubPanelOpen: false });
   };
 
@@ -662,8 +663,12 @@ export const useStore = create<State & Actions>((set, get) => {
     async sendChat(message, execution, autoApply = false) {
       const text = message.trim();
       if (!text) return;
-      const { draftContext, attached, domains, hiddenDomains, turns, workspaceVersion } = get();
-      const streamer = services.streamer;
+      const { draftContext, attached: pickedFile, domains, hiddenDomains, turns, workspaceVersion } = get();
+      const standalone = execution?.standalone === true;
+      if (standalone && (!isTauri() || execution.host !== "local")) return;
+      const streamer = standalone ? nativeStreamer : services.streamer;
+      const attached = standalone && pickedFile?.demo ? null : pickedFile;
+      const contextIds = standalone ? [] : draftContext;
       const userId = `t${++turnSeq}`;
       const id = `t${++turnSeq}`;
       const streamId = crypto.randomUUID();
@@ -672,6 +677,7 @@ export const useStore = create<State & Actions>((set, get) => {
       for (let i = turns.length - 1; i >= 0 && previous.length < 4; i--) {
         const earlier = turns[i];
         if (earlier.role !== "assistant" || earlier.status !== "done" || !earlier.contextId) continue;
+        if ((earlier.execution?.standalone === true) !== standalone) continue;
         if (earlier.fileRef && (!attached || earlier.fileRef.path !== attached.path || earlier.fileRef.text !== attached.text)) continue;
         previous.push({
           id: earlier.contextId,
@@ -682,7 +688,7 @@ export const useStore = create<State & Actions>((set, get) => {
       set((s) => ({
         turns: [
           ...s.turns,
-          { id: userId, role: "user", text, contextIds: draftContext, fileName: attached?.name, at: Date.now() },
+          { id: userId, role: "user", text, contextIds, fileName: attached?.name, standalone: execution?.standalone, at: Date.now() },
           { id, role: "assistant", streamId, status: "streaming", progress: [], summary: "", text: "", at: Date.now(), fileRef: attached ?? undefined, execution },
         ],
         attached: null,
@@ -690,18 +696,18 @@ export const useStore = create<State & Actions>((set, get) => {
       const request: ChatInput = {
         message: text,
         execution,
-        ...(draftContext.length ? { node_ids: draftContext } : {}),
-        ...(domains.length ? { domains: visible } : {}),
+        ...(contextIds.length ? { node_ids: contextIds } : {}),
+        ...(!standalone && domains.length ? { domains: visible } : {}),
         ...(attached ? { file: { fileId: attached.fileId, name: attached.name, content: demoFiles.get(attached.fileId) ?? attached.text } } : {}),
         ...(previous.length ? { previous_turns: previous.reverse() } : {}),
       };
       let terminal = false;
       let contextId: string | undefined;
       const onEvent = (e: ChatEvent) => {
-        if (workspaceVersion !== get().workspaceVersion || turn(id)?.status !== "streaming") return;
+        if ((!standalone && workspaceVersion !== get().workspaceVersion) || turn(id)?.status !== "streaming") return;
         switch (e.type) {
           case "connector_context":
-            patchTurn(id, () => ({ connectorContext: e.connectors }));
+            if (!standalone) patchTurn(id, () => ({ connectorContext: e.connectors }));
             break;
           case "progress":
             patchTurn(id, (t) => ({ progress: [...t.progress, e.text] }));
@@ -713,7 +719,7 @@ export const useStore = create<State & Actions>((set, get) => {
             patchTurn(id, (t) => ({ text: t.text + e.text }));
             break;
           case "proposal":
-            patchTurn(id, (t) => ({ pendingOps: [...(t.pendingOps ?? []), ...e.operations] }));
+            if (!standalone) patchTurn(id, (t) => ({ pendingOps: [...(t.pendingOps ?? []), ...e.operations] }));
             break;
           case "file_proposal":
             patchTurn(id, () => ({ pendingFile: { name: e.name, content: e.content, preview: e.preview } }));
@@ -730,8 +736,9 @@ export const useStore = create<State & Actions>((set, get) => {
             const t = turn(id)!;
             const includeContext = get().turns.some((candidate) => candidate.id === userId);
             patchTurn(id, () => ({ status: "done", contextId: includeContext ? contextId : undefined }));
-            const auto = autoApply && get().mode === "live";
-            const stillAllowed = async () => auto && await nativeFiles.autoApply().catch(() => false) && get().workspaceVersion === workspaceVersion;
+            const auto = autoApply && (standalone || get().mode === "live");
+            const stillAllowed = async () => auto && await nativeFiles.autoApply().catch(() => false)
+              && (standalone || get().workspaceVersion === workspaceVersion);
             if (t.pendingOps?.length) void previewGraph(id, t.pendingOps).then(async () => {
               if (await stillAllowed()) await get().applyGraph(id);
             });
@@ -756,7 +763,7 @@ export const useStore = create<State & Actions>((set, get) => {
       const t = turn(turnId);
       if (!t || t.status !== "streaming") return;
       patchTurn(turnId, () => ({ status: "cancelled" }));
-      void services.streamer.cancel(t.streamId);
+      void (t.execution?.standalone ? nativeStreamer : services.streamer).cancel(t.streamId);
     },
 
     async applyGraph(turnId) {
