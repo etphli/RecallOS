@@ -478,3 +478,78 @@ async fn codex_sorts_school_personal_and_uncertain_files() {
         assert_eq!(record["confidence"], confidence);
     }
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable paired hub and signed-in Codex; uses synthetic files"]
+async fn sorted_watch_uploads_existing_files_to_both_domains() {
+    let origin = std::env::var("RECALLOS_TEST_SORT_HUB").unwrap();
+    let token = std::env::var("RECALLOS_TEST_SORT_TOKEN").unwrap();
+    let profile = Profile::new(origin.clone(), token.clone());
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let hub = Arc::new(Hub::new(&profile, data.path()).unwrap());
+    let client = crate::transport::client().unwrap();
+    let who: Value = client
+        .get(format!("{origin}/v1/access/me"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(who["name"], "synthetic-sorted-watch");
+    let cases = [
+        (
+            "assessment.md",
+            "Year 11 Physics assessment. Submit the lab report to your teacher for marking.",
+            "school",
+        ),
+        (
+            "groceries.txt",
+            "My weekend shopping list for home: cat food, milk and eggs.",
+            "personal",
+        ),
+    ];
+    for (name, text, _) in cases {
+        fs::write(folder.path().join(name), text).unwrap();
+    }
+    let mut options = settings(folder.path(), &hub, true);
+    options.client_id = who["id"].as_str().unwrap().to_owned();
+    options.sort_options = Some(Default::default());
+    options.domain_id = "personal".into();
+    let watch = hub.watches.add(options, &hub.stopped).unwrap();
+    watch.launch(client.clone(), Arc::clone(&hub), Uuid::new_v4());
+    tokio::time::timeout(Duration::from_secs(240), async {
+        loop {
+            let graph: Value = client
+                .get(format!("{origin}/v1/graph"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let nodes = graph["nodes"].as_array().unwrap();
+            if cases.iter().all(|(name, _, domain)| {
+                nodes
+                    .iter()
+                    .any(|n| n["title"] == *name && n["domain_id"] == *domain)
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(750)).await;
+        }
+    })
+    .await
+    .expect("synthetic files were not found in their expected domains");
+    for (name, text, _) in cases {
+        wait_for_receipt(&hub, &watch, name, text).await;
+    }
+    hub.stopped.cancel();
+}

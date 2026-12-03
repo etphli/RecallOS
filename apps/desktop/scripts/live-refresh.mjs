@@ -130,9 +130,15 @@ try {
 
   const tab = (name) => page.click(`.tabs button[title^="${name}"]`);
   const foreground = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  const waitText = (selector, text, timeout = 5000) => page.waitForFunction(
-    (selector, text) => document.querySelector(selector)?.textContent.includes(text), { timeout }, selector, text,
-  );
+  const waitText = async (selector, text, timeout = 15000) => {
+    try {
+      await page.waitForFunction((selector, text) => Array.from(document.querySelectorAll(selector))
+        .some((element) => element.textContent.includes(text)), { timeout, polling: 100 }, selector, text);
+    } catch (cause) {
+      const observed = await page.$$eval(selector, elements => elements.slice(0, 4).map(el => el.textContent.slice(0, 200)));
+      throw new Error(`Expected ${selector} to include ${JSON.stringify(text)}. Found ${JSON.stringify(observed)}`, { cause });
+    }
+  };
   const paletteInput = '.palette input[role="combobox"]';
   const paletteStatus = '.palette [role="status"]';
   const paletteOption = '.palette [role="option"]';
@@ -192,7 +198,8 @@ try {
     const row = Array.from(document.querySelectorAll(".conn-row")).find((el) => el.textContent.includes("fixture-worker"));
     Array.from(row.querySelectorAll("button")).find((el) => el.textContent === "Details").click();
   });
-  await waitText(".conn-detail", "credential_key_file");
+  await page.click(".conn-detail summary::-p-text(Existing worker settings)");
+  await waitText(".conn-detail details[open]", "credential_key_file");
   await page.click(".conn-row button::-p-text(Sync now)");
   await waitText(".conn-list", "Queued");
   // Check completion after leaving Connectors, before the next graph timer.

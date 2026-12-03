@@ -355,6 +355,15 @@ function ConnectorDetail({ entry, instance, readOnly, onSignIn }: {
           </div>
         )}
       </div>
+      {worker && (showConnect || exported) && <section>
+        {!worker.worker_authorized && <p>Check this worker’s token, write permission and domain grants.</p>}
+        {worker.continuous && !worker.online && <p>Start the worker or restore its hub connection to use Sync now.</p>}
+        {!worker.continuous && <p>Run the worker again to import an updated file.</p>}
+        {worker.device !== connection?.device && <details className="connector-advanced">
+          <summary>Existing worker settings</summary>
+          <p>To encrypt credentials for this worker, set <code>credential_key_file</code> in its config and import or migrate its credential files.</p>
+        </details>}
+      </section>}
       {showAdvanced && <details className="connector-advanced">
         <summary>Advanced worker setup</summary>
         <SetupGuide entry={entry} />
