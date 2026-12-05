@@ -94,7 +94,14 @@ try {
       if (dropHubOnChat && !args.request.standalone) {
         dropHubOnChat = false;
         assert.equal(args.request.host, "local");
-        return { error: { code: "offline", message: "The hub is unreachable." } };
+        assert.equal(args.request.cachedContext, undefined);
+        standaloneRequests.push(args.request);
+        return [
+          { type: "cached_context" },
+          { type: "text_delta", text: "**Local Codex reply.**" },
+          { type: "context", id: "standalone-1" },
+          { type: "done" },
+        ];
       }
       if (args.request.standalone) {
         assert.equal(args.request.host, "local");
@@ -301,9 +308,11 @@ try {
     return null;
   });
   assert.equal(await fallback.jsonValue(), "standalone", "An unreachable hub should fall back on the same turn");
-  assert.deepEqual(standaloneRequests[0].previousTurns, []);
+  assert.ok(standaloneRequests[0].previousTurns.length > 0);
+  assert.deepEqual(standaloneRequests[0].cachedPreviousTurns, []);
+  assert.ok(standaloneRequests[0].domains.includes("school"));
 
-  // A paired user can opt out of hub context and continue the standalone conversation.
+  // Opting out drops hub context, including answers previously grounded in the cache.
   await openPicker();
   const contextToggle = await page.waitForSelector(panel + " label.model-hub-context input");
   await contextToggle.click();
@@ -313,7 +322,7 @@ try {
   await page.type(message, "Use local Chat while paired");
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => [...document.querySelectorAll(".chat-markdown strong")].filter(el => el.textContent === "Local Codex reply.").length === 2);
-  assert.deepEqual(standaloneRequests[1].previousTurns.map(turn => turn.id), ["standalone-1"]);
+  assert.deepEqual(standaloneRequests[1].previousTurns, []);
   await openPicker();
   await host("Paired hub");
   await closeWithEscape();

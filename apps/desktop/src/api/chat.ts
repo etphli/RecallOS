@@ -4,7 +4,8 @@ import { toHubError } from "./transport";
 
 export type ChatHost = "local" | "hub";
 export type ChatSpeed = "standard" | "fast";
-export type ChatExecution = { host: ChatHost; model?: string; speed: ChatSpeed; effort?: string; standalone?: true };
+export type ChatExecution = { host: ChatHost; model?: string; speed: ChatSpeed; effort?: string }
+  & ({ standalone?: undefined; cachedContext?: undefined } | { standalone: true; cachedContext?: true });
 export type ChatCatalog = {
   default_model: string;
   models: { id: string; label: string; supports_fast: boolean; reasoning_efforts?: string[] }[];
@@ -39,6 +40,7 @@ export type ChatConnector = {
 };
 
 export type ChatEvent =
+  | { type: "cached_context" }
   | { type: "connector_context"; connectors: ChatConnector[] }
   | { type: "progress"; text: string }
   | { type: "summary_delta"; text: string }
@@ -52,6 +54,7 @@ export type ChatEvent =
 /** What the UI asks for. Each streamer maps it to its own wire shape. */
 export type ChatInput = Omit<ChatRequest, "file" | "file_selection"> & {
   execution?: ChatExecution;
+  cached_previous_turns?: PreviousTurn[];
   /** A file the user approved sending. Native sends only its fileId; the shell fills name and text. */
   file?: { fileId: string; name: string; content: string };
 };
@@ -73,6 +76,7 @@ export class NativeChatStreamer implements ChatStreamer {
       ...(input.domains ? { domains: input.domains } : {}),
       ...(input.file ? { fileId: input.file.fileId } : {}),
       previousTurns: input.previous_turns ?? [],
+      ...(input.cached_previous_turns ? { cachedPreviousTurns: input.cached_previous_turns } : {}),
       ...input.execution,
     };
     try {

@@ -32,7 +32,7 @@ export function ChatView() {
   const hubAvailable = useStore((s) => s.mode === "live" && !s.offline && !!s.me && !s.loadError);
   const sendChat = useStore((s) => s.sendChat);
   const native = isTauri();
-  const controls = useChatControls(native || mode === "live", hubUrl, hubAvailable);
+  const controls = useChatControls(native || mode === "live", hubUrl, hubAvailable, mode === "live" && !!hubUrl);
   const send = (text: string) => {
     if (controls.ready) void sendChat(text, native || mode === "live" ? controls.execution : undefined, controls.autoApply);
   };

@@ -167,8 +167,8 @@ def run(binary, directory):
             assert response.status == expected, (method, path, response.status, raw)
             return json.loads(raw) if raw else None
 
-    def start():
-        proc = subprocess.Popen(command + ["serve", "--bind", f"127.0.0.1:{port}"])
+    def start(*options):
+        proc = subprocess.Popen(command + ["serve", "--bind", f"127.0.0.1:{port}", *options])
         try:
             for _ in range(80):
                 if proc.poll() is not None:
@@ -244,6 +244,66 @@ def run(binary, directory):
         persisted = call("GET", "/v1/search?q=bursary&domains=school")["results"]
         assert [row["node"]["id"] for row in persisted] == [school], persisted
         call("GET", "/v1/graph", token=reader, expected=401)
+        auto = call("POST", "/v1/access/clients", {
+            "name": "Automatic links", "allowed_domains": ["school"],
+            "write_policy": "auto_with_undo",
+        }, expected=201)
+        records = [{
+            "connector": "fixture", "external_id": "link-target-" + domain,
+            "domain_id": domain, "kind": "note", "content_hash": "target",
+            "title": "Velocity Calibrations",
+        } for domain in ["school", "personal"]] + [{
+            "connector": "fixture", "external_id": "link-from-" + domain,
+            "domain_id": domain, "kind": "note", "content_hash": "reference",
+            "title": "Run sheet", "raw_text": "Use Velocity Calibrations for these readings.",
+        } for domain in ["school", "personal"]]
+        targets = call("POST", "/v1/ingest", {"records": records})["results"]
+        assert call("GET", "/v1/graph")["edges"] == []
+    finally:
+        stop(proc)
+
+    options = ["--without-codex", "--auto-link-client-id", auto["client"]["id"]]
+    proc = start(*options)
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            edges = call("GET", "/v1/graph")["edges"]
+            if edges:
+                break
+            time.sleep(0.05)
+        assert len(edges) == 1, edges
+        edge = edges[0]
+        assert edge["relation"] == "MENTIONS"
+        assert edge["from_node_id"] == targets[2]["node_id"]
+        assert edge["to_node_id"] == targets[0]["node_id"]
+        assert edge["source_id"] == targets[2]["source_id"]
+        updated = dict(records[2], links_complete=True, content_hash="updated-reference",
+                       raw_text=records[2]["raw_text"] + " New footer.")
+        call("POST", "/v1/ingest", {"records": [updated]})
+        assert call("GET", "/v1/graph")["edges"] == [edge]
+        call("POST", "/v1/batches/" + edge["id"] + "/revert", {})
+        assert call("GET", "/v1/graph")["edges"] == []
+        new_reference = dict(records[2], external_id="link-after-restart", title="Second run sheet")
+        new_node = call("POST", "/v1/ingest", {"records": [new_reference]})["results"][0]
+    finally:
+        stop(proc)
+
+    proc = start(*options)
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            edges = call("GET", "/v1/graph")["edges"]
+            if edges:
+                break
+            time.sleep(0.05)
+        assert [link["from_node_id"] for link in edges] == [new_node["node_id"]], edges
+        call("DELETE", "/v1/access/clients/" + auto["client"]["id"], expected=204)
+    finally:
+        stop(proc)
+
+    proc = start(*options)
+    try:
+        assert call("GET", "/v1/graph")["edges"] == edges
     finally:
         stop(proc)
 
@@ -251,4 +311,4 @@ def run(binary, directory):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="recallos-smoke-") as directory:
         run(os.path.abspath(sys.argv[1]), directory)
-    print("Hub smoke passed, including related REST and MCP searches, connector ingest, and restart.")
+    print("Hub smoke passed, including REST and MCP search, connector ingest, automatic links, and restart.")

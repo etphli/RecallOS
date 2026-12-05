@@ -4,7 +4,7 @@ import { HubError } from "../../api/transport";
 import { files } from "../../api/native";
 import { errText, useStore } from "../../state/store";
 
-type Choice = Omit<ChatExecution, "host" | "standalone">;
+type Choice = Omit<ChatExecution, "host" | "standalone" | "cachedContext">;
 type Preferences = { host: ChatHost; local: Choice; hub: Choice; hubContext: boolean };
 const standard: Choice = { speed: "standard" };
 export const computerLabel = /Mac/i.test(navigator.platform) ? "This Mac" : "This computer";
@@ -32,7 +32,7 @@ export const localSortOptions = (url: string | null) => {
 
 type CatalogState = { host: ChatHost; catalog?: ChatCatalog; error?: string; legacy?: boolean };
 
-export function useChatControls(live: boolean, hubUrl: string | null, hubAvailable = true) {
+export function useChatControls(live: boolean, hubUrl: string | null, hubAvailable = true, hubPaired = hubAvailable) {
   const key = "recallos.chat.preferences." + (hubUrl ?? "demo");
   const [prefs, setPrefs] = useState(() => load(key));
   const [result, setResult] = useState<CatalogState | null>(null);
@@ -40,7 +40,7 @@ export function useChatControls(live: boolean, hubUrl: string | null, hubAvailab
   const [autoApply, setAutoApplyState] = useState(false);
   const [updatingAutoApply, setUpdatingAutoApply] = useState(false);
   const host = hubAvailable ? prefs.host : "local";
-  const standalone = host === "local" && (!hubAvailable || !prefs.hubContext);
+  const standalone = host === "local" && (!hubPaired || !prefs.hubContext);
 
   useEffect(() => {
     if (!live) return;
@@ -104,7 +104,7 @@ export function useChatControls(live: boolean, hubUrl: string | null, hubAvailab
   const execution: ChatExecution = { host, model: model?.id, speed, ...(effort ? { effort } : {}), ...(standalone ? { standalone: true } : {}) };
 
   return {
-    host, catalog, model, speed, effort, efforts, execution, hubAvailable, standalone,
+    host, catalog, model, speed, effort, efforts, execution, hubAvailable, hubPaired, standalone,
     ready: !live || !!model || !!current?.legacy,
     loading: live && !current,
     error: current?.error,
@@ -302,7 +302,7 @@ export function ChatControls({ controls }: { controls: Controls }) {
                 {item.label}
               </button>
             ))}
-            {host === "local" && (controls.hubAvailable
+            {host === "local" && (controls.hubPaired
               ? <label className="model-hub-context"><input type="checkbox" checked={!controls.standalone}
                   onChange={(event) => controls.setHubContext(event.target.checked)} /> Use hub context</label>
               : <span className="model-hub-context">Chat without a hub</span>)}

@@ -51,7 +51,7 @@ export function Inspector() {
             <h3>Links {data && <span className="count">{rows.length}</span>}</h3>
             <AddLinkButton key={id} node={node} />
           </div>
-          {data ? <LinkList rows={rows} limit={16} /> : <p className="muted">{error ?? "Loading"}</p>}
+          {data ? <LinkList key={id} rows={rows} limit={16} /> : <p className="muted">{error ?? "Loading"}</p>}
         </section>
         <section className="dock-section">
           <h3>Sources {data && <span className="count">{data.sources.length}</span>}</h3>

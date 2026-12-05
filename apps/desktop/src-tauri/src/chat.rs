@@ -66,6 +66,7 @@ pub(crate) struct ChatRequest {
     domains: Option<Vec<String>>,
     file_id: Option<Uuid>,
     previous_turns: Option<Vec<PreviousTurn>>,
+    cached_previous_turns: Option<Vec<PreviousTurn>>,
     #[serde(default)]
     host: ChatHost,
     #[serde(default)]
@@ -127,6 +128,7 @@ enum WireEvent {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum Event {
+    CachedContext,
     ConnectorContext {
         connectors: Vec<recallos_codex::ChatConnector>,
     },
@@ -203,20 +205,18 @@ pub(crate) async fn stream_chat(
     let file = request.file_id.map(|id| edits.file(id)).transpose()?;
     let stop = &registration.stop;
     if request.standalone {
-        return local::stream_standalone(
-            &streams.standalone,
-            &request,
-            file,
-            &edits,
+        return local::StandaloneTurn {
+            chat: &streams.standalone,
+            edits: &edits,
             stop,
-            local::runner,
-            |event| {
-                if stop.is_cancelled() {
-                    return Err(cancelled());
-                }
-                on_event.send(event).map_err(|_| cancelled())
-            },
-        )
+            context: local::StandaloneContext::NoHub,
+        }
+        .stream(&request, file, local::runner, |event| {
+            if stop.is_cancelled() {
+                return Err(cancelled());
+            }
+            on_event.send(event).map_err(|_| cancelled())
+        })
         .await;
     }
     let hub = desktop.hub().await?;
@@ -236,7 +236,7 @@ pub(crate) async fn stream_chat(
                     edits: &edits,
                     stop,
                 }
-                .stream(&request, body, file, local::runner, send)
+                .stream_with_cache(&request, body, file, local::runner, send)
                 .await
             }
             ChatHost::Hub => {
@@ -255,10 +255,10 @@ impl ChatRequest {
     fn check_size(&self) -> Result<()> {
         if self.message.len() > 8192
             || self.node_ids.as_ref().is_some_and(|nodes| nodes.len() > 20)
-            || self
-                .previous_turns
-                .as_ref()
-                .is_some_and(|turns| turns.len() > 4 || turns.iter().any(|turn| turn.id.len() > 64))
+            || [&self.previous_turns, &self.cached_previous_turns]
+                .into_iter()
+                .flatten()
+                .any(|turns| turns.len() > 4 || turns.iter().any(|turn| turn.id.len() > 64))
             || self.model.as_ref().is_some_and(|model| model.len() > 256)
         {
             return Err(Error::new(

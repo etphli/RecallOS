@@ -42,6 +42,9 @@ enum Command {
         codex_worker_client_id: Option<String>,
         #[arg(long, env = "RECALLOS_CODEX_WORKER_INTERVAL", default_value_t = 120)]
         codex_worker_interval: u64,
+        /// Create scoped links from graph evidence as this existing auto-writer client.
+        #[arg(long, env = "RECALLOS_AUTO_LINK_CLIENT_ID")]
+        auto_link_client_id: Option<String>,
         /// Disable hub-hosted Codex Chat and background processing.
         #[arg(long)]
         without_codex: bool,
@@ -141,6 +144,7 @@ async fn run(args: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             cors_origin,
             codex_worker_client_id,
             codex_worker_interval,
+            auto_link_client_id,
             without_codex,
         } => {
             let codex = if without_codex {
@@ -158,6 +162,16 @@ async fn run(args: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(id) = &codex_worker_client_id {
                 db.client_by_id(id)?.require_auto_writer()?;
             }
+            let auto_link_client_id = auto_link_client_id.filter(|id| {
+                if let Err(error) = db
+                    .client_by_id(id)
+                    .and_then(|client| client.require_auto_writer())
+                {
+                    eprintln!("recallos-hub: automatic linking disabled: {error}");
+                    return false;
+                }
+                true
+            });
             let listener = tokio::net::TcpListener::bind(bind).await?;
             let hub = Hub::new(db, codex).with_background_worker(codex_worker_client_id.is_some());
             #[cfg(unix)]
@@ -198,6 +212,11 @@ async fn run(args: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                     .await;
                 })
             });
+            let auto_links = auto_link_client_id.map(|id| {
+                let hub = hub.clone();
+                let cancellation = cancellation.clone();
+                tokio::spawn(async move { hub.run_auto_link_worker(id, cancellation).await })
+            });
             eprintln!("recallos-hub: listening on {}", listener.local_addr()?);
             let shutdown = cancellation.clone();
             let result = axum::serve(listener, hub.router(origins))
@@ -209,6 +228,9 @@ async fn run(args: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             cancellation.cancel();
             if let Some(worker) = worker {
                 worker.await?;
+            }
+            if let Some(auto_links) = auto_links {
+                auto_links.await?;
             }
             result?;
         }

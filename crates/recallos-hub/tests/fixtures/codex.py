@@ -81,6 +81,18 @@ def app_server():
             assert "workspace" not in context
             assert model == "fixture"
             assert params["serviceTierForTurn"] == "default"
+        if context.get("workspace", {}).get("cached_graph"):
+            assert context["workspace"]["can_edit_graph"] is False
+            assert not context["sources"]
+            if "my projects" in context["message"]:
+                expected = ["Synthetic project"]
+            elif context["message"] in ("Find Velocity Calibrations", "Tell me more", "More"):
+                expected = ["Velocity Calibrations"]
+            else:
+                expected = ["Synthetic personal digest"]
+            assert [node["title"] for node in context["nodes"]] == expected
+            proposal["message"] = expected[0]
+            proposal["operations"] = []
         if context["message"] == "Standalone follow-up":
             prior, = context["history"]
             assert prior["message"] == "Standalone introduction"

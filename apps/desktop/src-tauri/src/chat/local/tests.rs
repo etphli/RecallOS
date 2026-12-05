@@ -119,6 +119,134 @@ fn standalone_input(message: &str, model: Option<&str>, previous: Value) -> Chat
 
 #[cfg(unix)]
 #[tokio::test]
+async fn offline_chat_sends_cached_profile_projects_and_follow_up_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let runner = fixture(directory.path());
+    let chat = LocalChat::default();
+    let edits = Edits::default();
+    let nodes = json!([
+        {"id":"profile","domain_id":"personal","kind":"profile_digest",
+         "title":"Synthetic personal digest","summary":"Designs astronomical instruments.",
+         "properties":{},"user_locked":false},
+        {"id":"project","domain_id":"projects","kind":"project",
+         "title":"Synthetic project","summary":"A synthetic open source calculator.",
+         "properties":{},"user_locked":false},
+        {"id":"file","domain_id":"projects","kind":"file",
+         "title":"Velocity Calibrations","summary":"A synthetic local file.",
+         "properties":{},"user_locked":false},
+        {"id":"unrelated","domain_id":"personal","kind":"email",
+         "title":"Synthetic unrelated email","summary":"A newsletter.",
+         "properties":{},"user_locked":false}
+    ]);
+    let mut history = Vec::new();
+    for (message, expected) in [
+        (
+            "what do you know about me personally",
+            "Synthetic personal digest",
+        ),
+        ("look through you do", "Synthetic personal digest"),
+        ("Find Velocity Calibrations", "Velocity Calibrations"),
+        ("Tell me more", "Velocity Calibrations"),
+        ("More", "Velocity Calibrations"),
+        ("Tell me more about my projects", "Synthetic project"),
+    ] {
+        let mut input = standalone_input(message, Some("fixture"), json!([]));
+        input.cached_previous_turns = serde_json::from_value(json!(history)).unwrap();
+        let mut answer = String::new();
+        let mut context_id = None;
+        StandaloneTurn {
+            chat: &chat,
+            edits: &edits,
+            stop: &CancellationToken::new(),
+            context: StandaloneContext::Cached(Some(ChatSnapshot {
+                domains: vec!["personal".into(), "projects".into()],
+                nodes: serde_json::from_value(nodes.clone()).unwrap(),
+            })),
+        }
+        .stream(
+            &input,
+            None,
+            || Ok(runner.clone()),
+            |event| {
+                match event {
+                    Event::TextDelta { text } => answer.push_str(&text),
+                    Event::Context { id } => context_id = Some(id),
+                    Event::Proposal { .. } => panic!("Cached Chat must not propose graph edits"),
+                    _ => {}
+                }
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer, expected);
+        history.push(json!({"id": context_id.unwrap()}));
+        if history.len() > 4 {
+            history.remove(0);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn paired_local_chat_uses_the_cache_after_native_preparation_returns_unavailable() {
+    let directory = tempfile::tempdir().unwrap();
+    let runner = fixture(directory.path());
+    let scope = r#"{"id":"desktop","name":"Fixture","allowed_domains":["personal"],
+        "write_policy":"auto_with_undo","is_admin":true}"#;
+    let graph = r#"{"nodes":[{"id":"profile","domain_id":"personal","kind":"profile_digest",
+        "title":"Synthetic personal digest","summary":"Designs astronomical instruments.",
+        "properties":{},"user_locked":false}],"edges":[]}"#;
+    let (origin, server) = crate::test_hub::serve(vec![
+        Reply::json("GET /v1/access/me HTTP", 200, scope),
+        Reply::json("GET /v1/graph?limit=10000 HTTP", 200, graph),
+        Reply::json("GET /v1/access/me HTTP", 200, scope),
+        Reply::json("POST /v1/chat/prepare HTTP", 503, "{}"),
+    ]);
+    let hub = crate::test_hub::hub(origin, directory.path());
+    let client = transport::client().unwrap();
+    let route = transport::Route::parse("GET", "/v1/graph?limit=10000").unwrap();
+    hub.request(&client, &route, None).await.unwrap();
+    let request: ChatRequest = serde_json::from_value(json!({
+        "message":"what do you know about me personally", "host":"local", "model":"fixture",
+        "domains":["personal"],
+    }))
+    .unwrap();
+    let body = request.body(&Streams::default(), &hub, None).unwrap();
+    let mut events = Vec::new();
+    LocalTurn {
+        client: &client,
+        hub: &hub,
+        edits: &Edits::default(),
+        stop: &CancellationToken::new(),
+    }
+    .stream_with_cache(
+        &request,
+        body,
+        None,
+        || Ok(runner.clone()),
+        |event| {
+            events.push(serde_json::to_value(event).unwrap());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(events[0]["type"], "cached_context");
+    assert_eq!(events[1]["text"], "Read cached graph context");
+    let answer: String = events
+        .iter()
+        .filter(|event| event["type"] == "text_delta")
+        .filter_map(|event| event["text"].as_str())
+        .collect();
+    assert_eq!(answer, "Synthetic personal digest");
+    assert!(!events.iter().any(|event| event["type"] == "proposal"));
+    assert_eq!(events.last().unwrap()["type"], "done");
+    server.join().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn standalone_chat_streams_follow_ups_and_file_previews_without_a_hub() {
     let directory = tempfile::tempdir().unwrap();
     let runner = fixture(directory.path());
@@ -138,12 +266,15 @@ async fn standalone_chat_streams_follow_ups_and_file_previews_without_a_hub() {
         ("Standalone private follow-up omitted", None, None),
     ] {
         let mut events = Vec::new();
-        stream_standalone(
-            &chat,
+        StandaloneTurn {
+            chat: &chat,
+            edits: &edits,
+            stop: &CancellationToken::new(),
+            context: StandaloneContext::NoHub,
+        }
+        .stream(
             &standalone_input(message, Some("fixture"), history),
             attachment,
-            &edits,
-            &CancellationToken::new(),
             || Ok(runner.clone()),
             |event| {
                 events.push(serde_json::to_value(event).unwrap());
@@ -176,12 +307,15 @@ async fn standalone_chat_streams_follow_ups_and_file_previews_without_a_hub() {
 async fn standalone_chat_rejects_injected_hub_context_before_running_codex() {
     let mut input = standalone_input("Find a school note", None, json!([]));
     input.domains = Some(vec!["school".into()]);
-    let error = stream_standalone(
-        &LocalChat::default(),
+    let error = StandaloneTurn {
+        chat: &LocalChat::default(),
+        edits: &Edits::default(),
+        stop: &CancellationToken::new(),
+        context: StandaloneContext::NoHub,
+    }
+    .stream(
         &input,
         None,
-        &Edits::default(),
-        &CancellationToken::new(),
         || panic!("Codex must not run with a hub scope in standalone mode"),
         |_| Ok(()),
     )
@@ -197,22 +331,20 @@ async fn signed_in_mac_cli_streams_without_a_hub() {
     let request = standalone_input("Reply with exactly: Local chat ready.", None, json!([]));
     let mut answer = String::new();
     let mut done = false;
-    stream_standalone(
-        &LocalChat::default(),
-        &request,
-        None,
-        &Edits::default(),
-        &CancellationToken::new(),
-        runner,
-        |event| {
-            match event {
-                Event::TextDelta { text } => answer.push_str(&text),
-                Event::Done => done = true,
-                _ => {}
-            }
-            Ok(())
-        },
-    )
+    StandaloneTurn {
+        chat: &LocalChat::default(),
+        edits: &Edits::default(),
+        stop: &CancellationToken::new(),
+        context: StandaloneContext::NoHub,
+    }
+    .stream(&request, None, runner, |event| {
+        match event {
+            Event::TextDelta { text } => answer.push_str(&text),
+            Event::Done => done = true,
+            _ => {}
+        }
+        Ok(())
+    })
     .await
     .unwrap();
     assert!(done);

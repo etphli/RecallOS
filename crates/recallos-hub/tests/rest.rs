@@ -18,6 +18,50 @@ fn setup(codex: Option<CodexRunner>) -> (Router, String) {
 }
 
 #[tokio::test]
+async fn chat_prepares_profiles_and_projects_for_broad_workspace_questions() {
+    let (app, token) = setup(None);
+    request(&app, Method::POST, "/v1/ingest", Some(&token), Some(json!({"records":[
+        {"connector":"fixture","external_id":"profile","domain_id":"personal","kind":"profile_digest",
+         "title":"Synthetic personal digest","summary":"Designs astronomical instruments.","content_hash":"a"},
+        {"connector":"github","external_id":"repo","domain_id":"projects","kind":"project",
+         "title":"Synthetic project","summary":"A calculator.","content_hash":"b"},
+        {"connector":"gmail","external_id":"recent","domain_id":"personal","kind":"email",
+         "title":"What's new in my projects","content_hash":"c"}
+    ]})), StatusCode::OK).await;
+    for (message, title) in [
+        (
+            "What do you know about me personally?",
+            "Synthetic personal digest",
+        ),
+        ("What do you know about my projects?", "Synthetic project"),
+        ("Can you tell me about my projects?", "Synthetic project"),
+    ] {
+        let query = request(
+            &app,
+            Method::POST,
+            "/v1/chat/prepare",
+            Some(&token),
+            Some(json!({"message":message})),
+            StatusCode::OK,
+        )
+        .await;
+        let nodes = query["request"]["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0]["title"], title);
+        let scoped = request(
+            &app,
+            Method::POST,
+            "/v1/chat/prepare",
+            Some(&token),
+            Some(json!({"message":message,"domains":["school"]})),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(scoped["request"]["nodes"], json!([]));
+    }
+}
+
+#[tokio::test]
 async fn chat_prepares_scoped_mail_and_github_evidence_with_real_connector_status() {
     let (app, token) = setup(None);
     let records = json!([

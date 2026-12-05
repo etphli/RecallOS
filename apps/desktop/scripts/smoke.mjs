@@ -307,6 +307,25 @@ try {
   const median = fps.sort((a, b) => a - b)[3];
   check("5,000-node graph renders", /5,0\d\d nodes/.test(perfStats), `${perfStats}; median ${median} fps (headless)`);
   await perf.screenshot({ path: `${OUT}web-5000.png` });
+  await perf.click('[aria-label="Hide Personal in the web"]');
+  await perf.waitForFunction(() => {
+    const label = document.querySelector('.web-stats [aria-label$=" links shown"]')?.getAttribute("aria-label");
+    const match = label?.match(/^(\d+) of (\d+) links shown$/);
+    return match && Number(match[1]) < Number(match[2]);
+  });
+  check("Web count reflects links with both domains shown", true);
+  await perf.click('[aria-label="Show Personal in the web"]');
+  await perf.click('button[aria-label="Search"]');
+  await perf.type(".palette input", "Physics");
+  await perf.waitForFunction(() => document.querySelector('.palette [aria-selected="true"] .title')?.textContent === "Physics");
+  await perf.keyboard.press("Enter");
+  const allLinks = await perf.waitForSelector('.inspector button[aria-controls][aria-expanded="false"]');
+  const expectedLinks = await allLinks.evaluate(el => Number(el.textContent.match(/\d+/)[0]));
+  await allLinks.click();
+  check("Inspector reveals every link for a crowded node",
+    (await perf.$$(".inspector .link-list li")).length === expectedLinks && expectedLinks > 16,
+    `${expectedLinks} links`);
+  await perf.screenshot({ path: `${OUT}web-links-expanded.png` });
 } finally {
   await browser.close();
   server.kill();
