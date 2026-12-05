@@ -1,17 +1,16 @@
 use crate::{
-    Client, Edge, Entity, Error, IngestBatch, IngestResult, IngestStatus, IngestedRecord, Node,
-    Result, Source, Store,
     access::Scope,
     id,
-    mutation::{Journal, NodeSource, edge_for_pair, note_edge_domains},
+    mutation::{edge_for_pair, note_edge_domains, Journal, NodeSource},
     normalize_embedding, now, require_text,
     storage::{
-        EDGE_COLUMNS, ENDPOINTS, NODE_COLUMNS, SOURCE_COLUMNS, StoredSource, edge_row, node_row,
-        save_edge, save_node, save_source, stored_source_row,
+        edge_row, node_row, save_edge, save_node, save_source, stored_source_row, StoredSource,
+        EDGE_COLUMNS, ENDPOINTS, NODE_COLUMNS, SOURCE_COLUMNS,
     },
-    validate_confidence, validate_weight,
+    validate_confidence, validate_weight, Client, Edge, Entity, Error, IngestBatch, IngestResult,
+    IngestStatus, IngestedRecord, Node, Result, Source, Store,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -380,7 +379,9 @@ impl Store {
                 journal.domains.insert(target.source.domain_hint);
                 let before = edge_for_pair(tx, &result.node_id, &target_node.id, &link.relation)?;
                 if before.as_ref().is_some_and(|edge| {
-                    edge.user_locked || edge.source_id.as_ref() != Some(&result.source_id)
+                    edge.user_locked
+                        || edge.id.starts_with(crate::auto_links::EDGE_PREFIX)
+                        || edge.source_id.as_ref() != Some(&result.source_id)
                 }) {
                     continue;
                 }
@@ -415,12 +416,18 @@ impl Store {
                 let mut query = tx.prepare_cached(&format!(
                     "SELECT {EDGE_COLUMNS} FROM edges e {ENDPOINTS}
                      WHERE e.source_id=?1 AND e.from_node_id=?2 AND e.user_locked=0
+                     AND e.id NOT GLOB (?4 || '*')
                      AND a.domain_id IN (SELECT value FROM json_each(?3))
                      AND b.domain_id IN (SELECT value FROM json_each(?3))"
                 ))?;
                 let owned = query
                     .query_map(
-                        params![result.source_id, result.node_id, scope.json],
+                        params![
+                            result.source_id,
+                            result.node_id,
+                            scope.json,
+                            crate::auto_links::EDGE_PREFIX
+                        ],
                         edge_row,
                     )?
                     .collect::<rusqlite::Result<Vec<_>>>()?;

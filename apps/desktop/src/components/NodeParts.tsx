@@ -1,5 +1,5 @@
 import { isTauri, openSourceUrl } from "../api/native";
-import { useState } from "react";
+import { useId, useState } from "react";
 import presets from "../views/connectors/import-presets.json";
 import type { Domain, Edge, GraphNode, Source } from "../api/types";
 import { domainColor, useStore } from "../state/store";
@@ -73,21 +73,42 @@ export function linkRows(nodeId: string, edges: Edge[], nodes: GraphNode[]): Lin
 }
 
 export function LinkList({ rows, limit = 50 }: { rows: LinkRow[]; limit?: number }) {
-  const select = useStore((s) => s.select);
   const domains = useStore((s) => s.domains);
+  const [expanded, setExpanded] = useState(false);
+  const listId = useId();
+  const open = (other: GraphNode, edge: Edge) => {
+    const state = useStore.getState();
+    if (other.archived || !state.me?.allowed_domains.includes(other.domain_id)) return;
+    if (!state.nodes.has(other.id) || !state.edges.has(edge.id)) {
+      useStore.setState({
+        nodes: state.nodes.has(other.id) ? state.nodes : new Map(state.nodes).set(other.id, other),
+        edges: new Map(state.edges).set(edge.id, edge),
+        graphVersion: state.graphVersion + 1,
+      });
+    }
+    state.select(other.id, { focus: true });
+  };
   if (!rows.length) return <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>Nothing links here yet.</p>;
   return (
-    <ul className="link-list">
-      {rows.slice(0, limit).map(({ edge, other, out }) => (
-        <li key={edge.id}>
-          <button onClick={() => select(other.id, { focus: true })} title={`${out ? "This" : other.title} ${edge.relation} ${out ? other.title : "this"}`}>
-            <span className="dot" style={{ "--c": domainColor(domains, other.domain_id) } as React.CSSProperties} />
-            <span className="t">{other.title}</span>
-            <span className="rel">{out ? "" : "← "}{edge.relation.toLowerCase().replace(/_/g, " ")}</span>
-          </button>
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="link-list" id={listId}>
+        {(expanded ? rows : rows.slice(0, limit)).map(({ edge, other, out }) => (
+          <li key={edge.id}>
+            <button onClick={() => open(other, edge)} title={`${out ? "This" : other.title} ${edge.relation} ${out ? other.title : "this"}`}>
+              <span className="dot" style={{ "--c": domainColor(domains, other.domain_id) } as React.CSSProperties} />
+              <span className="t">{other.title}</span>
+              <span className="rel">{out ? "" : "← "}{edge.relation.toLowerCase().replace(/_/g, " ")}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {rows.length > limit && (
+        <button type="button" className="btn ghost small" aria-controls={listId} aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Show fewer links" : `Show all ${rows.length} links`}
+        </button>
+      )}
+    </>
   );
 }
 

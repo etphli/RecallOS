@@ -14,6 +14,7 @@ import { TreeView, TreeDock } from "./views/tree/TreeView";
 import { ChatSide, ChatView } from "./views/chat/ChatView";
 import { ConnectorsView } from "./views/connectors/ConnectorsView";
 import { AccessDock, AccessView } from "./views/access/AccessView";
+import { isTauri } from "./api/transport";
 
 const WITH_EXPLORER = new Set<View>(["web", "tree", "chat"]);
 const GRAPH_REFRESH_MS = 15000;
@@ -114,6 +115,7 @@ export function App() {
     };
     width.addEventListener("change", onResize);
     const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest("dialog[open]")) return;
       if (e.key === "Escape" && !useStore.getState().paletteOpen && !useStore.getState().hubPanelOpen) {
         e.preventDefault();
         e.stopPropagation();
@@ -133,6 +135,8 @@ export function App() {
   }, [sheet]);
 
   const dock = view === "web" ? <Inspector /> : view === "tree" ? <TreeDock /> : view === "chat" ? <ChatSide /> : view === "access" ? <AccessDock /> : null;
+  const graphReady = booted && !loading && !loadError;
+  const chatAvailable = booted && view === "chat" && (graphReady || isTauri());
 
   return (
     <div className="app">
@@ -145,19 +149,19 @@ export function App() {
           <button className="btn small" onClick={() => reloadGraph(true)}>Retry</button>
         </div>
       )}
-      {booted && !loading && !loadError && <NarrowBar view={view} rail={WITH_EXPLORER.has(view)} dock={!!dock} sheet={sheet} setSheet={setSheet} />}
-      <div className="workspace" data-view={view} data-rail={WITH_EXPLORER.has(view) || undefined} data-dock={!!dock || undefined} data-sheet={sheet ?? undefined}>
-        {!booted || loading ? (
+      {graphReady && <NarrowBar view={view} rail={WITH_EXPLORER.has(view)} dock={!!dock} sheet={sheet} setSheet={setSheet} />}
+      <div className="workspace" data-view={view} data-rail={graphReady && WITH_EXPLORER.has(view) || undefined} data-dock={graphReady && !!dock || undefined} data-sheet={graphReady ? sheet ?? undefined : undefined}>
+        {(!booted || loading) && !chatAvailable ? (
           <div className="loading">Opening your graph</div>
-        ) : loadError ? (
+        ) : loadError && !chatAvailable ? (
           <div className="loading">
             <p>Couldn't load the graph: {loadError}</p>
             <button className="btn" onClick={() => reloadGraph()}>Try again</button>
           </div>
         ) : (
           <Fragment key={workspaceVersion}>
-            {WITH_EXPLORER.has(view) && <Explorer onChoose={sheet === "rail" ? () => setSheet(view === "web" ? "dock" : null) : undefined} />}
-            <main className="main" inert={sheet !== null}>
+            {graphReady && WITH_EXPLORER.has(view) && <Explorer onChoose={sheet === "rail" ? () => setSheet(view === "web" ? "dock" : null) : undefined} />}
+            <main className="main" inert={graphReady && sheet !== null}>
               {/* The web stays mounted so its layout and camera survive tab switches. */}
               <div className="pane" hidden={view !== "web"}>
                 <WebView onInspect={revealNodeDetails} />
@@ -167,11 +171,11 @@ export function App() {
               {view === "connectors" && <div className="pane scroll"><ConnectorsView /></div>}
               {view === "access" && <div className="pane scroll"><AccessView /></div>}
             </main>
-            {dock}
+            {graphReady && dock}
           </Fragment>
         )}
         <HubPanel />
-        {(view !== "chat" || !booted || loading || loadError) && <Toasts />}
+        {!chatAvailable && <Toasts />}
       </div>
       <StatusBar fps={stats.fps} settling={stats.settling} />
       <CommandPalette key={`palette-${workspaceVersion}`} />

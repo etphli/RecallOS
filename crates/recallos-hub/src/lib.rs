@@ -1,3 +1,4 @@
+mod auto_links;
 mod chat;
 mod dispatch;
 mod managed_connectors;

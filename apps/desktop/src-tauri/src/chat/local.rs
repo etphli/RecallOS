@@ -1,12 +1,13 @@
-use super::{cancelled, ChatRequest, Event, PreviousTurn};
+use super::{cancelled, ChatHost, ChatRequest, Event, PreviousTurn};
 use crate::{
-    connection::Hub,
+    connection::{ChatSnapshot, Hub},
     edits::{Edits, SelectedFile},
     transport::{self, Error, Result},
 };
 use hmac::{Hmac, Mac};
 use recallos_codex::{
-    CodexError, CodexEvent, CodexRunner, ProposalRequest, ProposalTask, SelectedDocument,
+    chat_overview, ChatTurn, ChatWorkspace, CodexError, CodexEvent, CodexRunner, ContextNode,
+    Proposal, ProposalRequest, ProposalTask, SelectedDocument,
 };
 use reqwest::{Client, Method};
 use serde::Deserialize;
@@ -110,6 +111,32 @@ impl LocalChat {
         }
         drafts.push_back(draft);
     }
+
+    fn standalone_history(&self, previous: &[PreviousTurn], selection: &str) -> Vec<ChatTurn> {
+        let mut drafts = self.drafts.lock().expect("chat drafts lock poisoned");
+        expire(&mut drafts);
+        let mut seen = BTreeSet::new();
+        previous
+            .iter()
+            .filter(|turn| seen.insert(&turn.id))
+            .filter_map(|turn| {
+                let draft = drafts.iter().find(|draft| {
+                    draft.id == turn.id
+                        && (draft.selection.is_empty() || draft.selection == selection)
+                })?;
+                Some(ChatTurn {
+                    message: draft.message.clone(),
+                    answer: draft.answer.clone(),
+                    pending_operations: Vec::new(),
+                    pending_replacement: if turn.pending_file {
+                        draft.replacement.clone()
+                    } else {
+                        None
+                    },
+                })
+            })
+            .collect()
+    }
 }
 
 fn expire(drafts: &mut VecDeque<Draft>) {
@@ -129,6 +156,265 @@ struct Completed {
     context_id: Option<String>,
 }
 
+pub(super) struct StandaloneTurn<'a> {
+    pub chat: &'a LocalChat,
+    pub edits: &'a Edits,
+    pub stop: &'a CancellationToken,
+    pub context: StandaloneContext,
+}
+
+pub(super) enum StandaloneContext {
+    NoHub,
+    Cached(Option<ChatSnapshot>),
+}
+
+impl StandaloneTurn<'_> {
+    pub async fn stream(
+        self,
+        request: &ChatRequest,
+        file: Option<Arc<SelectedFile>>,
+        make_runner: impl FnOnce() -> Result<CodexRunner>,
+        mut send: impl FnMut(Event) -> Result<()> + Send,
+    ) -> Result<()> {
+        let Self {
+            chat,
+            edits,
+            stop,
+            context,
+        } = self;
+        let cached = matches!(&context, StandaloneContext::Cached(_));
+        request.check_size()?;
+        if request.host != ChatHost::Local
+            || (!cached
+                && (request.node_ids.as_ref().is_some_and(|ids| !ids.is_empty())
+                    || request
+                        .domains
+                        .as_ref()
+                        .is_some_and(|domains| !domains.is_empty())))
+        {
+            return Err(Error::new(
+                "invalid_request",
+                "Chat without a hub needs the local Codex CLI and cannot include graph context.",
+            ));
+        }
+        let (document, mut selection) = if let Some(file) = &file {
+            file.check_snapshot()?;
+            (
+                Some(SelectedDocument {
+                    name: file.name.clone(),
+                    text: file.text.clone(),
+                }),
+                chat.selection(file),
+            )
+        } else {
+            (None, String::new())
+        };
+        if let StandaloneContext::Cached(Some(snapshot)) = &context {
+            selection = format!(
+                "cached:{}:{selection}",
+                serde_json::to_string(&snapshot.domains).map_err(|_| invalid_context())?
+            );
+        } else if cached {
+            selection = format!("cached-empty:{selection}");
+        }
+        let previous = if cached {
+            &request.cached_previous_turns
+        } else {
+            &request.previous_turns
+        };
+        let history = chat.standalone_history(previous.as_deref().unwrap_or_default(), &selection);
+        let (allowed_domains, nodes, workspace) =
+            if let StandaloneContext::Cached(Some(snapshot)) = context {
+                let query = if topicless_follow_up(&request.message) {
+                    history
+                        .iter()
+                        .rev()
+                        .find(|turn| !topicless_follow_up(&turn.message))
+                        .map_or(request.message.as_str(), |turn| turn.message.as_str())
+                } else {
+                    &request.message
+                };
+                let nodes = cached_nodes(
+                    snapshot.nodes,
+                    query,
+                    request.node_ids.as_deref().unwrap_or_default(),
+                );
+                send(Event::Progress {
+                    text: if nodes.is_empty() {
+                        "No matching records in the cached graph"
+                    } else {
+                        "Read cached graph context"
+                    }
+                    .to_owned(),
+                })?;
+                (
+                    snapshot.domains,
+                    nodes,
+                    Some(ChatWorkspace {
+                        cached_graph: true,
+                        can_edit_graph: false,
+                        connectors: Vec::new(),
+                        requested_connectors: Vec::new(),
+                        search_exhausted: false,
+                        automated_mail: false,
+                    }),
+                )
+            } else {
+                if cached {
+                    send(Event::Progress {
+                        text: "No cached graph available".to_owned(),
+                    })?;
+                }
+                (Vec::new(), Vec::new(), None)
+            };
+        let mut context = ProposalRequest {
+            task: ProposalTask::Chat {
+                message: request.message.clone(),
+                history,
+            },
+            allowed_domains,
+            nodes,
+            edges: Vec::new(),
+            sources: Vec::new(),
+            workspace,
+            document,
+        };
+        fit_document(&mut context)?;
+        let proposal = run_turn(request, &context, stop, make_runner, &mut send).await?;
+        if stop.is_cancelled() {
+            return Err(cancelled());
+        }
+        if !proposal.operations.is_empty() {
+            return Err(runner_error(CodexError::InvalidProposal));
+        }
+        if let Some(content) = &proposal.file_rewrite {
+            send(file_preview(edits, file, content)?)?;
+        }
+        let id = Uuid::new_v4().to_string();
+        chat.remember(Draft {
+            selection,
+            id: id.clone(),
+            message: request.message.clone(),
+            answer: proposal.message,
+            replacement: proposal.file_rewrite,
+            created: Instant::now(),
+        });
+        send(Event::Context { id })?;
+        send(Event::Done)
+    }
+}
+
+fn topicless_follow_up(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    matches!(
+        lower.trim().trim_end_matches(['?', '.', '!']),
+        "look through"
+            | "look through you do"
+            | "look again"
+            | "what else"
+            | "tell me more"
+            | "show me more"
+            | "more"
+    )
+}
+
+fn cached_nodes(
+    mut nodes: Vec<ContextNode>,
+    message: &str,
+    selected: &[String],
+) -> Vec<ContextNode> {
+    if !selected.is_empty() {
+        nodes.retain(|node| selected.contains(&node.id));
+    } else if let Some((domain, kind)) = chat_overview(message) {
+        nodes.retain(|node| node.domain_id == domain && node.kind == kind);
+    } else {
+        let lowered = message.to_lowercase();
+        let terms: BTreeSet<_> = lowered
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| {
+                word.chars().count() >= 4
+                    && !matches!(
+                        *word,
+                        "about"
+                            | "what"
+                            | "know"
+                            | "look"
+                            | "through"
+                            | "have"
+                            | "show"
+                            | "find"
+                            | "from"
+                            | "please"
+                            | "that"
+                            | "this"
+                    )
+            })
+            .take(12)
+            .collect();
+        let mut ranked: Vec<_> = nodes
+            .into_iter()
+            .filter_map(|node| {
+                let title = node.title.to_lowercase();
+                let summary = node.summary.to_lowercase();
+                let score: usize = terms
+                    .iter()
+                    .map(|term| {
+                        2 * usize::from(title.contains(term)) + usize::from(summary.contains(term))
+                    })
+                    .sum();
+                (score > 0).then_some((score, node))
+            })
+            .collect();
+        ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        nodes = ranked.into_iter().take(12).map(|(_, node)| node).collect();
+    }
+    nodes.truncate(12);
+    for node in &mut nodes {
+        node.summary = node.summary.chars().take(800).collect();
+        if serde_json::to_vec(&node.properties).is_ok_and(|bytes| bytes.len() > 1024) {
+            node.properties.clear();
+        }
+    }
+    nodes
+}
+
+async fn run_turn(
+    input: &ChatRequest,
+    context: &ProposalRequest,
+    stop: &CancellationToken,
+    make_runner: impl FnOnce() -> Result<CodexRunner>,
+    send: &mut (impl FnMut(Event) -> Result<()> + Send),
+) -> Result<Proposal> {
+    make_runner()?
+        .propose_stream_with_options(context, stop, &input.options(), |event| {
+            let event = match event {
+                CodexEvent::Progress(step) => Event::Progress {
+                    text: step.as_str().to_owned(),
+                },
+                CodexEvent::AnswerDelta(text) => Event::TextDelta { text },
+                CodexEvent::ReasoningSummaryDelta(text) => Event::SummaryDelta { text },
+            };
+            if send(event).is_err() {
+                stop.cancel();
+            }
+        })
+        .await
+        .map_err(runner_error)
+}
+
+fn file_preview(edits: &Edits, file: Option<Arc<SelectedFile>>, content: &str) -> Result<Event> {
+    let file = file.ok_or_else(invalid_context)?;
+    file.check_snapshot()?;
+    let name = file.name.clone();
+    let preview = edits.completed_chat_preview(file, content.to_owned())?;
+    Ok(Event::FileProposal {
+        name,
+        content: content.to_owned(),
+        preview,
+    })
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct LocalTurn<'a> {
     pub client: &'a Client,
     pub hub: &'a Hub,
@@ -137,6 +423,36 @@ pub(super) struct LocalTurn<'a> {
 }
 
 impl LocalTurn<'_> {
+    pub async fn stream_with_cache(
+        self,
+        request: &ChatRequest,
+        body: Value,
+        file: Option<Arc<SelectedFile>>,
+        make_runner: impl Fn() -> Result<CodexRunner>,
+        mut send: impl FnMut(Event) -> Result<()> + Send,
+    ) -> Result<()> {
+        let mut started = false;
+        let result = self
+            .stream(request, body, file.clone(), &make_runner, |event| {
+                started = true;
+                send(event)
+            })
+            .await;
+        if !matches!(&result, Err(error) if error.is_offline() && !started) {
+            return result;
+        }
+        let snapshot = self.hub.chat_snapshot(request.domains.as_deref()).await?;
+        send(Event::CachedContext)?;
+        StandaloneTurn {
+            chat: &self.hub.cached_chat,
+            edits: self.edits,
+            stop: self.stop,
+            context: StandaloneContext::Cached(snapshot),
+        }
+        .stream(request, file, make_runner, send)
+        .await
+    }
+
     pub async fn stream(
         self,
         request: &ChatRequest,
@@ -145,7 +461,7 @@ impl LocalTurn<'_> {
         make_runner: impl FnOnce() -> Result<CodexRunner>,
         mut send: impl FnMut(Event) -> Result<()> + Send,
     ) -> Result<()> {
-        let scope = self.hub.probe(self.client).await?;
+        let scope = self.hub.probe_for_chat(self.client).await?;
         let domains = request.domains.as_ref().unwrap_or(&scope.allowed_domains);
         if domains.is_empty()
             || !domains
@@ -183,28 +499,16 @@ impl LocalTurn<'_> {
                     request.previous_turns.as_deref().unwrap_or_default(),
                 );
             }
-            prepared.fit_document()?;
+            fit_document(&mut prepared.request)?;
         }
-        let proposal = make_runner()?
-            .propose_stream_with_options(
-                &prepared.request,
-                self.stop,
-                &request.options(),
-                |event| {
-                    let event = match event {
-                        CodexEvent::Progress(step) => Event::Progress {
-                            text: step.as_str().to_owned(),
-                        },
-                        CodexEvent::AnswerDelta(text) => Event::TextDelta { text },
-                        CodexEvent::ReasoningSummaryDelta(text) => Event::SummaryDelta { text },
-                    };
-                    if send(event).is_err() {
-                        self.stop.cancel();
-                    }
-                },
-            )
-            .await
-            .map_err(runner_error)?;
+        let proposal = run_turn(
+            request,
+            &prepared.request,
+            self.stop,
+            make_runner,
+            &mut send,
+        )
+        .await?;
         self.check_pairing()?;
 
         let operations =
@@ -233,15 +537,7 @@ impl LocalTurn<'_> {
         self.check_pairing()?;
 
         if let Some(content) = &proposal.file_rewrite {
-            let file = file.ok_or_else(invalid_context)?;
-            file.check_snapshot()?;
-            let name = file.name.clone();
-            let preview = self.edits.completed_chat_preview(file, content.clone())?;
-            send(Event::FileProposal {
-                name,
-                content: content.clone(),
-                preview,
-            })?;
+            send(file_preview(self.edits, file, content)?)?;
         }
         if !completed.operations.is_empty() {
             send(Event::Proposal {
@@ -336,30 +632,30 @@ impl Prepared {
         }
         Ok(())
     }
+}
 
-    fn fit_document(&mut self) -> Result<()> {
-        if request_fits(&self.request) {
-            return Ok(());
-        }
-        self.request.sources.clear();
-        for node in &mut self.request.nodes {
-            node.properties.clear();
-            node.summary.clear();
-        }
-        while !request_fits(&self.request) {
-            let ProposalTask::Chat { history, .. } = &mut self.request.task else {
-                return Err(invalid_context());
-            };
-            if history.is_empty() {
-                return Err(Error::new(
-                    "body_too_large",
-                    "The selected file and chat context exceed the Codex request limit. Select a smaller file or fewer nodes.",
-                ));
-            }
-            history.remove(0);
-        }
-        Ok(())
+fn fit_document(request: &mut ProposalRequest) -> Result<()> {
+    if request_fits(request) {
+        return Ok(());
     }
+    request.sources.clear();
+    for node in &mut request.nodes {
+        node.properties.clear();
+        node.summary.clear();
+    }
+    while !request_fits(request) {
+        let ProposalTask::Chat { history, .. } = &mut request.task else {
+            return Err(invalid_context());
+        };
+        if history.is_empty() {
+            return Err(Error::new(
+                "body_too_large",
+                "The selected file and chat context exceed the Codex request limit. Select a smaller file or fewer nodes.",
+            ));
+        }
+        history.remove(0);
+    }
+    Ok(())
 }
 
 fn request_fits(request: &ProposalRequest) -> bool {

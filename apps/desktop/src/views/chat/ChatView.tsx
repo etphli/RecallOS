@@ -23,15 +23,18 @@ const SUGGESTIONS_LIVE = [
   "Show me newsletters and no-reply email",
   "What GitHub projects have I synced?",
 ];
+const SUGGESTIONS_LOCAL = ["Help me turn a rough idea into a plan", "Explain a concept I’m studying", "Help me revise an attached draft"];
 
 export function ChatView() {
   const turns = useStore((s) => s.turns);
   const mode = useStore((s) => s.mode);
   const hubUrl = useStore((s) => s.conn.url);
+  const hubAvailable = useStore((s) => s.mode === "live" && !s.offline && !!s.me && !s.loadError);
   const sendChat = useStore((s) => s.sendChat);
-  const controls = useChatControls(mode === "live", hubUrl);
+  const native = isTauri();
+  const controls = useChatControls(native || mode === "live", hubUrl, hubAvailable, mode === "live" && !!hubUrl);
   const send = (text: string) => {
-    if (controls.ready) void sendChat(text, mode === "live" ? controls.execution : undefined, controls.autoApply);
+    if (controls.ready) void sendChat(text, native || mode === "live" ? controls.execution : undefined, controls.autoApply);
   };
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -54,30 +57,32 @@ export function ChatView() {
           }}
         >
           <div className="chat-col">
-            {turns.length === 0 && <Intro live={mode === "live"} send={send} ready={controls.ready} />}
+            {turns.length === 0 && <Intro live={mode === "live"} standalone={native && controls.standalone} send={send} ready={controls.ready} />}
             {turns.map((t) => (t.role === "user" ? <UserMsg key={t.id} turn={t} /> : <AssistantMsg key={t.id} turn={t} latest={t.id === last?.id} />))}
           </div>
         </div>
       <Toasts />
-      <Composer send={send} ready={controls.ready} controls={mode === "live" ? controls : undefined} />
+      <Composer send={send} ready={controls.ready} controls={native || mode === "live" ? controls : undefined} />
     </div>
   );
 }
 
 type SendProps = { send: (message: string) => void; ready: boolean };
 
-function Intro({ live, ready, send }: SendProps & { live: boolean }) {
+function Intro({ live, standalone, ready, send }: SendProps & { live: boolean; standalone: boolean }) {
   return (
     <div className="chat-intro">
-      <h1>{live ? "Ask RecallOS" : "Change your graph by asking."}</h1>
+      <h1>{standalone ? "Ask Codex" : live ? "Ask RecallOS" : "Change your graph by asking."}</h1>
       <p>
-        {live
-          ? "Find imported mail, assignments, and projects. Chat can also edit your graph or an attached text file, with Undo for applied edits."
-          : "Ask Chat to edit nodes, links, or an attached text file. Applied edits stay in Chat with an Undo button."}
+        {standalone
+          ? "Chat through the Codex CLI on this computer. Attach a text file to discuss it or request an edit."
+          : live
+            ? "Find imported mail, assignments, and projects. Chat can also edit your graph or an attached text file, with Undo for applied edits."
+            : "Ask Chat to edit nodes, links, or an attached text file. Applied edits stay in Chat with an Undo button."}
       </p>
-      {!live && <p className="muted" style={{ fontSize: 13.5 }}>Try one of the sample commands below. In the paired desktop app, you can choose your Codex model and speed.</p>}
+      {!live && !standalone && <p className="muted" style={{ fontSize: 13.5 }}>Try one of the sample commands below. In the desktop app, you can choose your Codex model and speed.</p>}
       <div className="suggestions">
-        {(live ? SUGGESTIONS_LIVE : SUGGESTIONS_DEMO).map((s) => (
+        {(standalone ? SUGGESTIONS_LOCAL : live ? SUGGESTIONS_LIVE : SUGGESTIONS_DEMO).map((s) => (
           <button key={s} disabled={!ready} onClick={() => send(s)}>
             {s}
           </button>
@@ -116,7 +121,7 @@ function AssistantMsg({ turn, latest }: { turn: AssistantTurn; latest: boolean }
   return (
     <div className="msg-ai" aria-busy={streaming}>
       {turn.execution && <div className="turn-model">{[
-        turn.execution.host === "local" ? computerLabel : "Paired hub",
+        turn.execution.standalone ? `${computerLabel} without hub` : turn.execution.host === "local" ? computerLabel : "Paired hub",
         turn.execution.model ?? "Hub default",
         turn.execution.speed === "fast" ? "Fast" : "Standard",
         turn.execution.effort ? `Reasoning: ${turn.execution.effort}` : "Default reasoning",
@@ -248,7 +253,8 @@ function Composer({ send, ready, controls }: SendProps & { controls?: ReturnType
   const [text, setText] = useState("");
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const native = isTauri() && useStore.getState().mode === "live";
+  const native = isTauri();
+  const standalone = controls?.standalone === true;
   const suggested = selectedId && !ctx.includes(selectedId) ? nodes.get(selectedId) : undefined;
 
   useEffect(() => {
@@ -288,7 +294,7 @@ function Composer({ send, ready, controls }: SendProps & { controls?: ReturnType
             <button className="btn small ghost" onClick={() => setAttached(null)}>Remove</button>
           </div>
         )}
-        {(ctx.length > 0 || suggested) && (
+        {!standalone && (ctx.length > 0 || suggested) && (
           <div className="composer-context" aria-label="Message context">
             {ctx.map(id => {
               const node = nodes.get(id);
@@ -312,7 +318,7 @@ function Composer({ send, ready, controls }: SendProps & { controls?: ReturnType
           ref={taRef}
           value={text}
           rows={1}
-          placeholder={attached ? `Describe the change to ${attached.name}` : "Ask about your graph or describe an edit"}
+          placeholder={attached ? `Ask about ${attached.name} or describe an edit` : standalone ? "Message Codex" : "Ask about your graph or describe an edit"}
           aria-label="Message"
           onChange={(e) => {
             setText(e.target.value);

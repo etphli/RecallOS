@@ -151,6 +151,8 @@ function AISettings({ url }: { url: string | null }) {
     <label className="form-row">Default chat host <select className="field" value={ai.host} onChange={e => ai.setHost(e.target.value === "hub" ? "hub" : "local")}>
       <option value="local">{computerLabel}</option><option value="hub">Paired hub</option>
     </select></label>
+    {ai.host === "local" && <label className="form-row"><input type="checkbox" checked={!ai.standalone}
+      onChange={event => ai.setHubContext(event.target.checked)} /> Use hub context by default</label>}
     <label className="form-row">Default chat model <select className="field" disabled={!ai.catalog} value={ai.model?.id ?? ""} onChange={e => ai.setModel(e.target.value)}>
       {!ai.catalog && <option value="">{ai.loading ? "Loading models…" : "Unavailable"}</option>}
       {ai.catalog?.models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}

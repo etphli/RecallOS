@@ -53,6 +53,28 @@ sudo ./enable-codex-worker.sh school,projects,personal
 
 The worker checks for new sources and changed profiles every two minutes. Its domain grants and write policy appear in AI & Access. See [Codex and MCP integration](ai.md) for the adapter settings. Connector sign-ins are separate. See [Connector setup](connectors.md).
 
+## Link nodes in the background
+
+Automatic linking uses the hub's existing graph and source excerpts. It works with Codex signed out or disabled. The hub visits active nodes in the configured domains, including old imports. It creates a **Mentions** link when a summary or source excerpt names a distinct, unique title in the same domain. It preserves existing links and leaves ambiguous matches for manual review. A completed scan starts again after five minutes so newly synced material can contribute.
+
+Create a dedicated **Auto with undo** client for the domains you want scanned. This command prints the client ID alone.
+
+```sh
+sudo -u recallos /usr/local/lib/recallos/recallos-hub \
+  --database /var/lib/recallos/hub.sqlite client create --name 'Automatic links' \
+  --domains school,projects,personal --write-policy auto_with_undo |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["client"]["id"])'
+```
+
+Run `sudo systemctl edit recallos-hub` and add the following drop-in, replacing `CLIENT_ID` with the printed ID. Then run `sudo systemctl restart recallos-hub`.
+
+```ini
+[Service]
+Environment=RECALLOS_AUTO_LINK_CLIENT_ID=CLIENT_ID
+```
+
+The hub journal reports scan totals and the IDs of successful link batches. An administrator covering the same domain can [undo a batch through the API](api.md#edits-previews-and-undo). Removing or undoing one of these links prevents the worker from recreating that pair. To stop the worker, remove the environment line and restart the hub.
+
 ## Updates and backup
 
 Before updating, take a consistent backup using the SQLite backup command, or stop the hub while copying its database and WAL files. Protect backups with the same access controls as the live database. Extract the new release to a fresh directory and run its installer. It replaces the binaries, checks the restarted hub and restarts active connector services with the new worker. Your database stays in its state directory.

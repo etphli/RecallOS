@@ -32,6 +32,7 @@ pub(crate) struct Hub {
     pub stopped: CancellationToken,
     pub watches: Watches,
     pub local_chat: crate::chat::LocalChat,
+    pub cached_chat: crate::chat::LocalChat,
     cache_path: PathBuf,
     state: Mutex<HubState>,
 }
@@ -51,6 +52,11 @@ pub(crate) struct ConnectionInfo {
 pub(crate) struct HubResponse {
     pub data: Value,
     pub offline: bool,
+}
+
+pub(crate) struct ChatSnapshot {
+    pub domains: Vec<String>,
+    pub nodes: Vec<recallos_codex::ContextNode>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -107,11 +113,14 @@ impl Desktop {
         let origin = transport::hub_origin(&url)?;
         let token = zeroize::Zeroizing::new(token);
         let authorization = transport::bearer(&token)?;
-        let scope = probe(&self.client, &origin, &authorization).await?;
+        let (scope, access) = probe(&self.client, &origin, &authorization).await?;
         let profile = Profile::new(origin.to_string(), token.to_string());
         self.vault.save(&profile)?;
         let hub = Arc::new(Hub::new(&profile, &self.data_dir)?);
-        hub.state.lock().await.align_scope(&hub.cache_path, &scope);
+        hub.state
+            .lock()
+            .await
+            .align_scope(&hub.cache_path, &scope, &access);
         let old = self.active.lock().await.replace(hub);
         if let Some(old) = old {
             old.forget().await;
@@ -184,6 +193,7 @@ impl Hub {
             stopped,
             watches,
             local_chat: crate::chat::LocalChat::default(),
+            cached_chat: crate::chat::LocalChat::default(),
             cache_path,
             state: Mutex::new(HubState {
                 cache,
@@ -195,6 +205,7 @@ impl Hub {
     async fn forget(&self) {
         self.stopped.cancel();
         self.local_chat.clear();
+        self.cached_chat.clear();
         self.watches.forget();
         self.state.lock().await.cache = None;
         let _ = std::fs::remove_file(&self.cache_path);
@@ -212,14 +223,59 @@ impl Hub {
             .unwrap_or_else(|| Err(Error::changed()))
     }
 
+    pub async fn chat_snapshot(
+        &self,
+        requested_domains: Option<&[String]>,
+    ) -> Result<Option<ChatSnapshot>> {
+        let state = self.state.lock().await;
+        let Some(cache) = &state.cache else {
+            return Ok(None);
+        };
+        let read = |path| cache.read(path).ok().flatten();
+        let Some(scope) = read("/v1/access/me") else {
+            return Ok(None);
+        };
+        let scope = decode_scope(scope)?;
+        let mut domains = requested_domains.unwrap_or(&scope.allowed_domains).to_vec();
+        if domains
+            .iter()
+            .any(|domain| !scope.allowed_domains.contains(domain))
+        {
+            return Err(Error::new(
+                "forbidden",
+                "The hub credential cannot read a requested chat domain.",
+            ));
+        }
+        domains.sort_unstable();
+        domains.dedup();
+        let Some(mut snapshot) = read("/v1/graph?limit=10000") else {
+            return Ok(None);
+        };
+        let invalid = || Error::new("invalid_response", "The cached graph is invalid.");
+        let rows = snapshot.get_mut("nodes").ok_or_else(invalid)?.take();
+        let mut nodes: Vec<recallos_codex::ContextNode> =
+            serde_json::from_value(rows).map_err(|_| invalid())?;
+        nodes.retain(|node| domains.contains(&node.domain_id));
+        Ok(Some(ChatSnapshot { domains, nodes }))
+    }
+
     async fn checked_scope(&self, client: &Client, state: &mut HubState) -> Result<Scope> {
         if state.in_backoff() {
             return Err(Error::offline());
         }
+        self.live_scope(client, state).await
+    }
+
+    pub async fn probe_for_chat(&self, client: &Client) -> Result<Scope> {
+        let mut state = self.state.lock().await;
+        self.live_scope(client, &mut state).await
+    }
+
+    async fn live_scope(&self, client: &Client, state: &mut HubState) -> Result<Scope> {
         match probe(client, &self.origin, &self.authorization).await {
-            Ok(scope) => {
+            Ok((scope, access)) => {
                 state.retry_at = None;
-                state.align_scope(&self.cache_path, &scope);
+                state.align_scope(&self.cache_path, &scope, &access);
                 Ok(scope)
             }
             Err(error) => {
@@ -258,9 +314,9 @@ impl Hub {
                         if route.is_probe() {
                             let scope = decode_scope(data.clone())?;
                             state.retry_at = None;
-                            state.align_scope(&self.cache_path, &scope);
+                            state.align_scope(&self.cache_path, &scope, &data);
                         }
-                        if route.cacheable {
+                        if route.cacheable && !route.is_probe() {
                             state.update_cache(&self.cache_path, |cache| {
                                 cache.write(route.cache_key(), &data)
                             });
@@ -285,6 +341,7 @@ impl Hub {
     pub async fn observe_auth_denial(&self, error: &Error) {
         if error.is_auth_denial() {
             self.local_chat.clear();
+            self.cached_chat.clear();
             self.state
                 .lock()
                 .await
@@ -318,8 +375,11 @@ impl Hub {
 }
 
 impl HubState {
-    fn align_scope(&mut self, path: &Path, scope: &Scope) {
-        self.update_cache(path, |cache| cache.align_scope(&serde_json::to_vec(scope)?));
+    fn align_scope(&mut self, path: &Path, scope: &Scope, access: &Value) {
+        self.update_cache(path, |cache| {
+            cache.align_scope(&serde_json::to_vec(scope)?)?;
+            cache.write("/v1/access/me", access)
+        });
     }
 
     fn update_cache(
@@ -367,7 +427,11 @@ impl HubState {
     }
 }
 
-async fn probe(client: &Client, origin: &Url, authorization: &HeaderValue) -> Result<Scope> {
+async fn probe(
+    client: &Client,
+    origin: &Url,
+    authorization: &HeaderValue,
+) -> Result<(Scope, Value)> {
     let result = transport::request(
         client,
         origin,
@@ -377,7 +441,7 @@ async fn probe(client: &Client, origin: &Url, authorization: &HeaderValue) -> Re
         None,
     )
     .await?;
-    decode_scope(result)
+    Ok((decode_scope(result.clone())?, result))
 }
 
 fn decode_scope(result: Value) -> Result<Scope> {
@@ -397,10 +461,76 @@ mod tests {
     use super::*;
     use crate::test_hub::{self, Reply};
 
-    const SCOPE: &str = r#"{"id":"desktop","allowed_domains":["school"],"write_policy":"auto_with_undo","is_admin":false}"#;
+    const SCOPE: &str = r#"{"id":"desktop","name":"Fixture desktop","allowed_domains":["school"],"write_policy":"auto_with_undo","is_admin":false,"last_seen_at":"2026-01-01T00:00:00Z"}"#;
     const SMALLER_SCOPE: &str =
         r#"{"id":"desktop","allowed_domains":[],"write_policy":"auto_with_undo","is_admin":false}"#;
     const GRAPH: &str = r#"{"nodes":[{"id":"math"}],"edges":[]}"#;
+
+    #[tokio::test]
+    async fn chat_checks_the_hub_even_during_graph_retry_backoff() {
+        let directory = tempfile::tempdir().unwrap();
+        let (url, server) = test_hub::serve(vec![
+            Reply::json("GET /v1/access/me HTTP", 503, "{}"),
+            Reply::json("GET /v1/access/me HTTP", 200, SCOPE),
+        ]);
+        let hub = test_hub::hub(url, directory.path());
+        let client = transport::client().unwrap();
+        let route = Route::parse("GET", "/v1/graph?limit=10000").unwrap();
+        assert!(hub
+            .request(&client, &route, None)
+            .await
+            .err()
+            .unwrap()
+            .is_offline());
+        assert!(hub.probe(&client).await.err().unwrap().is_offline());
+        assert_eq!(hub.probe_for_chat(&client).await.unwrap().id, "desktop");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn cached_chat_graph_uses_verified_domains_and_disappears_after_revocation() {
+        const SNAPSHOT: &str = r#"{"nodes":[{"id":"math","domain_id":"school","kind":"note","title":"Math notes",
+            "summary":"School summary","properties":{},"user_locked":false},
+            {"id":"private","domain_id":"personal","kind":"profile_digest","title":"Private",
+             "summary":"Out of scope","properties":{},"user_locked":false}],"edges":[]}"#;
+        let directory = tempfile::tempdir().unwrap();
+        let (url, server) = test_hub::serve(vec![
+            Reply::json("GET /v1/access/me HTTP", 200, SCOPE),
+            Reply::json("GET /v1/graph?limit=10000 HTTP", 200, SNAPSHOT),
+            Reply::json("GET /v1/access/me HTTP", 401, "{}"),
+        ]);
+        let hub = test_hub::hub(url, directory.path());
+        let client = transport::client().unwrap();
+        let route = Route::parse("GET", "/v1/graph?limit=10000").unwrap();
+        assert!(!hub.request(&client, &route, None).await.unwrap().offline);
+        let cached_access = hub
+            .state
+            .lock()
+            .await
+            .cache
+            .as_ref()
+            .unwrap()
+            .read("/v1/access/me")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached_access["name"], "Fixture desktop");
+        assert_eq!(cached_access["last_seen_at"], "2026-01-01T00:00:00Z");
+        let snapshot = hub.chat_snapshot(None).await.unwrap().unwrap();
+        assert_eq!(snapshot.domains, ["school"]);
+        assert_eq!(snapshot.nodes.len(), 1);
+        assert_eq!(snapshot.nodes[0].id, "math");
+        assert!(hub.chat_snapshot(Some(&["personal".into()])).await.is_err());
+        assert!(hub
+            .chat_snapshot(Some(&[]))
+            .await
+            .unwrap()
+            .unwrap()
+            .nodes
+            .is_empty());
+        assert!(hub.probe(&client).await.err().unwrap().is_auth_denial());
+        assert!(hub.chat_snapshot(None).await.unwrap().is_none());
+        server.join().unwrap();
+    }
 
     #[tokio::test]
     async fn reads_live_data_then_falls_back_only_for_the_cached_query() {

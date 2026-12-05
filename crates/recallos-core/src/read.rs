@@ -1,14 +1,14 @@
 use crate::{
-    Edge, Error, Graph, Neighborhood, Node, Result, Search, SearchResult, Source, SourceLookup,
-    Store,
     access::Scope,
     encode, local_search, normalize_embedding,
     storage::{
-        EDGE_COLUMNS, ENDPOINTS, NODE_COLUMNS, SOURCE_COLUMNS, edge_row, node_row, source_row,
+        edge_row, node_row, source_row, EDGE_COLUMNS, ENDPOINTS, NODE_COLUMNS, SOURCE_COLUMNS,
     },
+    Edge, Error, Graph, Neighborhood, Node, Result, Search, SearchResult, Source, SourceLookup,
+    Store,
 };
 use chrono::{DateTime, NaiveDate};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(crate) fn find_node(db: &Connection, scope: &Scope, id: &str) -> Result<Node> {
@@ -47,20 +47,53 @@ pub(crate) fn visible_sources(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn edges_between(db: &Connection, scope: &Scope, nodes: &[Node]) -> Result<Vec<Edge>> {
-    let ids = encode(&nodes.iter().map(|node| &node.id).collect::<Vec<_>>())?;
+fn edges_between_sql() -> String {
     let columns = EDGE_COLUMNS.replace("e.source_id", "s.id");
-    let mut statement = db.prepare_cached(&format!(
-        "SELECT {columns} FROM edges e {ENDPOINTS}
+    // Probe edges by source ID. The unary + keeps the destination membership
+    // check from turning into a second index lookup for every selected pair.
+    format!(
+        "SELECT {columns} FROM json_each(?2) picked
+         CROSS JOIN edges e ON e.from_node_id=picked.value
+         CROSS JOIN nodes a ON a.id=e.from_node_id
+         CROSS JOIN nodes b ON b.id=e.to_node_id
          LEFT JOIN sources s ON s.id=e.source_id AND s.domain_hint IN (SELECT value FROM json_each(?1))
          WHERE a.domain_id IN (SELECT value FROM json_each(?1))
            AND b.domain_id IN (SELECT value FROM json_each(?1))
-           AND a.id IN (SELECT value FROM json_each(?2))
-           AND b.id IN (SELECT value FROM json_each(?2))
+           AND +e.to_node_id IN (SELECT value FROM json_each(?2))
          ORDER BY e.id"
-    ))?;
+    )
+}
+
+fn edges_between(db: &Connection, scope: &Scope, nodes: &[Node]) -> Result<Vec<Edge>> {
+    let ids = encode(&nodes.iter().map(|node| &node.id).collect::<Vec<_>>())?;
+    let mut statement = db.prepare_cached(&edges_between_sql())?;
     let rows = statement.query_map(params![scope.json, ids], edge_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_edge_query_has_bounded_work_for_a_sparse_graph() {
+    use rusqlite::StatementStatus;
+
+    let db = Store::in_memory().unwrap().db;
+    db.execute_batch(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<4000)
+         INSERT INTO nodes (id,domain_id,kind,title,created_at,updated_at)
+         SELECT printf('node-%d',n),'school','note','Note','','' FROM seq;
+         INSERT INTO edges (id,from_node_id,to_node_id,relation,created_at)
+         VALUES ('edge','node-1','node-4000','MENTIONS','');",
+    )
+    .unwrap();
+    let ids = encode(&(1..=4000).map(|n| format!("node-{n}")).collect::<Vec<_>>()).unwrap();
+    let mut statement = db.prepare(&edges_between_sql()).unwrap();
+    let edges: Vec<_> = statement
+        .query_map(params![r#"["school"]"#, ids], edge_row)
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(edges.len(), 1);
+    assert!(statement.get_status(StatementStatus::VmStep) < 200_000);
 }
 
 fn recent(db: &Connection, scope: &Scope, kinds: &[String], limit: usize) -> Result<Vec<Node>> {
@@ -335,16 +368,42 @@ fn add_ranking(
     }
 }
 
+// Visit each source's attachments first. Starting from all nodes in the
+// source's domain can turn the correlated lookup into a quadratic scan.
+const CONTEXT_SOURCE_COUNTS_SQL: &str = "SELECT s.connector, count(*) FROM sources s
+     WHERE s.domain_hint IN (SELECT value FROM json_each(?1))
+     AND EXISTS (SELECT 1 FROM node_sources ns CROSS JOIN nodes n ON n.id=ns.node_id
+                 WHERE ns.source_id=s.id AND n.domain_id=s.domain_hint AND NOT n.archived)
+     GROUP BY s.connector ORDER BY s.connector LIMIT 100";
+
+#[cfg(test)]
+#[test]
+fn chat_source_count_visits_attachments_by_source_id() {
+    use rusqlite::StatementStatus;
+
+    let db = Store::in_memory().unwrap().db;
+    db.execute_batch(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<2500)
+         INSERT INTO nodes (id,domain_id,kind,title,created_at,updated_at)
+         SELECT printf('node-%d',n),'personal','email','Email','','' FROM seq;
+         INSERT INTO sources (id,connector,external_id,domain_hint,content_hash,raw_text,synced_at)
+         SELECT id,'gmail',id,'personal','','','' FROM nodes;
+         INSERT INTO node_sources SELECT id,id FROM nodes;
+         UPDATE nodes SET archived=1 WHERE id='node-1';",
+    )
+    .unwrap();
+    let mut query = db.prepare(CONTEXT_SOURCE_COUNTS_SQL).unwrap();
+    let result = query
+        .query_row([r#"["personal"]"#], |row| row.get::<_, usize>(1))
+        .unwrap();
+    assert_eq!(result, 2499);
+    assert!(query.get_status(StatementStatus::VmStep) < 250_000);
+}
+
 impl Store {
     pub fn context_source_counts(&self, grants: &[String]) -> Result<BTreeMap<String, usize>> {
         let scope = Scope::select(grants, None)?;
-        let mut query = self.db.prepare_cached(
-            "SELECT s.connector, count(*) FROM sources s
-             WHERE s.domain_hint IN (SELECT value FROM json_each(?1))
-             AND EXISTS (SELECT 1 FROM node_sources ns JOIN nodes n ON n.id=ns.node_id
-                         WHERE ns.source_id=s.id AND n.domain_id=s.domain_hint AND NOT n.archived)
-             GROUP BY s.connector ORDER BY s.connector LIMIT 100",
-        )?;
+        let mut query = self.db.prepare_cached(CONTEXT_SOURCE_COUNTS_SQL)?;
         let rows = query.query_map([scope.json], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -362,7 +421,7 @@ impl Store {
               AND n.domain_id IN (SELECT value FROM json_each(?1))
               AND (?3 = '[]' OR n.kind IN (SELECT value FROM json_each(?3)))
               AND (?4 IS NULL OR (n.created_at,n.id) < (?4,?8))
-              AND EXISTS (SELECT 1 FROM node_sources ns JOIN sources s ON s.id=ns.source_id
+              AND EXISTS (SELECT 1 FROM node_sources ns CROSS JOIN sources s ON s.id=ns.source_id
                           WHERE ns.node_id=n.id AND s.domain_hint=n.domain_id AND s.connector=?2)
               AND (?9 IS NULL OR (n.kind='project' AND n.title = ?9 COLLATE NOCASE) OR EXISTS (
                      SELECT 1 FROM edges e JOIN nodes p ON p.id=e.to_node_id
@@ -431,7 +490,7 @@ impl Store {
             "SELECT {columns} FROM sources s LEFT JOIN codex_sources j ON j.source_id=s.id
              WHERE s.domain_hint IN (SELECT value FROM json_each(?1))
                AND (j.synced_at IS NULL OR j.synced_at <> s.synced_at)
-               AND EXISTS (SELECT 1 FROM node_sources ns JOIN nodes n ON n.id=ns.node_id
+               AND EXISTS (SELECT 1 FROM node_sources ns CROSS JOIN nodes n ON n.id=ns.node_id
                            WHERE ns.source_id=s.id AND n.domain_id=s.domain_hint AND NOT n.archived)
              ORDER BY s.synced_at,s.id LIMIT 5"
         ))?;

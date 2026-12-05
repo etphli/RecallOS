@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useStore } from "../../state/store";
 import { useNeighborhood } from "../../components/useNeighborhood";
+import { AddLinkButton } from "../../components/LinkPicker";
 import { LinkList, linkRows, NodeMeta, SourceCard } from "../../components/NodeParts";
 import { ago, humanKey, propValue } from "../../lib/format";
 
@@ -180,6 +181,7 @@ function Document({ id }: { id: string }) {
           >
             Edit in Chat
           </button>
+          <AddLinkButton node={node} />
           <button className="btn danger" onClick={() => manualEdit([{ op: "archive_node", id }], "Archived")}>Archive</button>
         </div>
         <p className="muted" style={{ fontSize: 12.5, marginTop: 18 }}>
@@ -232,11 +234,11 @@ function SidePane({ id }: { id: string }) {
     <aside className="dock side-pane">
       <section className="dock-section">
         <h3>Backlinks <span className="count">{backlinks.length}</span></h3>
-        <LinkList rows={backlinks} />
+        <LinkList key={id} rows={backlinks} />
       </section>
       <section className="dock-section">
         <h3>Links out <span className="count">{outgoing.length}</span></h3>
-        <LinkList rows={outgoing} />
+        <LinkList key={id} rows={outgoing} />
         {crossDomain > 0 && (
           <p className="muted" style={{ fontSize: 12.5, marginTop: 8 }}>
             {crossDomain} link{crossDomain > 1 ? "s" : ""} cross into another domain. AI clients only see links where they can read both ends.

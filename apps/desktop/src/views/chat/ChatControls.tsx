@@ -4,13 +4,13 @@ import { HubError } from "../../api/transport";
 import { files } from "../../api/native";
 import { errText, useStore } from "../../state/store";
 
-type Choice = Omit<ChatExecution, "host">;
-type Preferences = { host: ChatHost; local: Choice; hub: Choice };
+type Choice = Omit<ChatExecution, "host" | "standalone" | "cachedContext">;
+type Preferences = { host: ChatHost; local: Choice; hub: Choice; hubContext: boolean };
 const standard: Choice = { speed: "standard" };
 export const computerLabel = /Mac/i.test(navigator.platform) ? "This Mac" : "This computer";
 
 function load(key: string): Preferences {
-  const defaults: Preferences = { host: computerLabel === "This Mac" ? "local" : "hub", local: standard, hub: standard };
+  const defaults: Preferences = { host: computerLabel === "This Mac" ? "local" : "hub", local: standard, hub: standard, hubContext: true };
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? "null");
     if (value?.host !== "local" && value?.host !== "hub") return defaults;
@@ -19,7 +19,7 @@ function load(key: string): Preferences {
       speed: value[host]?.speed === "fast" ? "fast" : "standard",
       effort: typeof value[host]?.effort === "string" ? value[host].effort : undefined,
     });
-    return { host: value.host, local: choice("local"), hub: choice("hub") };
+    return { host: value.host, local: choice("local"), hub: choice("hub"), hubContext: value.hubContext !== false };
   } catch {
     return defaults;
   }
@@ -32,14 +32,15 @@ export const localSortOptions = (url: string | null) => {
 
 type CatalogState = { host: ChatHost; catalog?: ChatCatalog; error?: string; legacy?: boolean };
 
-export function useChatControls(live: boolean, hubUrl: string | null) {
+export function useChatControls(live: boolean, hubUrl: string | null, hubAvailable = true, hubPaired = hubAvailable) {
   const key = "recallos.chat.preferences." + (hubUrl ?? "demo");
   const [prefs, setPrefs] = useState(() => load(key));
   const [result, setResult] = useState<CatalogState | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [autoApply, setAutoApplyState] = useState(false);
   const [updatingAutoApply, setUpdatingAutoApply] = useState(false);
-  const host = prefs.host;
+  const host = hubAvailable ? prefs.host : "local";
+  const standalone = host === "local" && (!hubPaired || !prefs.hubContext);
 
   useEffect(() => {
     if (!live) return;
@@ -100,14 +101,15 @@ export function useChatControls(live: boolean, hubUrl: string | null) {
   const speed = model?.supports_fast ? selected.speed : "standard";
   const efforts = model?.reasoning_efforts ?? [];
   const effort = selected.effort && efforts.includes(selected.effort) ? selected.effort : undefined;
-  const execution: ChatExecution = { host, model: model?.id, speed, ...(effort ? { effort } : {}) };
+  const execution: ChatExecution = { host, model: model?.id, speed, ...(effort ? { effort } : {}), ...(standalone ? { standalone: true } : {}) };
 
   return {
-    host, catalog, model, speed, effort, efforts, execution,
+    host, catalog, model, speed, effort, efforts, execution, hubAvailable, hubPaired, standalone,
     ready: !live || !!model || !!current?.legacy,
     loading: live && !current,
     error: current?.error,
     setHost: (host: ChatHost) => save({ ...prefs, host }),
+    setHubContext: (hubContext: boolean) => save({ ...prefs, hubContext }),
     setModel: (id: string) => {
       const next = catalog?.models.find(item => item.id === id);
       if (next) save({ ...prefs, [host]: { model: id, speed: next.supports_fast ? speed : "standard", effort: next.reasoning_efforts?.includes(effort ?? "") ? effort : undefined } });
@@ -214,7 +216,7 @@ export function ChatControls({ controls }: { controls: Controls }) {
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-controls={open ? id + "-panel" : undefined}
-          aria-label={`Model: ${status}, ${speed === "fast" ? "Fast" : "Standard"} speed, on ${hostLabel}`}
+          aria-label={`Model: ${status}, ${speed === "fast" ? "Fast" : "Standard"} speed, on ${hostLabel}${controls.standalone ? ", without hub context" : ""}`}
           onClick={() => (open ? close(true) : setOpen(true))}
         >
           <span className="model-trigger-host">{host === "hub" ? "Hub" : hostLabel}</span>
@@ -294,11 +296,16 @@ export function ChatControls({ controls }: { controls: Controls }) {
           <div className="model-hosts" role="group" aria-label="Run on">
             <span className="model-panel-label" aria-hidden="true">Run on</span>
             {hosts.map(item => (
-              <button key={item.id} type="button" aria-pressed={item.id === host} onClick={() => controls.setHost(item.id)}>
+              <button key={item.id} type="button" aria-pressed={item.id === host} disabled={item.id === "hub" && !controls.hubAvailable}
+                onClick={() => controls.setHost(item.id)}>
                 <span className="model-host-dot" data-host={item.id} />
                 {item.label}
               </button>
             ))}
+            {host === "local" && (controls.hubPaired
+              ? <label className="model-hub-context"><input type="checkbox" checked={!controls.standalone}
+                  onChange={(event) => controls.setHubContext(event.target.checked)} /> Use hub context</label>
+              : <span className="model-hub-context">Chat without a hub</span>)}
           </div>
           <div className="model-speed" role="group" aria-label="Speed">
             <span className="model-panel-label" aria-hidden="true">Speed</span>

@@ -317,6 +317,7 @@ pub(super) fn workspace(db: &Store, client: &Client, intent: &Intent) -> HubResu
         });
     }
     Ok(ChatWorkspace {
+        cached_graph: false,
         can_edit_graph: client.write_policy != WritePolicy::None,
         connectors,
         requested_connectors,

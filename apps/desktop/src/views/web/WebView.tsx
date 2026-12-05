@@ -10,7 +10,9 @@ declare global {
 }
 
 /** Frame rate and layout state for the status bar. */
-export const useWebStats = create<{ fps: number; settling: boolean }>(() => ({ fps: 0, settling: true }));
+export const useWebStats = create<{ fps: number; settling: boolean; visibleNodes: number; visibleLinks: number }>(() => ({
+  fps: 0, settling: true, visibleNodes: 0, visibleLinks: 0,
+}));
 
 export function WebView({ onInspect }: { onInspect: () => void }) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -57,6 +59,7 @@ export function WebView({ onInspect }: { onInspect: () => void }) {
 
   useEffect(() => {
     sceneRef.current?.setData(visible.ns, visible.es, domains);
+    useWebStats.setState({ visibleNodes: visible.ns.length, visibleLinks: visible.es.length });
   }, [visible, domains]);
 
   useEffect(() => {
