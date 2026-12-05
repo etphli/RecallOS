@@ -1,9 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { HubClient } from "../api/hub";
 import { HubError } from "../api/transport";
-import type { GraphNode, Neighborhood, Operation } from "../api/types";
+import type { GraphNode, Neighborhood, Operation, SearchResult } from "../api/types";
 import { kindLabel } from "../lib/format";
-import { suggestLinks, unavailableLinkTargets } from "../lib/linkSuggestions";
+import { linkSearchQuery, linkSourceSearchQuery, suggestLinks, unavailableLinkTargets } from "../lib/linkSuggestions";
 import { services, useStore } from "../state/store";
 import { DomainChip } from "./NodeParts";
 
@@ -42,20 +42,27 @@ function LinkPicker({ node, close }: { node: GraphNode; close: () => void }) {
   const me = useStore((s) => s.me);
   const epoch = useStore((s) => s.workspaceVersion);
   const graphVersion = useStore((s) => s.graphVersion);
+  const neighborhoodVersion = useStore((s) => s.neighborhoodVersion);
+  const evidenceVersion = `${scopeKey}:${graphVersion}:${neighborhoodVersion}`;
   const hub = services.hub;
   const [input, setInput] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
-  const [batch, setBatch] = useState<{ ids: string[]; unchecked: string[] } | null>(null);
+  const [batch, setBatch] = useState<{ ids: string[]; selection: Map<string, "suggested" | "manual"> } | null>(null);
   const [relation, setRelation] = useState("RELATED_TO");
   const [reverse, setReverse] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const savingRef = useRef(false);
-  const [hood, setHood] = useState<{ scopeKey: string; version: number; data?: Neighborhood }>();
-  const loadHood = hood?.scopeKey !== scopeKey || hood.version !== graphVersion;
+  const [hood, setHood] = useState<{ version: string; data?: Neighborhood }>();
+  const [indexed, setIndexed] = useState<{ version: string; results: SearchResult[] }>();
+  const loadHood = hood?.version !== evidenceVersion;
   const neighborhood = loadHood ? undefined : hood?.data;
   const scope = useMemo(() => new Set<string>(linkScope(useStore.getState())), [scopeKey]);
   const query = input.trim();
+  const evidenceQuery = linkSearchQuery(node);
+  const sourceQuery = linkSourceSearchQuery(neighborhood?.sources ?? [], scope);
+  const indexedResults = indexed?.version === evidenceVersion ? indexed.results : undefined;
+  const loadingSuggestions = loadHood || (!!(evidenceQuery || sourceQuery) && !indexedResults);
   const [response, setResponse] = useState<{ query: string; scopeKey: string; version: number; results: GraphNode[] | null }>();
 
   useEffect(() => {
@@ -70,11 +77,29 @@ function LinkPicker({ node, close }: { node: GraphNode; close: () => void }) {
     const reader = new HubClient(hub.transport);
     const finish = (data?: Neighborhood) => {
       if (!active || hub !== services.hub || useStore.getState().workspaceVersion !== epoch) return;
-      setHood({ scopeKey, version: graphVersion, data });
+      setHood({ version: evidenceVersion, data });
     };
     void reader.node(node.id, 2).then((data) => finish(reader.offline ? undefined : data), () => finish());
     return () => { active = false; };
-  }, [hub, epoch, scopeKey, graphVersion, node.id]);
+  }, [hub, epoch, evidenceVersion, node.id]);
+
+  useEffect(() => {
+    if (loadHood || !scope.size) return;
+    const queries = [...new Set([evidenceQuery, sourceQuery].filter(Boolean))];
+    let active = true;
+    const finish = (results: SearchResult[]) => {
+      if (!active || hub !== services.hub || useStore.getState().workspaceVersion !== epoch) return;
+      setIndexed({ version: evidenceVersion, results });
+    };
+    void Promise.all(queries.map(async (query) => {
+      const searchReader = new HubClient(hub.transport);
+      try {
+        const results = await searchReader.search(query, { domains: [...scope], limit: 30 });
+        return searchReader.offline ? [] : results;
+      } catch { return []; }
+    })).then((results) => finish([...new Map(results.flat().map((result) => [result.node.id, result])).values()]));
+    return () => { active = false; };
+  }, [hub, epoch, evidenceQuery, sourceQuery, scope, evidenceVersion, loadHood]);
 
   useEffect(() => {
     if (!query || !scope.size) return;
@@ -99,11 +124,14 @@ function LinkPicker({ node, close }: { node: GraphNode; close: () => void }) {
 
   const visibleEdges = useMemo(() => [...edges.values(), ...(neighborhood?.edges ?? [])], [edges, neighborhood]);
   const excluded = useMemo(() => unavailableLinkTargets(node.id, visibleEdges), [node.id, visibleEdges]);
-  const suggestions = useMemo(() => suggestLinks({ node, nodes, edges: visibleEdges, neighborhood, scope, excluded }),
-    [node, nodes, visibleEdges, neighborhood, scope, excluded]);
-  const strong = suggestions.filter((match) => match.batchEligible);
-  const reviewed = strong.filter((match) => batch?.ids.includes(match.node.id));
-  const checked = reviewed.filter((match) => !batch?.unchecked.includes(match.node.id));
+  const suggestions = useMemo(() => suggestLinks({ node, nodes, edges: visibleEdges, neighborhood, indexed: indexedResults, scope, excluded }),
+    [node, nodes, visibleEdges, neighborhood, indexedResults, scope, excluded]);
+  const batchChoices = suggestions.filter((match) => match.node.domain_id === node.domain_id);
+  const reviewed = batchChoices.filter((match) => batch?.ids.includes(match.node.id));
+  const checked = reviewed.filter((match) => {
+    const selected = batch?.selection.get(match.node.id);
+    return selected === "manual" || (selected === "suggested" && match.batchEligible);
+  });
   const result = response?.query === query && response.scopeKey === scopeKey && response.version === graphVersion ? response.results : undefined;
   const matches: Match[] = query
     ? (result ?? []).filter((candidate) => !candidate.archived && scope.has(candidate.domain_id) && !excluded.has(candidate.id))
@@ -119,7 +147,7 @@ function LinkPicker({ node, close }: { node: GraphNode; close: () => void }) {
   if (query && result === undefined) status = "Searching…";
   else if (query && result === null) status = "Couldn’t search the hub. Try again.";
   else if (query && !matches.length) status = "No unlinked nodes match this search.";
-  else if (!matches.length) status = loadHood ? "Looking for connections…" : "No suggestions yet. Search for a node to link.";
+  else if (!matches.length) status = loadingSuggestions ? "Looking for connections…" : "No suggestions yet. Search for a node to link.";
 
   function dismiss() {
     dialog.current?.close();
@@ -132,6 +160,7 @@ function LinkPicker({ node, close }: { node: GraphNode; close: () => void }) {
     const currentSource = state.nodes.get(node.id);
     if (state.workspaceVersion !== epoch || services.hub !== hub || state.offline || state.loading || state.selectedId !== node.id
       || state.graphVersion !== graphVersion || JSON.stringify(linkScope(state)) !== scopeKey
+      || (batch !== null && (loadingSuggestions || state.neighborhoodVersion !== neighborhoodVersion))
       || !state.me || state.me.write_policy === "none" || !currentSource || currentSource.archived || !scope.has(currentSource.domain_id)) {
       setSaveFailed(true);
       return;
@@ -152,7 +181,7 @@ function LinkPicker({ node, close }: { node: GraphNode; close: () => void }) {
         const [from, to] = !batch && reverse ? [target, node] : [node, target];
         return { op: "link_nodes", from_node_id: from.id, to_node_id: to.id, relation: batch ? "RELATED_TO" : relation };
       });
-      if (await state.manualEdit(ops, ops.length === 1 ? "Link added" : `${ops.length} links added`)) dismiss();
+      if (await state.manualEdit(ops, ops.length === 1 ? "Link added" : `${ops.length} links added`, targets)) dismiss();
       else setSaveFailed(true);
     } finally {
       savingRef.current = false;
@@ -175,12 +204,17 @@ function LinkPicker({ node, close }: { node: GraphNode; close: () => void }) {
     {batch ? <>
       <div className="link-picker-options link-picker-batch">
         <h3>Review suggested links</h3>
-        <p className="muted">Each selected node will be linked as Related to. You can undo all the links together.</p>
-        {!reviewed.length && <p role="status">These suggestions changed. Go back to review the current matches.</p>}
+        <p className="muted">Choose the nodes to link as Related to. Undo removes the whole group.</p>
+        {loadingSuggestions && <p role="status">Checking updated sources…</p>}
+        {!loadingSuggestions && !reviewed.length && <p role="status">These suggestions changed. Go back to review the current matches.</p>}
         {reviewed.map(({ node: match, reason }, index) => <label className="link-picker-batch-choice" key={match.id}>
-          <input type="checkbox" autoFocus={index === 0} disabled={saving} checked={!batch.unchecked.includes(match.id)}
-            onChange={(event) => setBatch({ ...batch, unchecked: event.target.checked
-              ? batch.unchecked.filter((id) => id !== match.id) : [...batch.unchecked, match.id] })} />
+          <input type="checkbox" autoFocus={index === 0} disabled={saving || loadingSuggestions} checked={checked.some(({ node }) => node.id === match.id)}
+            onChange={(event) => {
+              const selection = new Map(batch.selection);
+              if (event.target.checked) selection.set(match.id, "manual");
+              else selection.delete(match.id);
+              setBatch({ ...batch, selection });
+            }} />
           <span><strong>{match.title}</strong><small>{reason}</small></span>
         </label>)}
       </div>
@@ -191,7 +225,7 @@ function LinkPicker({ node, close }: { node: GraphNode; close: () => void }) {
             setSaveFailed(false);
             requestAnimationFrame(() => search.current?.focus());
           }}>Back</button>
-          <button type="button" className="btn primary" disabled={saving || !checked.length} onClick={() => void save(checked.map((match) => match.node))}>
+          <button type="button" className="btn primary" disabled={saving || loadingSuggestions || !checked.length} onClick={() => void save(checked.map((match) => match.node))}>
             {saving ? "Saving…" : `${me?.write_policy === "propose_only" ? "Propose" : "Create"} ${checked.length} ${checked.length === 1 ? "link" : "links"}`}
           </button>
         </div>
@@ -208,11 +242,12 @@ function LinkPicker({ node, close }: { node: GraphNode; close: () => void }) {
         {status ? <p className="muted" role="status">{status}</p> : <>
           <div className="link-section-head">
             <h3>{query ? "Search results" : "Suggested connections"}</h3>
-            {!query && strong.length > 0 && <button type="button" className="btn small" disabled={saving} onClick={() => {
+            {!query && batchChoices.length > 0 && <button type="button" className="btn small" disabled={saving || loadingSuggestions} onClick={() => {
               setChosen(null);
               setSaveFailed(false);
-              setBatch({ ids: strong.map((match) => match.node.id), unchecked: [] });
-            }}>Review suggested links</button>}
+              setBatch({ ids: batchChoices.map((match) => match.node.id),
+                selection: new Map(batchChoices.filter((match) => match.batchEligible).map((match) => [match.node.id, "suggested"])) });
+            }}>Review suggested links ({batchChoices.length})</button>}
           </div>
           <ul>{matches.map(({ node: match, reason }) => <li key={match.id}>
             <button type="button" disabled={saving} aria-pressed={match.id === chosen} onClick={() => { setChosen(match.id); setSaveFailed(false); }}>

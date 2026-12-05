@@ -119,7 +119,7 @@ type Actions = {
   toggleDomain(id: string): void;
   reloadGraph(afterCurrent?: boolean): Promise<void>;
   refreshConnectors(afterCurrent?: boolean): Promise<void>;
-  applyChanges(changes: Change[]): void;
+  applyChanges(changes: Change[], linkedNodes?: GraphNode[]): void;
   connect(url: string, token: string): Promise<void>;
   disconnect(): Promise<void>;
   useDemo(): Promise<void>;
@@ -128,7 +128,7 @@ type Actions = {
   toast(text: string, tone?: Toast["tone"], action?: ToastAction): void;
   dismissToast(id: number): void;
   undoPropertySave(id: number): Promise<void>;
-  manualEdit(ops: Operation[], label: string): Promise<boolean>;
+  manualEdit(ops: Operation[], label: string, linkedNodes?: GraphNode[]): Promise<boolean>;
   saveProperty(nodeId: string, key: string, value: unknown, label: string): Promise<boolean>;
   setPalette(open: boolean): void;
   setHubPanel(open: boolean): void;
@@ -246,7 +246,7 @@ export const useStore = create<State & Actions>((set, get) => {
     tone: "success",
   });
 
-  function manualEdit(ops: Operation[], label: string, propertyNodeId?: string) {
+  function manualEdit(ops: Operation[], label: string, { propertyNodeId, linkedNodes }: { propertyNodeId?: string; linkedNodes?: GraphNode[] } = {}) {
     const hub = services.hub;
     const workspace = get().workspaceVersion;
     const current = () => get().workspaceVersion === workspace;
@@ -259,7 +259,7 @@ export const useStore = create<State & Actions>((set, get) => {
           get().toast("Sent to an administrator for review");
           return true;
         }
-        get().applyChanges(batch.changes);
+        get().applyChanges(batch.changes, linkedNodes);
         if (propertyNodeId !== undefined) {
           const notice = get().toasts.find((t) => t.kind === "property-save" && t.nodeId === propertyNodeId);
           const previous = notice?.kind === "property-save" ? notice.save : undefined;
@@ -373,11 +373,18 @@ export const useStore = create<State & Actions>((set, get) => {
         return;
       }
       const selectedId = get().selectedId;
-      if (live && !usedCache && selectedId && !graph.nodes.some((node) => node.id === selectedId)) {
-        // Hub search can select a node outside the graph query's limit.
+      const snapshotIds = new Set(graph.nodes.map((node) => node.id));
+      const hasOlderLinks = selectedId && [...get().edges.values()].some((edge) => (
+        (edge.from_node_id === selectedId && !snapshotIds.has(edge.to_node_id))
+        || (edge.to_node_id === selectedId && !snapshotIds.has(edge.from_node_id))
+      ));
+      if (live && !usedCache && selectedId && (!snapshotIds.has(selectedId) || hasOlderLinks)) {
+        // Keep the selected node and its visible links when they fall outside the recent graph.
         try {
-          const { node } = await reader.node(selectedId, 0);
-          if (!node.archived) graph.nodes.push(node);
+          const neighborhood = await reader.node(selectedId, 1);
+          graph.nodes.push(...neighborhood.nodes.filter((node) => !node.archived && !snapshotIds.has(node.id)));
+          const knownEdges = new Set(graph.edges.map((edge) => edge.id));
+          graph.edges.push(...neighborhood.edges.filter((edge) => !knownEdges.has(edge.id)));
         } catch (e) {
           if (!(e instanceof HubError && e.status === 404)) throw e;
         }
@@ -557,11 +564,13 @@ export const useStore = create<State & Actions>((set, get) => {
     reloadGraph,
     refreshConnectors,
 
-    applyChanges(changes) {
+    applyChanges(changes, linkedNodes = []) {
       let restored = false;
       set((s) => {
         const nodes = new Map(s.nodes);
         const edges = new Map(s.edges);
+        const linkTargets = new Map(linkedNodes.filter((node) => !node.archived && s.me?.allowed_domains.includes(node.domain_id))
+          .map((node) => [node.id, node]));
         for (const ch of changes) {
           if (ch.entity === "node") {
             const after = ch.after as GraphNode | null;
@@ -571,8 +580,13 @@ export const useStore = create<State & Actions>((set, get) => {
             } else nodes.delete(ch.id);
           } else if (ch.entity === "edge") {
             const after = ch.after as Edge | null;
-            if (after) edges.set(ch.id, after);
-            else edges.delete(ch.id);
+            if (after) {
+              for (const id of [after.from_node_id, after.to_node_id]) {
+                const target = linkTargets.get(id);
+                if (target && !nodes.has(id)) nodes.set(id, target);
+              }
+              edges.set(ch.id, after);
+            } else edges.delete(ch.id);
           }
         }
         for (const [id, e] of edges) if (!nodes.has(e.from_node_id) || !nodes.has(e.to_node_id)) edges.delete(id);
@@ -636,12 +650,12 @@ export const useStore = create<State & Actions>((set, get) => {
       });
     },
 
-    manualEdit(ops, label) {
-      return manualEdit(ops, label);
+    manualEdit(ops, label, linkedNodes) {
+      return manualEdit(ops, label, { linkedNodes });
     },
 
     saveProperty(nodeId, key, value, label) {
-      return manualEdit([{ op: "update_node", id: nodeId, properties: { [key]: value } }], label, nodeId);
+      return manualEdit([{ op: "update_node", id: nodeId, properties: { [key]: value } }], label, { propertyNodeId: nodeId });
     },
 
     setPalette(paletteOpen) {

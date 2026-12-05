@@ -73,14 +73,21 @@ export function linkRows(nodeId: string, edges: Edge[], nodes: GraphNode[]): Lin
 }
 
 export function LinkList({ rows, limit = 50 }: { rows: LinkRow[]; limit?: number }) {
-  const select = useStore((s) => s.select);
   const domains = useStore((s) => s.domains);
+  const open = (other: GraphNode) => {
+    const state = useStore.getState();
+    if (other.archived || !state.me?.allowed_domains.includes(other.domain_id)) return;
+    if (!state.nodes.has(other.id)) {
+      useStore.setState({ nodes: new Map(state.nodes).set(other.id, other), graphVersion: state.graphVersion + 1 });
+    }
+    state.select(other.id, { focus: true });
+  };
   if (!rows.length) return <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>Nothing links here yet.</p>;
   return (
     <ul className="link-list">
       {rows.slice(0, limit).map(({ edge, other, out }) => (
         <li key={edge.id}>
-          <button onClick={() => select(other.id, { focus: true })} title={`${out ? "This" : other.title} ${edge.relation} ${out ? other.title : "this"}`}>
+          <button onClick={() => open(other)} title={`${out ? "This" : other.title} ${edge.relation} ${out ? other.title : "this"}`}>
             <span className="dot" style={{ "--c": domainColor(domains, other.domain_id) } as React.CSSProperties} />
             <span className="t">{other.title}</span>
             <span className="rel">{out ? "" : "← "}{edge.relation.toLowerCase().replace(/_/g, " ")}</span>

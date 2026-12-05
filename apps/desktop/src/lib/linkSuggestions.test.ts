@@ -39,3 +39,28 @@ test("hidden neighbors and source domains do not supply recommendation evidence"
   expect(suggestLinks({ node, nodes: new Map(full.map((n) => [n.id, n])), edges, neighborhood,
     scope: new Set(["school"]), excluded: unavailableLinkTargets(node.id, edges) })).toEqual([]);
 });
+
+test("finds an older node whose indexed source names this node even when the titles have no overlap", () => {
+  const node = item("source", "Launch angle calibration");
+  const older = item("older", "Field measurements");
+  const result = { node: older, score: 1, sources: [source("school", "See Launch angle calibration for our setup.")] };
+  const matches = suggestLinks({ node, nodes: new Map([[node.id, node]]), edges: [], neighborhood: undefined,
+    indexed: [result], scope: new Set(["school"]), excluded: new Set([node.id]) });
+  expect(matches).toEqual([{ node: older, reason: "Names this node in its sources", batchEligible: true }]);
+  expect(suggestLinks({ node, nodes: new Map([[node.id, node]]), edges: [], neighborhood: undefined,
+    indexed: [{ ...result, sources: [source("personal", result.sources[0].raw_text)] }],
+    scope: new Set(["school"]), excluded: new Set([node.id]) })).toEqual([]);
+});
+
+test("promotes two distinct notes with the same specific topic in their summaries and the same subject", () => {
+  const node = { ...item("source", "Microscopy notes"), summary: "Compare mitochondrial respiration across tissues." };
+  const related = { ...item("related", "Revision sheet"), summary: "Diagrams of mitochondrial respiration and cellular energy." };
+  const unrelated = { ...item("unrelated", "Field journal"), summary: "Photographs and collection dates." };
+  const course = item("course", "Biology");
+  const edges = [node, related, unrelated].map((n) => ({ ...edge(n.id, course.id), relation: "BELONGS_TO" }));
+  const nodes = new Map([node, related, unrelated, course].map((n) => [n.id, n]));
+  const ranked = suggestLinks({ node, nodes, edges, neighborhood: undefined,
+    scope: new Set(["school"]), excluded: unavailableLinkTargets(node.id, edges) });
+  expect(ranked.map(({ node: n, batchEligible }) => [n.id, batchEligible])).toEqual([[related.id, true], [unrelated.id, false]]);
+  expect(ranked[0].reason).toContain("mitochondrial");
+});
