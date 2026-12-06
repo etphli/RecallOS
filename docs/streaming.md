@@ -1,6 +1,6 @@
 # Chat protocol
 
-All Chat endpoints use the same bearer authentication as the graph API. The desktop can run an explicit Chat turn on the paired Mac or ask the hub to run it.
+All Chat endpoints use the same bearer authentication as the graph API. The desktop can run a turn with graph context on a paired Mac or ask the hub to run it. Standalone desktop Chat uses the local Codex CLI without calling these endpoints. [Desktop Chat streams](desktop-native.md#chat-streams)
 
 ```ts
 type ChatRequest = {

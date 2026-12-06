@@ -256,6 +256,18 @@ async fn build_request(
                 previous.clear();
             }
             retrieval = Some(intent.clone());
+        } else if let (true, Some((domain, kind))) = (
+            node_ids.is_empty(),
+            recallos_codex::chat_overview(&input.message),
+        ) {
+            if domains.iter().any(|grant| grant == domain) {
+                node_ids = db
+                    .graph(&domains, Some(&[domain.to_owned()]), &[kind.to_owned()], 12)?
+                    .nodes
+                    .into_iter()
+                    .map(|node| node.id)
+                    .collect();
+            }
         } else if node_ids.is_empty() {
             let search = Search {
                 query: input.message.chars().take(512).collect(),

@@ -1,4 +1,5 @@
 mod access;
+mod auto_links;
 mod clarification;
 mod connector;
 mod ingest;
@@ -8,6 +9,7 @@ mod mutation;
 mod read;
 mod storage;
 
+pub use auto_links::AutoLinkPage;
 pub use clarification::{
     Clarification, ClarificationDefer, ClarificationDeferral, ClarificationResolution,
 };
@@ -40,6 +42,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub struct Store {
     db: Connection,
+    auto_link_titles: auto_links::TitleIndex,
 }
 
 impl Store {
@@ -94,7 +97,10 @@ impl Store {
                 Ok(Some(a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>()))
             },
         )?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            auto_link_titles: auto_links::TitleIndex::default(),
+        })
     }
 
     fn transaction(&mut self) -> Result<Transaction<'_>> {

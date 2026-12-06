@@ -142,12 +142,47 @@ pub struct SourceExcerpt {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatWorkspace {
     pub can_edit_graph: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cached_graph: bool,
     pub connectors: Vec<ChatConnector>,
     pub requested_connectors: Vec<String>,
     #[serde(default)]
     pub search_exhausted: bool,
     #[serde(default)]
     pub automated_mail: bool,
+}
+
+/// Broad workspace questions need a curated record type, rather than matches
+/// on common words such as "what" and "my".
+pub fn chat_overview(message: &str) -> Option<(&'static str, &'static str)> {
+    let query = message
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ");
+    match query.as_str() {
+        "what do you know about me"
+        | "what do you know about me personally"
+        | "tell me about me"
+        | "tell me about myself"
+        | "tell me about me personally"
+        | "what can you tell me about me"
+        | "tell me more about me"
+        | "can you tell me about my personal profile"
+        | "summarize my personal profile"
+        | "show my personal profile" => Some(("personal", "profile_digest")),
+        "what do you know about my projects"
+        | "what are my projects"
+        | "list my projects"
+        | "summarize my projects"
+        | "tell me about my projects"
+        | "tell me more about my projects"
+        | "can you tell me about my projects"
+        | "show my projects"
+        | "what can you tell me about my projects" => Some(("projects", "project")),
+        _ => None,
+    }
 }
 
 impl ChatWorkspace {

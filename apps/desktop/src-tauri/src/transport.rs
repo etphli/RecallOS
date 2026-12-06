@@ -226,6 +226,10 @@ pub(crate) async fn request(
         .request(method.clone(), url)
         .header(header::AUTHORIZATION, authorization.clone())
         .header(header::ACCEPT, "application/json");
+    // A full graph can take longer to transfer than small API responses over a tunnel.
+    if method == Method::GET && path == "/v1/graph" {
+        builder = builder.timeout(Duration::from_secs(30));
+    }
     if let Some(body) = body {
         if method == Method::GET {
             return Err(Error::new(
@@ -330,6 +334,49 @@ pub(crate) async fn hub_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn graph_download_can_outlast_the_default_request_timeout() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            thread,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = hub_origin(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() != 0 && line != "\r\n" {
+                line.clear();
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            thread::sleep(Duration::from_millis(350));
+            stream.write_all(b"{}").unwrap();
+        });
+        let client = Client::builder()
+            .timeout(Duration::from_millis(100))
+            .build()
+            .unwrap();
+        let graph = request(
+            &client,
+            &origin,
+            &bearer("test-token").unwrap(),
+            Method::GET,
+            "/v1/graph?limit=10000",
+            None,
+        )
+        .await;
+        server.join().unwrap();
+        assert_eq!(graph.unwrap(), serde_json::json!({}));
+    }
 
     #[test]
     fn restricts_origin_and_credential_transport() {

@@ -132,6 +132,16 @@ fn manageable(db: &Connection, admin: &Client, client_id: &str) -> Result<Client
     .ok_or(Error::NotFound("Client not found"))
 }
 
+pub(crate) fn client_by_id(db: &Connection, client_id: &str) -> Result<Client> {
+    db.query_row(
+        &format!("SELECT {CLIENT_COLUMNS} FROM api_clients WHERE id=?1"),
+        [client_id],
+        client_row,
+    )
+    .optional()?
+    .ok_or(Error::Unauthorized)
+}
+
 impl Store {
     pub fn authenticate(&self, token: &str) -> Result<Client> {
         if token.len() != 68 || !token.starts_with("rcl_") {
@@ -148,14 +158,7 @@ impl Store {
     }
 
     pub fn client_by_id(&self, client_id: &str) -> Result<Client> {
-        self.db
-            .query_row(
-                &format!("SELECT {CLIENT_COLUMNS} FROM api_clients WHERE id=?1"),
-                [client_id],
-                client_row,
-            )
-            .optional()?
-            .ok_or(Error::Unauthorized)
+        client_by_id(&self.db, client_id)
     }
 
     pub fn domains(&self, grants: &[String]) -> Result<Vec<Domain>> {

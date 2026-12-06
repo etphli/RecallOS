@@ -95,8 +95,8 @@ export class GraphScene {
   private pickMat = new THREE.ShaderMaterial({ vertexShader: PICK_VERT, fragmentShader: PICK_FRAG, uniforms: { uScale: { value: 1 } }, toneMapped: false });
   private points: THREE.Points | null = null;
   private pickPoints: THREE.Points | null = null;
-  private lines: THREE.LineSegments | null = null;
-  private crossLines: THREE.LineSegments | null = null;
+  private lines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial> | null = null;
+  private crossLines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial> | null = null;
   private crossFlags = new Uint8Array(0);
   private userMoved = false;
   private refitOnSettle = false;
@@ -167,7 +167,7 @@ export class GraphScene {
 
     this.hiLines = new THREE.LineSegments(
       new THREE.BufferGeometry(),
-      new THREE.LineBasicMaterial({ color: 0xd4d4d4, transparent: true, opacity: 0.5, depthWrite: false }),
+      new THREE.LineBasicMaterial({ color: 0xe8e8e8, transparent: true, opacity: 0.88, depthWrite: false }),
     );
     this.hiLines.frustumCulled = false;
     this.hiLines.renderOrder = 1;
@@ -275,6 +275,8 @@ export class GraphScene {
       o.parent?.remove(o);
       o.geometry.dispose();
     }
+    this.lines?.material.dispose();
+    this.crossLines?.material.dispose();
     const geo = new THREE.BufferGeometry();
     const posAttr = new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute("position", posAttr);
@@ -307,7 +309,7 @@ export class GraphScene {
     this.pickPoints.frustumCulled = false;
     this.pickScene.add(this.pickPoints);
 
-    // Links inside a domain and links between domains are drawn separately; the latter stay faint.
+    // Draw cross-domain links separately so they can stay quieter at overview scale.
     const make = (n: number) => {
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(n * 6), 3).setUsage(THREE.DynamicDrawUsage));
@@ -323,9 +325,14 @@ export class GraphScene {
   }
 
   private setEdgeOpacity(dimmed: boolean) {
-    const base = this.ids.length > 3000 ? 0.09 : 0.26;
-    if (this.lines) (this.lines.material as THREE.LineBasicMaterial).opacity = dimmed ? base * 0.65 : base;
-    if (this.crossLines) (this.crossLines.material as THREE.LineBasicMaterial).opacity = dimmed ? base * 0.32 : base * 0.55;
+    const linkCount = this.edgePairs.length / 2;
+    const base = THREE.MathUtils.clamp(0.47 / Math.sqrt(Math.max(1, linkCount / 950)), 0.14, 0.47);
+    if (this.lines) this.lines.material.opacity = dimmed ? base * 0.58 : base;
+    if (this.crossLines) {
+      const crossCount = this.crossLines.geometry.getAttribute("position").count / 2;
+      const cross = 0.74 / Math.sqrt(Math.max(1, crossCount / 240));
+      this.crossLines.material.opacity = base * cross * (dimmed ? 0.65 : 1);
+    }
   }
 
   private buildClusterLabels() {
@@ -702,7 +709,9 @@ export class GraphScene {
     this.points?.geometry.dispose();
     this.pickPoints?.geometry.dispose();
     this.lines?.geometry.dispose();
+    this.lines?.material.dispose();
     this.crossLines?.geometry.dispose();
+    this.crossLines?.material.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
     this.labelLayer.remove();

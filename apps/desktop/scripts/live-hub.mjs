@@ -106,6 +106,8 @@ try {
   let watchedFolders = [];
   let delayedPropertySave;
   let delayedSearch;
+  const outsideSnapshotIds = new Set();
+  let frozenGraphNode;
   page.on("pageerror", error => errors.push(error.message));
   await page.exposeFunction("fixtureIPC", async (name, args) => {
     if (name === "connection_info") return { url: origin, status: "online" };
@@ -161,6 +163,11 @@ try {
         ? delayedPropertySave
         : delayedSearch?.query === query.get("q") ? delayedSearch : null;
       const data = await request(args.method, args.path, args.body);
+      if (args.path.startsWith("/v1/graph?")) {
+        data.nodes = data.nodes.filter((node) => !outsideSnapshotIds.has(node.id))
+          .map((node) => node.id === frozenGraphNode?.id ? frozenGraphNode : node);
+        data.edges = data.edges.filter((edge) => !outsideSnapshotIds.has(edge.from_node_id) && !outsideSnapshotIds.has(edge.to_node_id));
+      }
       if (held) {
         held.ready.resolve();
         await held.release.promise;
@@ -363,8 +370,11 @@ try {
   await page.waitForSelector(".web-canvas");
   const typedProperties = { samples: [1, "two"], approved: true, count: 4, settings: { nested: false }, code: "04" };
   const fixtures = await request("POST", "/v1/ingest", { records: [
-    { ...record, external_id: "editable", content_hash: "editable-v1", title: "Editable fixture", confidence: 1, properties: typedProperties, raw_text: "Unique cedarmarker inside a source" },
+    { ...record, external_id: "editable", content_hash: "editable-v1", title: "Editable fixture", summary: "Microscopy session handout.", confidence: 1, properties: typedProperties,
+      raw_text: "Unique cedarmarker inside a source. See Linear motion guide and Calibration worksheet for context." },
     { ...record, external_id: "other", content_hash: "other-v1", domain_id: "school", title: "Other fixture", confidence: 1, raw_text: "Another cedarmarker inside a source" },
+    { ...record, external_id: "motion-guide", content_hash: "motion-v1", title: "Linear motion guide", confidence: 1, raw_text: "Synthetic link target for motion." },
+    { ...record, external_id: "calibration", content_hash: "calibration-v1", title: "Calibration worksheet", confidence: 1, raw_text: "Synthetic link target for calibration." },
   ] });
   const editable = fixtures.results[0].node_id;
   await page.click(".search-trigger");
@@ -476,7 +486,7 @@ try {
   await page.type(input, "cedarmarker");
   await page.waitForSelector(".palette [role=option]");
   assert.deepEqual(await page.$$eval(".palette [role=option] .title", options => options.map(option => option.textContent)), ["Editable fixture"]);
-  assert.ok(!searches.at(-1).get("domains").split(",").includes("school"));
+  assert.ok(!searches.findLast((params) => params.get("q") === "cedarmarker").get("domains").split(",").includes("school"));
   assert.match(await page.$eval(".palette [role=option]", option => option.textContent), /Fixture.*cedarmarker inside a source/);
   await page.screenshot({ path: "smoke-output/live-source-search.png" });
   await page.keyboard.press("ArrowDown");
@@ -502,6 +512,80 @@ try {
   await page.keyboard.press("Escape");
   assert.equal(await page.$eval(".search-trigger", el => document.activeElement === el), true);
 
+  const linkSearch = 'input[aria-label="Search nodes to link"]';
+  await page.click(".doc button::-p-text(Add link)");
+  await page.type(linkSearch, "Another cedarmarker");
+  await page.waitForFunction(() => document.querySelector(".link-picker [role=status]")?.textContent === "No unlinked nodes match this search.");
+  assert.ok(!searches.findLast((params) => params.get("q") === "Another cedarmarker").get("domains").split(",").includes("school"));
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".link-picker[open]", { hidden: true });
+  await page.click('button[aria-label="Show School in the web"]');
+  await page.click(".doc button::-p-text(Add link)");
+  await page.type(linkSearch, "Another cedarmarker");
+  const linkMatch = await page.waitForSelector(".link-picker-options button::-p-text(Other fixture)");
+  await linkMatch.click();
+  await page.click(".link-picker button::-p-text(Create link)");
+  await page.waitForSelector(".link-picker[open]", { hidden: true });
+  const newLink = (await request("GET", `/v1/nodes/${editable}`)).edges.find((edge) => edge.to_node_id === fixtures.results[1].node_id);
+  assert.equal(newLink?.from_node_id, editable);
+  assert.equal(newLink?.relation, "RELATED_TO");
+  await page.click(".toast button::-p-text(Undo)");
+  await page.waitForFunction(() => [...document.querySelectorAll(".toast-text")].some((el) => el.textContent === "Undone"));
+  assert.ok(!(await request("GET", `/v1/nodes/${editable}`)).edges.some((edge) => edge.id === newLink.id));
+
+  const older = await request("POST", "/v1/ingest", { records: [
+    { ...record, external_id: "older-measurements", content_hash: "measurements-v1", title: "Field measurements", confidence: 1,
+      raw_text: "The methods are recorded in Editable fixture. This file holds our raw field measurements." },
+    { ...record, external_id: "weak-checklist", content_hash: "checklist-v1", title: "Microscopy checklist", confidence: 1,
+      raw_text: "Equipment sign-out and room keys." },
+  ] });
+  const outsideSnapshotId = older.results[0].node_id;
+  const forwardReference = fixtures.results[3].node_id;
+  outsideSnapshotIds.add(outsideSnapshotId);
+  outsideSnapshotIds.add(forwardReference);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => ![...document.querySelectorAll(".leaf-row")].some((row) => row.textContent.includes("Calibration worksheet")));
+  await page.click(".doc button::-p-text(Add link)");
+  const olderSuggestion = await page.waitForSelector(".link-picker-options button::-p-text(Field measurements)");
+  assert.match(await olderSuggestion.evaluate((el) => el.closest("button").textContent), /Names this node in its sources/);
+  const forwardSuggestion = await page.waitForSelector(".link-picker-options button::-p-text(Calibration worksheet)");
+  assert.match(await forwardSuggestion.evaluate((el) => el.closest("button").textContent), /Named in this node’s summary or sources/);
+  const bulkReview = await page.waitForSelector(".link-picker button:enabled::-p-text(Review suggested links (4))");
+  await bulkReview.click();
+  const choices = await page.$$('.link-picker-batch-choice input[type="checkbox"]');
+  assert.equal(choices.length, 4);
+  const unchecked = await page.$$(".link-picker-batch-choice input:not(:checked)");
+  assert.equal(unchecked.length, 1, "Only the two direct references and the indexed reverse reference are preselected");
+  assert.match(await unchecked[0].evaluate((el) => el.closest("label").textContent), /Microscopy checklist/);
+  assert.equal((await request("GET", `/v1/nodes/${editable}`)).edges.length, 0, "Review alone must not write a link");
+  const guideChoice = await page.$(".link-picker-batch-choice::-p-text(Linear motion guide)");
+  await guideChoice.click();
+  await page.waitForSelector(".link-picker button::-p-text(Create 2 links)");
+  await guideChoice.click();
+  // Change only the evidence visible to the renderer. Keep the recent graph payload identical.
+  frozenGraphNode = await read();
+  await request("POST", "/v1/ingest", { records: [{ ...record, external_id: "editable", content_hash: "editable-v2",
+    title: "Editable fixture", summary: frozenGraphNode.summary, confidence: 1, properties: typedProperties,
+    raw_text: "Unique cedarmarker inside a source. See Linear motion guide for context." }] });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => {
+    const dialog = document.querySelector(".link-picker");
+    return [...dialog.querySelectorAll("button")].some((button) => button.textContent === "Create 2 links" && !button.disabled)
+      && ![...dialog.querySelectorAll(".link-picker-batch-choice")].some((choice) => choice.textContent.includes("Calibration worksheet") && choice.querySelector("input").checked);
+  });
+  await page.click(".link-picker button::-p-text(Create 2 links)");
+  await page.waitForSelector(".link-picker[open]", { hidden: true });
+  const batchEdges = (await request("GET", `/v1/nodes/${editable}`)).edges;
+  assert.deepEqual(new Set(batchEdges.map((edge) => edge.to_node_id)), new Set([fixtures.results[2].node_id, outsideSnapshotId]));
+  const olderLink = await page.waitForSelector(".side-pane .link-list button::-p-text(Field measurements)");
+  await olderLink.click();
+  await page.waitForFunction(() => document.querySelector(".doc h1")?.textContent === "Field measurements");
+  const beforeBatchUndo = reverts.length;
+  await page.click(".toast button::-p-text(Undo)");
+  await page.waitForFunction(() => !document.querySelector(".side-pane .link-list li"));
+  assert.equal(reverts.length, beforeBatchUndo + 1);
+  assert.equal((await request("GET", `/v1/nodes/${editable}`)).edges.length, 0, "One Undo must remove the complete link group");
+
   for (const button of await page.$$('button[aria-label^="Hide "]')) await button.click();
   const searchCount = searches.length;
   await page.click(".search-trigger");
@@ -520,7 +604,7 @@ try {
   const deadline = Date.now() + 45000;
   while (authenticatedSyncs === syncsBeforeRestart && Date.now() < deadline) await delay(500);
   assert.ok(authenticatedSyncs > syncsBeforeRestart, "Managed connector resumes after restart and the previous lease expires");
-  console.log("Live UI passed: clarification, typed edits and undo, scoped search, credential setup and replacement, export picker, and sync after restart.");
+  console.log("Live UI passed: clarification, typed edits and undo, scoped search and linking, credential setup and replacement, export picker, and sync after restart.");
 } finally {
   await browser?.close();
   if (provider) await new Promise(resolve => provider.close(resolve));
