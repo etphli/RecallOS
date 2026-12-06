@@ -353,12 +353,26 @@ try {
   assert.equal(dispatched.length, 3, "Touch selection sent nothing");
   timings.touch = performance.now() - started;
 
-  // A native install can chat without pairing, including a follow-up with a picked file.
+  // Match the installed Windows smoke test, then try standalone Chat on the same unpaired app.
   paired = false;
   autoApply = false;
+  localAvailable = false;
   await page.setViewport({ width: 1280, height: 800 });
   await page.reload({ waitUntil: "networkidle0" });
   await page.click("button::-p-text(Chat)");
+  const sampleEdit = await page.waitForSelector('.suggestions button::-p-text(merge Mod 6 Prac Report into Module 6 practical report)', { timeout: 4000 });
+  await sampleEdit.click();
+  const applySampleEdit = await page.waitForSelector('.diff-card button::-p-text(Apply edit)');
+  await applySampleEdit.click();
+  const undoSampleEdit = await page.waitForSelector('.diff-card button::-p-text(Undo)');
+  await undoSampleEdit.click();
+  await page.waitForFunction(() => document.querySelector(".diff-card .state-pill")?.textContent === "Undone");
+  assert.equal(standaloneRequests.length, 2, "Sample Chat must run without Codex");
+
+  localAvailable = true;
+  await page.click('.chat-side button::-p-text(Clear conversation)');
+  const localChat = await page.waitForSelector('.chat-intro button::-p-text(Use local Codex)');
+  await localChat.click();
   await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-label")?.includes("Local fixture, Standard speed")
     && document.querySelector(sel)?.getAttribute("aria-label")?.includes("without hub context"), {}, trigger);
   await openPicker();
@@ -388,7 +402,7 @@ try {
   assert.equal(standaloneRequests.length, 5);
   console.log("Picker timings (ms):", Object.fromEntries(Object.entries(timings).map(([key, value]) => [key, Math.round(value)])));
   console.log("Chat passed with persisted model and reasoning choices, Markdown, and an automatically applied and undone graph edit.");
-  console.log("Standalone Chat passed without pairing or a reachable hub, including history and a native file proposal.");
+  console.log("Sample Chat applied and undid a demo edit without Codex. Standalone Chat passed with no pairing or a reachable hub.");
 } finally {
   await browser?.close();
   if (ui) await new Promise(resolve => ui.httpServer.close(resolve));

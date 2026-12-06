@@ -682,12 +682,13 @@ export const useStore = create<State & Actions>((set, get) => {
     async sendChat(message, execution, autoApply = false) {
       const text = message.trim();
       if (!text) return;
-      const { draftContext, attached: pickedFile, domains, hiddenDomains, turns, workspaceVersion } = get();
+      const { mode, draftContext, attached: pickedFile, domains, hiddenDomains, turns, workspaceVersion } = get();
       let standalone = execution?.standalone === true;
       let cachedContext = false;
       if (standalone && (!isTauri() || execution?.host !== "local")) return;
       const streamer = standalone ? nativeStreamer : services.streamer;
-      const attached = standalone && pickedFile?.demo ? null : pickedFile;
+      const sampleChat = mode === "demo" && !standalone;
+      const attached = pickedFile?.demo === sampleChat ? pickedFile : null;
       const contextIds = standalone ? [] : draftContext;
       const userId = `t${++turnSeq}`;
       const id = `t${++turnSeq}`;

@@ -31,11 +31,19 @@ export function ChatView() {
   const hubUrl = useStore((s) => s.conn.url);
   const hubAvailable = useStore((s) => s.mode === "live" && !s.offline && !!s.me && !s.loadError);
   const sendChat = useStore((s) => s.sendChat);
+  const setAttached = useStore((s) => s.setAttached);
+  const [localChat, setLocalChat] = useState(() => turns.some((turn) => turn.role === "user" && turn.standalone));
   const native = isTauri();
-  const controls = useChatControls(native || mode === "live", hubUrl, hubAvailable, mode === "live" && !!hubUrl);
+  const canChooseLocal = native && mode === "demo";
+  const codexChat = mode === "live" || (canChooseLocal && localChat);
+  const controls = useChatControls(codexChat, hubUrl, hubAvailable, mode === "live" && !!hubUrl);
   const send = (text: string) => {
-    if (controls.ready) void sendChat(text, native || mode === "live" ? controls.execution : undefined, controls.autoApply);
+    if (controls.ready) void sendChat(text, codexChat ? controls.execution : undefined, codexChat && controls.autoApply);
   };
+  const switchChat = canChooseLocal ? () => {
+    setAttached(null);
+    setLocalChat((local) => !local);
+  } : undefined;
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const last = turns[turns.length - 1];
@@ -57,19 +65,19 @@ export function ChatView() {
           }}
         >
           <div className="chat-col">
-            {turns.length === 0 && <Intro live={mode === "live"} standalone={native && controls.standalone} send={send} ready={controls.ready} />}
+            {turns.length === 0 && <Intro live={mode === "live"} standalone={codexChat && controls.standalone} send={send} ready={controls.ready} switchChat={switchChat} />}
             {turns.map((t) => (t.role === "user" ? <UserMsg key={t.id} turn={t} /> : <AssistantMsg key={t.id} turn={t} latest={t.id === last?.id} />))}
           </div>
         </div>
       <Toasts />
-      <Composer send={send} ready={controls.ready} controls={native || mode === "live" ? controls : undefined} />
+      <Composer send={send} ready={controls.ready} controls={codexChat ? controls : undefined} />
     </div>
   );
 }
 
 type SendProps = { send: (message: string) => void; ready: boolean };
 
-function Intro({ live, standalone, ready, send }: SendProps & { live: boolean; standalone: boolean }) {
+function Intro({ live, standalone, ready, send, switchChat }: SendProps & { live: boolean; standalone: boolean; switchChat?: () => void }) {
   return (
     <div className="chat-intro">
       <h1>{standalone ? "Ask Codex" : live ? "Ask RecallOS" : "Change your graph by asking."}</h1>
@@ -81,6 +89,7 @@ function Intro({ live, standalone, ready, send }: SendProps & { live: boolean; s
             : "Ask Chat to edit nodes, links, or an attached text file. Applied edits stay in Chat with an Undo button."}
       </p>
       {!live && !standalone && <p className="muted" style={{ fontSize: 13.5 }}>Try one of the sample commands below. In the desktop app, you can choose your Codex model and speed.</p>}
+      {switchChat && <button type="button" className="btn small" onClick={switchChat}>{standalone ? "Use sample Chat" : "Use local Codex"}</button>}
       <div className="suggestions">
         {(standalone ? SUGGESTIONS_LOCAL : live ? SUGGESTIONS_LIVE : SUGGESTIONS_DEMO).map((s) => (
           <button key={s} disabled={!ready} onClick={() => send(s)}>
@@ -253,7 +262,7 @@ function Composer({ send, ready, controls }: SendProps & { controls?: ReturnType
   const [text, setText] = useState("");
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const native = isTauri();
+  const native = !!controls && isTauri();
   const standalone = controls?.standalone === true;
   const suggested = selectedId && !ctx.includes(selectedId) ? nodes.get(selectedId) : undefined;
 
